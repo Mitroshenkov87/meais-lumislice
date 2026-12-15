@@ -129,6 +129,7 @@ pub struct LumisliceApp {
     saved_revision: u64,
     recent: crate::recent::RecentFiles,
     recent_store: Option<PathBuf>,
+    generation: crate::generation::GenerationFlow,
     close_prompt: bool,
     allow_close: bool,
     last_title: std::cell::RefCell<String>,
@@ -178,8 +179,25 @@ impl LumisliceApp {
             printers[selected_printer].display_mm_x,
             printers[selected_printer].display_mm_y,
         ];
+        let language = match std::env::var("LUMISLICE_MOCK_LANG").ok().as_deref() {
+            Some("en") => Language::English,
+            Some("ru") => Language::Russian,
+            _ => Language::default(),
+        };
+        let generation_dir = crate::recent::config_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("generation");
+        let generation = crate::generation::GenerationFlow::new(
+            generation_dir,
+            100.0_f32
+                .min(printers[selected_printer].build_height_mm)
+                .min(printers[selected_printer].display_mm_x)
+                .min(printers[selected_printer].display_mm_y),
+            printers[selected_printer].build_height_mm,
+            language,
+        );
         let mut app = Self {
-            language: Language::default(),
+            language,
             printers,
             custom_profiles,
             custom_profiles_path,
@@ -242,12 +260,31 @@ impl LumisliceApp {
                 .map(|dir| crate::recent::RecentFiles::load(&dir.join("recent.toml")))
                 .unwrap_or_default(),
             recent_store: crate::recent::config_dir().map(|dir| dir.join("recent.toml")),
+            generation,
             close_prompt: false,
             allow_close: false,
             last_title: std::cell::RefCell::new(String::new()),
         };
         if let Some(path) = initial_model {
             app.load_path(path)?;
+        }
+        if std::env::var_os("LUMISLICE_MOCK_MODEL_MANAGER").is_some() {
+            app.generation.show_models = true;
+        }
+        if let Ok(mode) = std::env::var("LUMISLICE_MOCK_OPEN") {
+            app.generation.open();
+            app.generation.set_mode(match mode.as_str() {
+                "text" => crate::generation::SourceMode::Text,
+                _ => crate::generation::SourceMode::Photo,
+            });
+        }
+        if let Ok(mode) = std::env::var("LUMISLICE_MOCK_AUTOSTART") {
+            app.generation.open();
+            app.generation.set_mode(match mode.as_str() {
+                "text" => crate::generation::SourceMode::Text,
+                _ => crate::generation::SourceMode::Photo,
+            });
+            app.generation.start();
         }
         Ok(app)
     }
@@ -1740,16 +1777,40 @@ impl LumisliceApp {
     }
 
     fn scene_controls(&mut self, ui: &mut egui::Ui) {
+        let button_width = ((ui.available_width() - 6.0) * 0.5).max(100.0);
+        ui.horizontal(|ui| {
+            if theme::secondary_button(
+                ui,
+                self.t(Text::OpenModel),
+                self.busy.is_none() && !self.generation.is_active(),
+                Some(egui::vec2(button_width, 26.0)),
+            )
+            .on_hover_text(self.t(Text::OpenModelHint))
+            .clicked()
+            {
+                self.open_model();
+            }
+            if theme::secondary_button(
+                ui,
+                self.t(Text::CreateModel),
+                self.busy.is_none() && !self.generation.is_active(),
+                Some(egui::vec2(button_width, 26.0)),
+            )
+            .on_hover_text(self.t(Text::CreateModelHint))
+            .clicked()
+            {
+                self.generation.open();
+            }
+        });
         if theme::secondary_button(
             ui,
-            self.t(Text::OpenModel),
-            self.busy.is_none(),
-            Some(egui::vec2(ui.available_width(), 26.0)),
+            self.t(Text::ManageModels),
+            true,
+            Some(egui::vec2(ui.available_width(), 24.0)),
         )
-        .on_hover_text(self.t(Text::OpenModelHint))
         .clicked()
         {
-            self.open_model();
+            self.generation.show_models = true;
         }
         ui.add_space(4.0);
         if self.scene.models().is_empty() {
@@ -3115,6 +3176,24 @@ impl LumisliceApp {
             .collect()
     }
 
+    fn poll_generation(&mut self) {
+        self.generation.poll();
+        let Some(completed) = self.generation.take_completed() else {
+            return;
+        };
+        match insert_generated_model(&mut self.scene, &completed, self.plate_mm) {
+            Ok(_) => {
+                self.invalidate_job();
+                self.status = self.t(Text::GenerationComplete).to_owned();
+                self.status_is_error = false;
+            }
+            Err(error) => {
+                self.generation.fail_import(error.clone());
+                self.set_error(error);
+            }
+        }
+    }
+
     fn about(&mut self, ui: &mut egui::Ui) {
         if !self.show_about {
             return;
@@ -3141,6 +3220,7 @@ impl eframe::App for LumisliceApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_worker();
         self.poll_overhang_worker();
+        self.poll_generation();
         if self.splash_started.elapsed() < self.splash_duration {
             self.splash(ui);
             return;
@@ -3292,8 +3372,24 @@ impl eframe::App for LumisliceApp {
             self.viewport_toolbar(ui, viewport_rect);
         });
         self.custom_printer_dialog(ui);
+        self.generation.show(ui.ctx(), self.language);
         self.about(ui);
     }
+}
+
+fn insert_generated_model(
+    scene: &mut Scene,
+    completed: &crate::generation::CompletedGeneration,
+    plate_mm: [f32; 2],
+) -> Result<ModelId, String> {
+    let mut mesh = crate::mesh_io::load_model(&completed.mesh)?;
+    crate::generation::scale_mesh_to_height(&mut mesh, completed.height_mm)?;
+    Ok(scene.add_model(
+        completed.name.clone(),
+        Some(completed.mesh.clone()),
+        Arc::new(mesh),
+        plate_mm,
+    ))
 }
 
 /// Shows a path relative to the home folder as `~/...`, which is shorter and tidier for users.
@@ -3704,5 +3800,29 @@ mod tests {
         assert!(compact.contains("40"));
         assert!(compact.contains("250.00 мл"));
         assert!(compact.contains("30.00 EUR"));
+    }
+
+    #[test]
+    fn generated_import_adds_one_undoable_model_and_preserves_the_scene() {
+        let mut scene = Scene::default();
+        let original = scene.add_model(
+            "Existing".into(),
+            None,
+            Arc::new(Mesh { tris: vec![[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]] }),
+            [100.0, 100.0],
+        );
+        let generated = crate::generation::CompletedGeneration {
+            mesh: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/cube.stl"),
+            height_mm: 100.0,
+            name: "Generated".into(),
+        };
+        let generated_id = insert_generated_model(&mut scene, &generated, [100.0, 100.0]).unwrap();
+        assert_eq!(scene.models().len(), 2);
+        assert!(scene.model(original).is_some());
+        assert_eq!(scene.model(generated_id).unwrap().mesh.bounds().1[2], 100.0);
+        assert!(scene.undo());
+        assert_eq!(scene.models().len(), 1);
+        assert!(scene.model(original).is_some());
+        assert!(scene.model(generated_id).is_none());
     }
 }

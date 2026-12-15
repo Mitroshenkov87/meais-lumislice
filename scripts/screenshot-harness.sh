@@ -1,0 +1,59 @@
+#!/bin/bash
+# usage: screenshot-harness.sh <prefix> <model> "<steps>"
+# steps: m X Y | h X Y | d X1 Y1 X2 Y2 | r X Y DX DY | z X Y N |
+#        w N | s NAME | k KEY | t ASCII | u UTF-8 | f
+set -u
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO_ROOT=${REPO_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}
+LUMISLICE_GUI=${LUMISLICE_GUI:-$(dirname "$REPO_ROOT")/target-m3/debug/lumislice-gui}
+PFX=$1
+MODEL=$2
+STEPS=$3
+D=${DISP:-:77}
+LOG_PREFIX=${LUMISLICE_SHOT_LOG:-/tmp/lumislice-m3-harness-$$}
+mkdir -p "$(dirname "$PFX")"
+if [ -z "${WGPU_BACKEND:-}" ]; then
+    if [ -f /usr/share/vulkan/icd.d/lvp_icd.json ]; then
+        export WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+    else
+        export WGPU_BACKEND=gl
+    fi
+fi
+export LIBGL_ALWAYS_SOFTWARE=1
+Xvfb "$D" -screen 0 1280x800x24 -ac +extension GLX +render -noreset >"$LOG_PREFIX-xvfb.log" 2>&1 &
+XPID=$!
+GPID=""
+cleanup() {
+    if [ -n "$GPID" ]; then kill "$GPID" 2>/dev/null || true; fi
+    kill "$XPID" 2>/dev/null || true
+}
+trap cleanup EXIT
+sleep 2
+DISPLAY="$D" "$LUMISLICE_GUI" --open "$MODEL" >"$LOG_PREFIX-gui.log" 2>&1 &
+GPID=$!
+sleep "${BOOT:-4}"
+if ! kill -0 "$GPID" 2>/dev/null; then
+    tail -30 "$LOG_PREFIX-gui.log"
+    exit 1
+fi
+x() { DISPLAY="$D" xdotool "$@"; }
+W=$(x search --onlyvisible --name Lumislice | head -1)
+x windowfocus "$W"
+IFS=';' read -ra ST <<< "$STEPS"
+for step in "${ST[@]}"; do
+    set -- $step
+    case "${1:-}" in
+        m) x mousemove "$2" "$3"; sleep 0.4; x click 1;;
+        h) x mousemove "$2" "$3";;
+        d) x mousemove "$2" "$3" mousedown 1; sleep 0.3; x mousemove "$4" "$5"; sleep 0.3; x mouseup 1;;
+        r) x mousemove "$2" "$3" mousedown 3; sleep 0.3; x mousemove_relative --sync -- "$4" "$5"; sleep 0.3; x mouseup 3;;
+        z) x mousemove "$2" "$3"; for _ in $(seq "$4"); do x click 4; sleep 0.15; done;;
+        w) sleep "$2";;
+        s) ffmpeg -loglevel error -y -f x11grab -video_size 1280x800 -i "$D" -frames:v 1 "${PFX}-$2.png";;
+        f) W=$(x search --onlyvisible --name Lumislice | head -1); x windowfocus "$W";;
+        k) x key "$2";;
+        t) x type --clearmodifiers --delay 80 -- "$2";;
+        u) x type --clearmodifiers --delay 200 -- "${step#u }";;
+        *) echo "unknown screenshot step: $step" >&2; exit 2;;
+    esac
+done
