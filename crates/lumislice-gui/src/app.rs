@@ -3,7 +3,7 @@ use crate::custom_printer::CustomPrinterProfile;
 use crate::i18n::{Language, Text};
 use crate::layer_preview::LayerSelection;
 use crate::print_settings::{PrintSettings, ProjectPrintProfile};
-use crate::scene::{ModelId, Scene, SceneModel};
+use crate::scene::{ModelId, Scene, SceneModel, SupportOrigin};
 use crate::tools::{
     Command, ToolbarTool, ViewMode, TOOLBAR_GROUPS, TOOLBAR_GROUP_SIZES, VIEWPORT_TOOLS,
 };
@@ -900,6 +900,19 @@ impl LumisliceApp {
         self.status_is_error = false;
     }
 
+    fn change_support_level(&mut self, level: SupportLevel, ctx: &egui::Context) {
+        if level == self.support_level || self.busy.is_some() {
+            return;
+        }
+        let regeneration_target =
+            support_regeneration_target(&self.scene, self.support_level, level);
+        self.support_level = level;
+        self.invalidate_job();
+        if regeneration_target.is_some() {
+            self.start_support_generation(ctx);
+        }
+    }
+
     fn start_support_generation(&mut self, ctx: &egui::Context) {
         let Some(model) = self.scene.selected_model() else {
             return;
@@ -911,13 +924,7 @@ impl LumisliceApp {
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = engine::automatic_supports(&mesh, level, layer_height)
-                .map(|contacts| WorkerResult::SupportsGenerated {
-                    id,
-                    contacts,
-                    level,
-                })
-                .unwrap_or_else(|error| WorkerResult::Failed { error });
+            let result = run_support_generation(id, mesh, level, layer_height);
             let _ = sender.send(result);
             ctx.request_repaint();
         });
@@ -2436,34 +2443,37 @@ impl LumisliceApp {
             .scene
             .selected_model()
             .map_or(0, |model| model.supports.len());
+        let mut selected_level = self.support_level;
         layout::property_grid(ui, "support-properties-grid", |ui| {
             ui.label(self.t(Text::SupportLevel));
             layout::property_cell(ui, |ui| {
-                egui::ComboBox::from_id_salt("support-level")
-                    .selected_text(match self.support_level {
-                        SupportLevel::Light => light,
-                        SupportLevel::Medium => medium,
-                        SupportLevel::Heavy => heavy,
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.support_level,
-                            SupportLevel::Light,
-                            RichText::new(light).color(theme::TEXT),
-                        );
-                        ui.selectable_value(
-                            &mut self.support_level,
-                            SupportLevel::Medium,
-                            RichText::new(medium).color(theme::TEXT),
-                        );
-                        ui.selectable_value(
-                            &mut self.support_level,
-                            SupportLevel::Heavy,
-                            RichText::new(heavy).color(theme::TEXT),
-                        );
-                    })
-                    .response
-                    .on_hover_text(self.t(Text::SupportLevelHint));
+                ui.add_enabled_ui(self.busy.is_none(), |ui| {
+                    egui::ComboBox::from_id_salt("support-level")
+                        .selected_text(match selected_level {
+                            SupportLevel::Light => light,
+                            SupportLevel::Medium => medium,
+                            SupportLevel::Heavy => heavy,
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut selected_level,
+                                SupportLevel::Light,
+                                RichText::new(light).color(theme::TEXT),
+                            );
+                            ui.selectable_value(
+                                &mut selected_level,
+                                SupportLevel::Medium,
+                                RichText::new(medium).color(theme::TEXT),
+                            );
+                            ui.selectable_value(
+                                &mut selected_level,
+                                SupportLevel::Heavy,
+                                RichText::new(heavy).color(theme::TEXT),
+                            );
+                        })
+                        .response
+                        .on_hover_text(self.t(Text::SupportLevelHint));
+                });
             });
             ui.end_row();
             ui.label(self.t(Text::SupportCount));
@@ -2472,6 +2482,9 @@ impl LumisliceApp {
             });
             ui.end_row();
         });
+        if selected_level != self.support_level {
+            self.change_support_level(selected_level, ctx);
+        }
         let full_width = Some(egui::vec2(ui.available_width(), 26.0));
         let manual_response = if self.manual_supports {
             theme::selected_button(
@@ -3451,6 +3464,37 @@ fn integer_print_field(
     ui.end_row();
 }
 
+fn support_regeneration_target(
+    scene: &Scene,
+    current: SupportLevel,
+    selected: SupportLevel,
+) -> Option<ModelId> {
+    if current == selected {
+        return None;
+    }
+    let model = scene.selected_model()?;
+    model
+        .supports
+        .iter()
+        .any(|support| support.origin == SupportOrigin::Auto)
+        .then_some(model.id)
+}
+
+fn run_support_generation(
+    id: ModelId,
+    mesh: Mesh,
+    level: SupportLevel,
+    layer_height: f32,
+) -> WorkerResult {
+    engine::automatic_supports(&mesh, level, layer_height)
+        .map(|contacts| WorkerResult::SupportsGenerated {
+            id,
+            contacts,
+            level,
+        })
+        .unwrap_or_else(|error| WorkerResult::Failed { error })
+}
+
 fn command_button(
     ui: &mut egui::Ui,
     tool: ToolbarTool,
@@ -3481,6 +3525,142 @@ fn command_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cube_at(origin: [f32; 3], size: f32) -> Mesh {
+        let [x, y, z] = origin;
+        let a = [x, y, z];
+        let b = [x + size, y, z];
+        let c = [x + size, y + size, z];
+        let d = [x, y + size, z];
+        let e = [x, y, z + size];
+        let f = [x + size, y, z + size];
+        let g = [x + size, y + size, z + size];
+        let h = [x, y + size, z + size];
+        Mesh {
+            tris: vec![
+                [a, c, b],
+                [a, d, c],
+                [e, f, g],
+                [e, g, h],
+                [a, b, f],
+                [a, f, e],
+                [b, c, g],
+                [b, g, f],
+                [c, d, h],
+                [c, h, g],
+                [d, a, e],
+                [d, e, h],
+            ],
+        }
+    }
+
+    fn apply_support_result(scene: &mut Scene, result: WorkerResult) {
+        match result {
+            WorkerResult::SupportsGenerated {
+                id,
+                contacts,
+                level,
+            } => assert!(scene.regenerate_auto_supports_from_world(id, contacts, level)),
+            WorkerResult::Failed { error } => panic!("support generation failed: {error}"),
+            _ => panic!("unexpected worker result"),
+        }
+    }
+
+    fn diameter_at_height(mesh: &Mesh, center: [f32; 3], z: f32) -> f32 {
+        let radii: Vec<f32> = mesh
+            .tris
+            .iter()
+            .flatten()
+            .filter(|point| (point[2] - z).abs() < 0.0001)
+            .map(|point| (point[0] - center[0]).hypot(point[1] - center[1]))
+            .collect();
+        assert!(!radii.is_empty(), "no geometry at z={z}");
+        2.0 * radii.into_iter().fold(0.0_f32, f32::max)
+    }
+
+    #[test]
+    fn light_profile_regeneration_preserves_manual_supports_and_builds_light_geometry() {
+        let mut mesh = cube_at([0.0, 0.0, 0.0], 4.0);
+        mesh.tris.extend(cube_at([0.0, 0.0, 6.0], 1.0).tris);
+        let mut scene = Scene::default();
+        let id = scene.add_model("Floating cube".into(), None, Arc::new(mesh), [50.0, 50.0]);
+
+        let medium = run_support_generation(
+            id,
+            scene.selected_model().unwrap().world_mesh(),
+            SupportLevel::Medium,
+            0.05,
+        );
+        apply_support_result(&mut scene, medium);
+        let manual_id = scene
+            .add_support(id, [3.0, 3.0, 0.0], SupportLevel::Heavy)
+            .unwrap();
+        let manual_before = scene
+            .selected_model()
+            .unwrap()
+            .supports
+            .iter()
+            .find(|support| support.id == manual_id)
+            .copied()
+            .unwrap();
+
+        assert_eq!(
+            support_regeneration_target(&scene, SupportLevel::Medium, SupportLevel::Light),
+            Some(id)
+        );
+        assert_eq!(
+            support_regeneration_target(&scene, SupportLevel::Light, SupportLevel::Light),
+            None
+        );
+        let light = run_support_generation(
+            id,
+            scene.selected_model().unwrap().world_mesh(),
+            SupportLevel::Light,
+            0.05,
+        );
+        apply_support_result(&mut scene, light);
+
+        let model = scene.selected_model().unwrap();
+        let manual_after = model
+            .supports
+            .iter()
+            .find(|support| support.id == manual_id)
+            .copied()
+            .unwrap();
+        assert_eq!(manual_after, manual_before);
+        assert!(model.supports.iter().any(|support| {
+            support.origin == SupportOrigin::Auto && support.level == SupportLevel::Light
+        }));
+        assert!(model.supports.iter().all(|support| {
+            support.origin == SupportOrigin::Manual || support.level == SupportLevel::Light
+        }));
+
+        let automatic = model
+            .world_supports()
+            .into_iter()
+            .find(|support| support.origin == SupportOrigin::Auto)
+            .unwrap();
+        let geometry = lumislice_supports::add_support_points_on_platform(
+            &cube_at([100.0, 100.0, 0.0], 1.0),
+            &[lumislice_supports::SupportPoint {
+                position: automatic.position,
+                level: automatic.level,
+            }],
+            0.0,
+        )
+        .unwrap();
+        let light_profile = SupportProfile::load(SupportLevel::Light).unwrap();
+        assert_eq!(light_profile.pillar_diameter_mm, 0.8);
+        assert_eq!(light_profile.contact_tip_diameter_mm, 0.5);
+        assert_eq!(light_profile.contact_tip_length_mm, 2.0);
+        let tip_start = automatic.position[2] - light_profile.contact_tip_length_mm;
+        let tip_end = automatic.position[2] + 0.5;
+        let pillar_diameter = diameter_at_height(&geometry, automatic.position, tip_start);
+        let tip_diameter = diameter_at_height(&geometry, automatic.position, tip_end);
+        assert!((pillar_diameter - 0.8).abs() < 0.0002);
+        assert!((tip_diameter - 0.5).abs() < 0.0002);
+        assert!((tip_end - tip_start - 2.5).abs() < 0.0001);
+    }
 
     #[test]
     fn layer_image_sits_below_the_caption_and_left_of_the_mini_view_and_slider() {
