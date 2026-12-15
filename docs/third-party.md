@@ -126,3 +126,25 @@ Models are downloaded on demand into the shared content-addressed MDL store, not
 | Z-Image VAE `ae.safetensors` | <https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/vae/ae.safetensors> | 335,304,388 | `afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38` | Apache-2.0 |
 
 TripoSG and BiRefNet MIT texts are distributed as `TripoSG-MIT.md` and `BiRefNet-MIT.txt`. The Apache-2.0 text covers Z-Image, Qwen, and the VAE. BRIA RMBG-1.4 and RMBG-2.0 are not used or distributed. No generation tool or model added here uses GPL, AGPL, or another copyleft-only license.
+## Native text-to-model runtime
+
+The generation adapter pins **stable-diffusion.cpp** `master-1247-bb5af6a`, commit `bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3`, by leejet and contributors under **MIT**. The validated Windows Vulkan archive is `sd-master-bb5af6a-bin-win-vulkan-x64.zip`, 32,690,540 bytes, SHA-256 `e7eb629d08ba95cb8352e4262e6c11f9151db61631c83619287dc916ca7cb59e`.
+
+Sources and licence:
+- <https://github.com/leejet/stable-diffusion.cpp/tree/bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3>
+- <https://github.com/leejet/stable-diffusion.cpp/blob/bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3/LICENSE>
+- <https://github.com/leejet/stable-diffusion.cpp/releases/tag/master-1247-bb5af6a>
+
+The sequential generation route also reserves the immutable **Lux3D** commit `e0991344b2ad7e31cca1e79bfb47d76b1a9ce8bb` and its Candle fork commit `be7d97eedce095de25ec9f9968bc66648ed41887`, both under **Apache-2.0**. Modified Apache-licensed integration files must retain their licence headers and be marked as modified.
+
+Model artefacts are referenced by immutable revision, exact byte size and SHA-256 in `crates/lumislice-gen/manifests/text-to-image.json` and `crates/lumislice-gen/src/pins.rs`:
+
+| Component | Upstream | Licence |
+| --- | --- | --- |
+| Z-Image-Turbo Q4_K GGUF | `leejet/Z-Image-Turbo-GGUF` at `c61c0e422dc8b541b7548cf33a4ef8302b0f8085` | Apache-2.0 |
+| Qwen3-4B Instruct 2507 Q4_K_M GGUF | `unsloth/Qwen3-4B-Instruct-2507-GGUF` at `a06e946bb6b655725eafa393f4a9745d460374c9` | Apache-2.0 |
+| Z-Image VAE | `Comfy-Org/Z-Image-Turbo` at `6fc90a3b1b653e935a0d175e260736de25b84df5` | Apache-2.0 |
+| BiRefNet raw safetensors | `ZhengPeng7/BiRefNet` at `e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4` | MIT |
+| TripoSG Q8_0 GGUF | `oxide-lab/TripoSG-GGUF` at `40e9349ff62f2270544f1bd11ca7104a9a77c6fe` | MIT |
+
+Distributed model/runtime packages must include the corresponding upstream licence texts. The adapter and manifest do not grant rights to redistribute model weights; upstream terms continue to apply.

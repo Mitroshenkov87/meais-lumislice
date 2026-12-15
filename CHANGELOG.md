@@ -4,6 +4,12 @@ All notable changes to Lumislice are recorded here.
 
 ## Unreleased
 
+### Text-to-model generation foundation
+
+- Add the pinned stable-diffusion.cpp adapter for Z-Image-Turbo, Qwen3 and the ungated VAE, with exact local-model arguments, offline credential isolation, bounded diagnostics, PNG validation and process-tree cancellation.
+- Add resumable text → image → segment → reconstruct → native-preparation orchestration. GPU stages run in separate, non-overlapping processes and persist hashed intermediates.
+- Add the separate GUI text-flow controller and native mesh-preparation adapter for M3 modal/scene integration, plus mock process and GUI flow tests.
+
 ### File formats and inspection
 
 - Import GLB 2.0 meshes with embedded buffers, indexed or unindexed triangles, interleaved accessors, and hierarchical node transforms. 3MF import now applies build-item and nested component transforms, including mirrored winding, and loads only objects referenced by the build.

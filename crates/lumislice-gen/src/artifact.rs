@@ -252,7 +252,7 @@ fn internal_io(action: &str, error: io::Error) -> ProtocolError {
 }
 
 #[cfg(unix)]
-fn atomic_replace(partial: &Path, final_path: &Path) -> Result<(), ProtocolError> {
+pub(crate) fn atomic_replace(partial: &Path, final_path: &Path) -> Result<(), ProtocolError> {
     fs::rename(partial, final_path).map_err(|error| internal_io("publish artifact", error))?;
     if let Ok(parent) = File::open(final_path.parent().unwrap_or_else(|| Path::new("."))) {
         let _ = parent.sync_all();
@@ -261,7 +261,7 @@ fn atomic_replace(partial: &Path, final_path: &Path) -> Result<(), ProtocolError
 }
 
 #[cfg(windows)]
-fn atomic_replace(partial: &Path, final_path: &Path) -> Result<(), ProtocolError> {
+pub(crate) fn atomic_replace(partial: &Path, final_path: &Path) -> Result<(), ProtocolError> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,

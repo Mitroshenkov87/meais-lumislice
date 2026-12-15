@@ -123,6 +123,7 @@ impl From<io::Error> for SupervisorError {
 
 #[derive(Debug)]
 enum IoMessage {
+    Timeout,
     Line(Vec<u8>),
     Oversized,
     ReadFailed(String),
@@ -268,6 +269,19 @@ impl Sidecar {
     }
 
     pub fn next_event(&mut self) -> Result<Event, SupervisorError> {
+        self.next_event_inner(self.config.heartbeat, true)
+            .map(|event| event.expect("fatal timeout cannot return without an event"))
+    }
+
+    pub fn poll_event(&mut self, timeout: Duration) -> Result<Option<Event>, SupervisorError> {
+        self.next_event_inner(timeout, false)
+    }
+
+    fn next_event_inner(
+        &mut self,
+        timeout: Duration,
+        timeout_is_fatal: bool,
+    ) -> Result<Option<Event>, SupervisorError> {
         if self.terminal.is_some() {
             return Err(SupervisorError::new(
                 ErrorCode::InvalidRequest,
@@ -275,13 +289,20 @@ impl Sidecar {
             ));
         }
         loop {
-            match self.receive(self.config.heartbeat)? {
+            match self.receive(timeout)? {
+                IoMessage::Timeout if !timeout_is_fatal => return Ok(None),
+                IoMessage::Timeout => {
+                    self.kill();
+                    return Err(SupervisorError::crashed(format!(
+                        "sidecar heartbeat expired after {timeout:?}"
+                    )));
+                }
                 IoMessage::Line(line) => {
                     let event = decode_event(&line).map_err(|error| {
                         SupervisorError::crashed(format!("invalid sidecar event: {error}"))
                     })?;
                     if let Some(event) = self.accept_event(event)? {
-                        return Ok(event);
+                        return Ok(Some(event));
                     }
                 }
                 IoMessage::Oversized => {
@@ -332,12 +353,7 @@ impl Sidecar {
     fn receive(&mut self, timeout: Duration) -> Result<IoMessage, SupervisorError> {
         match self.receiver.recv_timeout(timeout) {
             Ok(message) => Ok(message),
-            Err(RecvTimeoutError::Timeout) => {
-                self.kill();
-                Err(SupervisorError::crashed(format!(
-                    "sidecar heartbeat expired after {timeout:?}"
-                )))
-            }
+            Err(RecvTimeoutError::Timeout) => Ok(IoMessage::Timeout),
             Err(RecvTimeoutError::Disconnected) => {
                 self.kill();
                 Err(SupervisorError::crashed("sidecar reader disconnected"))
@@ -370,26 +386,8 @@ impl Sidecar {
                     "cancellation grace expired; sidecar process tree was killed",
                 ));
             }
-            let message = match self
-                .receiver
-                .recv_timeout(remaining.min(self.config.heartbeat))
-            {
-                Ok(message) => message,
-                Err(RecvTimeoutError::Timeout) => {
-                    self.kill();
-                    return Err(SupervisorError::new(
-                        ErrorCode::Cancelled,
-                        "cancellation grace expired; sidecar process tree was killed",
-                    ));
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    self.kill();
-                    return Err(SupervisorError::crashed(
-                        "sidecar reader disconnected during cancellation",
-                    ));
-                }
-            };
-            match message {
+            match self.receive(remaining.min(self.config.heartbeat))? {
+                IoMessage::Timeout => continue,
                 IoMessage::Line(line) => {
                     let event = decode_event(&line).map_err(|error| {
                         SupervisorError::crashed(format!("invalid sidecar event: {error}"))
@@ -436,6 +434,7 @@ impl Sidecar {
                 ));
             }
             match self.receive(remaining)? {
+                IoMessage::Timeout => continue,
                 IoMessage::Line(line) => {
                     let event = decode_event(&line).map_err(|error| {
                         SupervisorError::crashed(format!("invalid trailing event: {error}"))
@@ -576,7 +575,7 @@ fn stderr_reader(stderr: impl Read, log: Arc<Mutex<StderrLog>>, limit: usize) {
 }
 
 #[derive(Debug)]
-struct ProcessCleanup {
+pub(crate) struct ProcessCleanup {
     #[cfg(unix)]
     pid: u32,
     #[cfg(windows)]
@@ -584,7 +583,7 @@ struct ProcessCleanup {
 }
 
 impl ProcessCleanup {
-    fn configure(command: &mut Command) -> io::Result<Self> {
+    pub(crate) fn configure(command: &mut Command) -> io::Result<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -615,7 +614,7 @@ impl ProcessCleanup {
         }
     }
 
-    fn attach(&self, child: &Child) -> io::Result<()> {
+    pub(crate) fn attach(&self, child: &Child) -> io::Result<()> {
         #[cfg(unix)]
         {
             let _ = child;
@@ -632,7 +631,7 @@ impl ProcessCleanup {
         }
     }
 
-    fn kill(&self) {
+    pub(crate) fn kill(&self) {
         #[cfg(unix)]
         {
             if self.pid != 0 {
@@ -650,7 +649,7 @@ impl ProcessCleanup {
 
 #[cfg(unix)]
 impl ProcessCleanup {
-    fn set_pid(&mut self, pid: u32) {
+    pub(crate) fn set_pid(&mut self, pid: u32) {
         self.pid = pid;
     }
 }
