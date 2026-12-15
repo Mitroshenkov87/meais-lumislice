@@ -2,6 +2,16 @@
 
 All notable changes to Lumislice are recorded here.
 
+## Unreleased
+
+### Mock model generation
+
+- Add **Создать модель / Create model** beside model import, with Russian and English photo/text flows, validated image previews, printer-aware height, print preparation, and collapsed quality, seed, wall and drain settings.
+- Run deterministic mock image, background removal, reconstruction and preparation stages with cancellation, structured localized errors, retry, persistent cache-keyed artifacts and stale-job recovery. Completed jobs add one undoable model without replacing existing scene models.
+- Add **Управление моделями / Manage models** for required-route readiness, resumable mock downloads with bytes, speed and ETA, SHA-256 verification, repair, cancellation, retry, and optional CUDA/runtime packs.
+- Extend the screenshot harness with reliable UTF-8 entry and deterministic generation scenarios; capture 1280×800 Russian and English forms, downloads, every stage, cancellation, crash/error retry, model management and scene insertion.
+- Use **Создание полости** consistently for hollowing.
+
 ## 10.11 — 2026-12-10
 
 First stable release.

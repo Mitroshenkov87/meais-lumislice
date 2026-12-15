@@ -42,7 +42,7 @@ run_case() {
     env XDG_CONFIG_HOME="$config" LUMISLICE_MOCK_PHOTO="$PHOTO" "$@" \
         "$HARNESS" "$OUT/$name" "$ROOT/assets/cube.stl" "$steps"
 }
-SCENARIOS=${SCENARIOS:-sources download stages cancel error manager}
+SCENARIOS=${SCENARIOS:-sources download stages cancel error crash manager}
 for scenario in $SCENARIOS; do
     case $scenario in
         sources)
@@ -73,6 +73,15 @@ for scenario in $SCENARIOS; do
             run_case 30-error "$ERROR_CONFIG" 'w 3;s failed;m 110 488;w 1;s retry;w 5;s complete;m 720 31;w 2;s insertion' \
                 LUMISLICE_MOCK_LANG=ru LUMISLICE_MOCK_AUTOSTART=photo LUMISLICE_MOCK_DELAY_MS=100 \
                 LUMISLICE_MOCK_SCENARIO=out_of_memory LUMISLICE_MOCK_FAIL_ONCE=1
+            ;;
+        crash)
+            CRASH_CONFIG=/tmp/lumislice-m3-crash-config
+            rm -rf "$CRASH_CONFIG"
+            mkdir -p "$CRASH_CONFIG/lumislice/generation"
+            cp -a "$CONFIG/lumislice/generation/models" "$CRASH_CONFIG/lumislice/generation/models"
+            run_case 35-crash "$CRASH_CONFIG" 'w 3;s failed;m 110 488;w 1;s retry;w 5;s complete' \
+                LUMISLICE_MOCK_LANG=ru LUMISLICE_MOCK_AUTOSTART=photo LUMISLICE_MOCK_DELAY_MS=100 \
+                LUMISLICE_MOCK_SCENARIO=crash LUMISLICE_MOCK_FAIL_ONCE=1
             ;;
         manager)
             run_case 40-models "$CONFIG" 'w 2;s manager' LUMISLICE_MOCK_LANG=ru LUMISLICE_MOCK_MODEL_MANAGER=1

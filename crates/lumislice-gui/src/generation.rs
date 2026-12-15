@@ -12,7 +12,9 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -393,6 +395,100 @@ pub struct CompletedGeneration {
     pub name: String,
 }
 
+struct JobCancellation {
+    cancelled: Arc<AtomicBool>,
+    child_pid: Arc<AtomicU32>,
+    done: Sender<()>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl JobCancellation {
+    fn new(cancel: Receiver<()>) -> Self {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let child_pid = Arc::new(AtomicU32::new(0));
+        let watcher_cancelled = Arc::clone(&cancelled);
+        let watcher_pid = Arc::clone(&child_pid);
+        let (done, done_rx) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("lumislice-generation-cancel".into())
+            .spawn(move || {
+                loop {
+                    if cancel.try_recv().is_ok() {
+                        watcher_cancelled.store(true, Ordering::Release);
+                        let pid = watcher_pid.load(Ordering::Acquire);
+                        if pid != 0 {
+                            terminate_process_tree(pid);
+                        }
+                        return;
+                    }
+                    if done_rx.try_recv().is_ok() {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+            })
+            .expect("generation cancellation watcher");
+        Self { cancelled, child_pid, done, thread: Some(thread) }
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn wait(&self, duration: Duration) -> bool {
+        let deadline = std::time::Instant::now() + duration;
+        while std::time::Instant::now() < deadline {
+            if self.cancelled() {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        !self.cancelled()
+    }
+
+    fn register_child<'a>(&'a self, pid: u32) -> ChildRegistration<'a> {
+        self.child_pid.store(pid, Ordering::Release);
+        if self.cancelled() {
+            terminate_process_tree(pid);
+        }
+        ChildRegistration { cancellation: self, pid }
+    }
+}
+
+impl Drop for JobCancellation {
+    fn drop(&mut self) {
+        let _ = self.done.send(());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct ChildRegistration<'a> {
+    cancellation: &'a JobCancellation,
+    pid: u32,
+}
+
+impl Drop for ChildRegistration<'_> {
+    fn drop(&mut self) {
+        let _ = self.cancellation.child_pid.compare_exchange(self.pid, 0, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
+#[cfg(unix)]
+fn terminate_process_tree(pid: u32) {
+    unsafe {
+        libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+    }
+}
+
+#[cfg(windows)]
+fn terminate_process_tree(pid: u32) {
+    let _ = std::process::Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .status();
+}
+
 struct GenerationWorker {
     cancel: Sender<()>,
     events: Receiver<GenerationEvent>,
@@ -630,7 +726,7 @@ impl GenerationFlow {
         let language = self.language;
         let thread = thread::Builder::new()
             .name(format!("lumislice-generation-{id}"))
-            .spawn(move || run_generation(id, spec, models, store, scenario, delay, language, cancel_rx, event_tx))
+            .spawn(move || run_generation(id, spec, models, store, MockRunOptions { scenario, delay_ms: delay, language }, cancel_rx, event_tx))
             .expect("generation worker thread");
         self.worker = Some(GenerationWorker { cancel: cancel_tx, events: event_rx, thread: Some(thread) });
     }
@@ -742,7 +838,7 @@ impl GenerationFlow {
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for (mode, text) in [(SourceMode::Photo, Text::FromPhoto), (SourceMode::Text, Text::FromText)] {
+                        for (mode, text) in [(SourceMode::Photo, Text::FromPhoto), (SourceMode::Text, Text::PromptTab)] {
                             if theme::selected_button(ui, text.get(language), !busy, Some(egui::vec2(180.0, 28.0))).clicked() {
                                 self.mode = mode;
                             }
@@ -948,21 +1044,39 @@ fn mock_scenario(attempt: u32) -> MockScenario {
     }
 }
 
+#[derive(Clone, Copy)]
+struct MockRunOptions {
+    scenario: MockScenario,
+    delay_ms: u64,
+    language: Language,
+}
+
+struct SidecarJob<'a> {
+    id: u64,
+    spec: &'a JobSpec,
+    model_paths: &'a BTreeMap<ModelId, PathBuf>,
+    scenario: MockScenario,
+    delay_ms: u64,
+    cancel: &'a JobCancellation,
+    events: &'a Sender<GenerationEvent>,
+    store: &'a mut JobStore,
+}
+
 fn run_generation(
     id: u64,
     spec: JobSpec,
     model_paths: BTreeMap<ModelId, PathBuf>,
     mut store: JobStore,
-    scenario: MockScenario,
-    delay_ms: u64,
-    language: Language,
+    options: MockRunOptions,
     cancel: Receiver<()>,
     events: Sender<GenerationEvent>,
 ) {
+    let MockRunOptions { scenario, delay_ms, language } = options;
+    let cancellation = JobCancellation::new(cancel);
     let result = (|| -> Result<PathBuf, GenerationError> {
         let source_image = if spec.mode == SourceMode::Text {
             emit_stage(&events, id, Stage::CreateImage);
-            pause(id, Stage::CreateImage, delay_ms, &cancel, &events)?;
+            pause(id, Stage::CreateImage, delay_ms, &cancellation, &events)?;
             let path = store.directory.join("generated.png");
             write_generated_image(&path, &spec.prompt, spec.seed).map_err(|detail| GenerationError { code: ErrorCode::InvalidImage, stage: Stage::CreateImage, detail, retryable: false })?;
             store.record("generated_image", &path).map_err(|detail| GenerationError { code: ErrorCode::Internal, stage: Stage::CreateImage, detail, retryable: true })?;
@@ -970,21 +1084,31 @@ fn run_generation(
         } else {
             spec.source_path.clone()
         };
+        let mut sidecar_job = SidecarJob {
+            id,
+            spec: &spec,
+            model_paths: &model_paths,
+            scenario,
+            delay_ms,
+            cancel: &cancellation,
+            events: &events,
+            store: &mut store,
+        };
         let reconstruction_input = if spec.skip_segment {
             source_image
         } else {
-            let matte = store.directory.join("matte.png");
-            run_sidecar(id, Operation::Segment, &source_image, &matte, &spec, &model_paths, scenario, delay_ms, &cancel, &events, &mut store)?;
+            let matte = sidecar_job.store.directory.join("matte.png");
+            run_sidecar(&mut sidecar_job, Operation::Segment, &source_image, &matte)?;
             matte
         };
-        let mesh = store.directory.join("model.stl");
-        run_sidecar(id, Operation::Reconstruct, &reconstruction_input, &mesh, &spec, &model_paths, scenario, delay_ms, &cancel, &events, &mut store)?;
+        let mesh = sidecar_job.store.directory.join("model.stl");
+        run_sidecar(&mut sidecar_job, Operation::Reconstruct, &reconstruction_input, &mesh)?;
         for stage in [Stage::Import, Stage::Repair, Stage::Scale, Stage::Hollow, Stage::Drain, Stage::Thickness] {
             if !spec.stages().contains(&stage) {
                 continue;
             }
             emit_stage(&events, id, stage);
-            pause(id, stage, delay_ms, &cancel, &events)?;
+            pause(id, stage, delay_ms, &cancellation, &events)?;
         }
         Ok(mesh)
     })();
@@ -1008,10 +1132,10 @@ fn emit_stage(events: &Sender<GenerationEvent>, id: u64, stage: Stage) {
     let _ = events.send(GenerationEvent::Progress { id, stage });
 }
 
-fn pause(id: u64, stage: Stage, delay_ms: u64, cancel: &Receiver<()>, events: &Sender<GenerationEvent>) -> Result<(), GenerationError> {
+fn pause(id: u64, stage: Stage, delay_ms: u64, cancellation: &JobCancellation, events: &Sender<GenerationEvent>) -> Result<(), GenerationError> {
     let held = std::env::var("LUMISLICE_MOCK_STAGE_HOLD").ok().is_some_and(|held| held == stage.slug());
     let duration = if held { 6_000 } else { delay_ms };
-    if cancel.recv_timeout(Duration::from_millis(duration)).is_ok() {
+    if !cancellation.wait(Duration::from_millis(duration)) {
         let error = cancelled_error(stage);
         let _ = events.send(GenerationEvent::Failed { id, error: error.clone() });
         Err(error)
@@ -1025,18 +1149,19 @@ fn cancelled_error(stage: Stage) -> GenerationError {
 }
 
 fn run_sidecar(
-    id: u64,
+    job: &mut SidecarJob<'_>,
     operation: Operation,
     input: &Path,
     output: &Path,
-    spec: &JobSpec,
-    model_paths: &BTreeMap<ModelId, PathBuf>,
-    scenario: MockScenario,
-    delay_ms: u64,
-    cancel: &Receiver<()>,
-    events: &Sender<GenerationEvent>,
-    store: &mut JobStore,
 ) -> Result<(), GenerationError> {
+    let id = job.id;
+    let spec = job.spec;
+    let model_paths = job.model_paths;
+    let scenario = job.scenario;
+    let delay_ms = job.delay_ms;
+    let cancel = job.cancel;
+    let events = job.events;
+    let store = &mut *job.store;
     let stage = match operation { Operation::Segment => Stage::RemoveBackground, Operation::Reconstruct => Stage::CreateModel };
     emit_stage(events, id, stage);
     if std::env::var("LUMISLICE_MOCK_STAGE_HOLD").ok().is_some_and(|held| held == stage.slug()) {
@@ -1046,7 +1171,7 @@ fn run_sidecar(
     if store.cached(kind).is_some() {
         return Ok(());
     }
-    if cancel.try_recv().is_ok() {
+    if cancel.cancelled() {
         return Err(cancelled_error(stage));
     }
     let partial = match operation {
@@ -1093,19 +1218,17 @@ fn run_sidecar(
         .cancel_grace(Duration::from_millis(500))
         .heartbeat(Duration::from_millis(delay_ms.max(1_000) + 5_000));
     let mut sidecar = Sidecar::spawn(config).map_err(|error| GenerationError { code: error.code, stage, detail: sanitize_detail(&error.message), retryable: true })?;
+    let _child_registration = cancel.register_child(sidecar.id());
     match sidecar.next_event() {
         Ok(Event::Ready(_)) => {}
         Ok(_) => return Err(GenerationError { code: ErrorCode::SidecarCrashed, stage, detail: "sidecar did not emit ready".into(), retryable: true }),
+        Err(_) if cancel.cancelled() => return Err(cancelled_error(stage)),
         Err(error) => return Err(GenerationError { code: error.code, stage, detail: sanitize_detail(&error.message), retryable: true }),
     }
     sidecar.send(&Request::Run(request)).map_err(|error| GenerationError { code: error.code, stage, detail: sanitize_detail(&error.message), retryable: true })?;
     loop {
-        if cancel.try_recv().is_ok() {
-            return match sidecar.cancel_and_wait(&format!("local-{id}-{}", operation.as_str())) {
-                Ok(_) => Err(cancelled_error(stage)),
-                Err(error) if error.code == ErrorCode::Cancelled => Err(cancelled_error(stage)),
-                Err(error) => Err(GenerationError { code: error.code, stage, detail: sanitize_detail(&error.message), retryable: true }),
-            };
+        if cancel.cancelled() {
+            return Err(cancelled_error(stage));
         }
         match sidecar.next_event() {
             Ok(Event::Progress(event)) => {
@@ -1116,7 +1239,15 @@ fn run_sidecar(
             }
             Ok(Event::Done(event)) => {
                 crate::logging::log(&format!("generation {id} sidecar done {}", event.seq));
-                sidecar.wait().map_err(|error| GenerationError { code: error.code, stage, detail: sanitize_detail(&error.message), retryable: true })?;
+                if let Err(error) = sidecar.wait() {
+                    if cancel.cancelled() {
+                        return Err(cancelled_error(stage));
+                    }
+                    return Err(GenerationError { code: error.code, stage, detail: sanitize_detail(&error.message), retryable: true });
+                }
+                if cancel.cancelled() {
+                    return Err(cancelled_error(stage));
+                }
                 store.record(kind, output).map_err(|detail| GenerationError { code: ErrorCode::ArtifactInvalid, stage, detail, retryable: true })?;
                 return Ok(());
             }
@@ -1126,6 +1257,7 @@ fn run_sidecar(
                 return Err(mapped);
             }
             Ok(_) => {}
+            Err(_) if cancel.cancelled() => return Err(cancelled_error(stage)),
             Err(error) => {
                 crate::logging::log(&format!("generation {id} sidecar failure {:?}: {}", error.code, sanitize_detail(&error.message)));
                 return Err(GenerationError { code: error.code, stage, detail: sanitize_detail(&error.message), retryable: true });
@@ -1292,6 +1424,16 @@ mod tests {
         assert_eq!(generation_error_text(ErrorCode::OutOfMemory, Language::Russian), "Недостаточно памяти для создания модели");
         assert_eq!(generation_error_text(ErrorCode::SidecarCrashed, Language::Russian), "Процесс создания модели неожиданно завершился");
         assert!(PROMPT_SUFFIX.contains("single object, full body"));
+    }
+
+    #[test]
+    fn job_cancellation_wakes_named_stage_waits_and_joins_on_drop() {
+        let (cancel, receiver) = mpsc::channel();
+        let cancellation = JobCancellation::new(receiver);
+        cancel.send(()).unwrap();
+        assert!(!cancellation.wait(Duration::from_secs(5)));
+        assert!(cancellation.cancelled());
+        drop(cancellation);
     }
 
     #[test]
