@@ -2,6 +2,14 @@
 
 All notable changes to Lumislice are recorded here.
 
+## Unreleased
+
+### Native print preparation
+
+- Add deterministic mesh analysis and repair reports, tolerant welding, bounded-hole filling, manifold validation, auto-orientation, target world-Z height scaling, and drain verification.
+- Add deterministic CPU BVH wall-thickness sampling with percentiles and world-space violation markers; expose analysis and preparation controls in Russian and English, including **Создание полости**.
+- Export prepared models as STL, OBJ, or 3MF, and cover prepared-model slicing to CTB v5 and PM4U.
+
 ## 10.11 — 2026-12-10
 
 First stable release.

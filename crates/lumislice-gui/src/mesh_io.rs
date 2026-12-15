@@ -1,5 +1,7 @@
 use lumislice_slice::Mesh;
+use std::collections::BTreeMap;
 use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
 pub fn load_model(path: &Path) -> Result<Mesh, String> {
@@ -114,6 +116,148 @@ fn load_3mf(path: &Path) -> Result<Mesh, String> {
     Ok(Mesh { tris })
 }
 
+pub fn save_model(mesh: &Mesh, path: &Path) -> Result<usize, String> {
+    if mesh.tris.is_empty() {
+        return Err("The model contains no triangles".into());
+    }
+    if mesh
+        .tris
+        .iter()
+        .flatten()
+        .flatten()
+        .any(|coordinate| !coordinate.is_finite())
+    {
+        return Err("The model contains a non-finite coordinate".into());
+    }
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| "The model file needs an STL, 3MF, or OBJ extension".to_owned())?;
+    let file = File::create(path).map_err(|error| error.to_string())?;
+    let mut writer = BufWriter::new(file);
+    match extension.as_str() {
+        "stl" => write_stl(mesh, &mut writer)?,
+        "obj" => write_obj(mesh, &mut writer)?,
+        "3mf" => threemf::write(writer, threemf_model(mesh)).map_err(|error| error.to_string())?,
+        _ => return Err(format!("Unsupported model format: .{extension}")),
+    }
+    let bytes = std::fs::metadata(path)
+        .map_err(|error| error.to_string())?
+        .len();
+    usize::try_from(bytes).map_err(|_| "The exported model is too large".to_owned())
+}
+
+fn write_stl(mesh: &Mesh, writer: &mut impl Write) -> Result<(), String> {
+    let mut header = [0_u8; 80];
+    header[..20].copy_from_slice(b"Lumislice binary STL");
+    writer
+        .write_all(&header)
+        .map_err(|error| error.to_string())?;
+    let triangle_count = u32::try_from(mesh.tris.len())
+        .map_err(|_| "The model has too many triangles for STL".to_owned())?;
+    writer
+        .write_all(&triangle_count.to_le_bytes())
+        .map_err(|error| error.to_string())?;
+    for triangle in &mesh.tris {
+        let a = sub(triangle[1], triangle[0]);
+        let b = sub(triangle[2], triangle[0]);
+        let cross = [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ];
+        let length = cross.iter().map(|value| value * value).sum::<f32>().sqrt();
+        let normal = if length > 0.0 {
+            cross.map(|value| value / length)
+        } else {
+            [0.0; 3]
+        };
+        for value in normal.iter().chain(triangle.iter().flatten()) {
+            writer
+                .write_all(&value.to_le_bytes())
+                .map_err(|error| error.to_string())?;
+        }
+        writer
+            .write_all(&0_u16.to_le_bytes())
+            .map_err(|error| error.to_string())?;
+    }
+    writer.flush().map_err(|error| error.to_string())
+}
+
+fn write_obj(mesh: &Mesh, writer: &mut impl Write) -> Result<(), String> {
+    writer
+        .write_all(b"# Lumislice prepared model\n")
+        .map_err(|error| error.to_string())?;
+    let mut vertices = Vec::<[f32; 3]>::new();
+    let mut indices = BTreeMap::<[u32; 3], usize>::new();
+    let mut faces = Vec::with_capacity(mesh.tris.len());
+    for triangle in &mesh.tris {
+        let mut face = [0_usize; 3];
+        for (corner, vertex) in triangle.iter().enumerate() {
+            let key = vertex.map(f32::to_bits);
+            let index = *indices.entry(key).or_insert_with(|| {
+                vertices.push(*vertex);
+                vertices.len()
+            });
+            face[corner] = index;
+        }
+        faces.push(face);
+    }
+    for vertex in vertices {
+        writeln!(writer, "v {} {} {}", vertex[0], vertex[1], vertex[2])
+            .map_err(|error| error.to_string())?;
+    }
+    for face in faces {
+        writeln!(writer, "f {} {} {}", face[0], face[1], face[2])
+            .map_err(|error| error.to_string())?;
+    }
+    writer.flush().map_err(|error| error.to_string())
+}
+
+fn threemf_model(mesh: &Mesh) -> threemf::model::Model {
+    let mut vertices = Vec::<[f32; 3]>::new();
+    let mut indices = BTreeMap::<[u32; 3], usize>::new();
+    let mut triangles = Vec::with_capacity(mesh.tris.len());
+    for triangle in &mesh.tris {
+        let mut face = [0_usize; 3];
+        for (corner, vertex) in triangle.iter().enumerate() {
+            let key = vertex.map(f32::to_bits);
+            let index = *indices.entry(key).or_insert_with(|| {
+                vertices.push(*vertex);
+                vertices.len() - 1
+            });
+            face[corner] = index;
+        }
+        triangles.push(threemf::model::Triangle {
+            v1: face[0],
+            v2: face[1],
+            v3: face[2],
+        });
+    }
+    let mut model = threemf::model::Model::from(threemf::Mesh {
+        vertices: threemf::model::Vertices {
+            vertex: vertices
+                .into_iter()
+                .map(|vertex| threemf::model::Vertex {
+                    x: f64::from(vertex[0]),
+                    y: f64::from(vertex[1]),
+                    z: f64::from(vertex[2]),
+                })
+                .collect(),
+        },
+        triangles: threemf::model::Triangles {
+            triangle: triangles,
+        },
+    });
+    model.unit = threemf::model::Unit::Millimeter;
+    model
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +276,25 @@ mod tests {
         let mesh = load_model(&path).unwrap();
         assert_eq!(mesh.tris.len(), 18);
         assert_eq!(mesh.bounds().1, [10.0, 10.0, 13.0]);
+    }
+
+    #[test]
+    fn prepared_model_exports_round_trip_stl_obj_and_3mf() {
+        let mesh = load_model(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/cube.stl"))
+            .unwrap();
+        for extension in ["stl", "obj", "3mf"] {
+            let path = std::env::temp_dir().join(format!(
+                "lumislice-m2-roundtrip-{}.{extension}",
+                std::process::id()
+            ));
+            let bytes = save_model(&mesh, &path).unwrap();
+            assert!(bytes > 84);
+            let loaded = load_model(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(loaded.tris.len(), 12, "{extension}");
+            assert_eq!(loaded.bounds().0, [0.0; 3], "{extension}");
+            assert_eq!(loaded.bounds().1, [10.0; 3], "{extension}");
+        }
     }
 
     #[test]
