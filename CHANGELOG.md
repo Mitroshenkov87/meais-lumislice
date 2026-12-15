@@ -11,6 +11,13 @@ All notable changes to Lumislice are recorded here.
 - CBDDLP exports now contain real 116×116 and 290×290 RGB565 previews generated from the sliced layers.
 - Centralized native output-format selection and writing. All 198 built-in printer profiles are covered by automated writer/reader validation or an explicit unsupported-writer error before model loading and slicing.
 
+### Release hardening
+
+- Package executable-relative Vulkan `lumislice-gen` and pinned stable-diffusion.cpp `sd-cli` sidecars, binary hash manifests, MDL model catalogs, and third-party notices in the Windows installer/portable and Linux portable/AppImage/deb layouts.
+- Add optional MDL CUDA pack metadata and a Lux3D CUDA descriptor generator without adding CUDA to ordinary GUI packages.
+- Add installed-sidecar reporting, clean-install discovery without `PATH`, project-association checks, and upgrade/uninstall smoke coverage that preserves external models and projects.
+- Add local static packaging tests plus a comprehensive executable ROG validator and M7 checklist for real CUDA/Vulkan photo/text chains, VRAM release, cancellation, preparation, CTB v5/PM4U UVtools checks, and the physical installer matrix. Physical GPU/installer validation remains pending.
+
 ## 10.11 — 2026-12-10
 
 First stable release.

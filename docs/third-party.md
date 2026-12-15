@@ -96,3 +96,33 @@ The workspace also uses `byteorder`, `thiserror`, `aes`, `sha2`, `serde`, and `t
 `lumislice-mdl` uses `base64` 0.22 (MIT OR Apache-2.0), `ed25519-dalek` 2.2 (BSD-3-Clause), `hex` 0.4 (MIT OR Apache-2.0), `ureq` 2.12 (MIT OR Apache-2.0), `url` 2.5 (MIT OR Apache-2.0), `libc` (MIT OR Apache-2.0), and `windows-sys` (MIT OR Apache-2.0). Exact URL/IDNA versions are recorded in `Cargo.lock`.
 
 The resolved download/TLS/signature dependency tree was checked with `cargo tree -p lumislice-mdl --format "{p} {l}"`. Its additional license terms are Apache-2.0 WITH LLVM-exception, 0BSD, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0, and Unlicense, alongside MIT, Apache-2.0, and BSD-3-Clause. All are permissive; the tree contains no GPL or AGPL package.
+
+## Native generation tools
+
+The ordinary GUI has no Candle, Lux3D, CUDA, stable-diffusion.cpp, Python, or model-weight dependency. Generation runs in separate processes. Ordinary installer, portable, AppImage, and deb packages carry the Vulkan tools, their licence notices, and the MDL manifests under the generation directory described in `docs/m7-rog-validation.md`.
+
+| Component | Immutable revision | License | Distributed notice |
+| --- | --- | --- | --- |
+| Lux3D 0.3.0 / `lux3d-core` | `e0991344b2ad7e31cca1e79bfb47d76b1a9ce8bb` | Apache-2.0 | `licenses/APACHE-2.0.txt`, `licenses/NOTICES.txt` |
+| FerrisMind Candle fork | `be7d97eedce095de25ec9f9968bc66648ed41887` | MIT OR Apache-2.0 | `licenses/Candle-MIT.txt`, `licenses/APACHE-2.0.txt` |
+| stable-diffusion.cpp / `sd-cli` | `bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3` (`master-1247-bb5af6a`) | MIT | `licenses/stable-diffusion.cpp-MIT.txt` |
+
+Sources: [Lux3D](https://github.com/FerrisMind/Lux3D/tree/e0991344b2ad7e31cca1e79bfb47d76b1a9ce8bb), [Candle](https://github.com/FerrisMind/candle/tree/be7d97eedce095de25ec9f9968bc66648ed41887), and [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp/tree/bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3). Lux3D is built with Vulkan SDK 1.4.357.0 at build time only; end users need a Vulkan display driver, not the SDK. Linux `sd-cli` is built from the pinned source with Vulkan and without CUDA. Windows uses the pinned 32,690,540-byte Vulkan archive with SHA-256 `e7eb629d08ba95cb8352e4262e6c11f9151db61631c83619287dc916ca7cb59e`.
+
+No upstream Apache-licensed source file is modified in this packaging branch. Any Lux3D integration patch applied by the sidecar source milestone must retain upstream notices and mark each modified file; `NOTICES.txt` identifies that requirement. The staging manifest records the Lux3D and Candle commits alongside actual binary hashes.
+
+Optional CUDA packs are MDL downloads, never ordinary GUI package contents. stable-diffusion.cpp CUDA and its separate runtime archive are pinned in `manifests/cuda-packs.json`. The Lux3D CUDA descriptor is generated from final binaries by `finalize-lux3d-cuda.py`; it permits exactly the four CUDA 12 runtime DLLs documented in the M7 checklist. NVIDIA driver/toolkit components remain subject to their separate NVIDIA redistribution terms and are not linked into the ordinary GUI.
+
+## Generation model artifacts
+
+Models are downloaded on demand into the shared content-addressed MDL store, not embedded in application packages. Every source URL below includes an immutable revision. The packaged `manifests/models.json` is the machine-readable source of truth and the ROG validator rechecks every size and hash before inference.
+
+| Model artifact | Exact revision URL | Bytes | SHA-256 | License |
+| --- | --- | ---: | --- | --- |
+| TripoSG 1.5B Q8_0 GGUF | <https://huggingface.co/oxide-lab/TripoSG-GGUF/resolve/40e9349ff62f2270544f1bd11ca7104a9a77c6fe/TripoSG-1.5B-Q8_0.gguf> | 2,113,981,920 | `8ec7486168916da4db6beb5af0bfae5b3db706b6204c16a194ab2d8eacc1ad03` | MIT |
+| BiRefNet `model.safetensors` | <https://huggingface.co/ZhengPeng7/BiRefNet/resolve/e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4/model.safetensors> | 444,473,596 | `9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154` | MIT |
+| Z-Image-Turbo Q4_K GGUF | <https://huggingface.co/leejet/Z-Image-Turbo-GGUF/resolve/c61c0e422dc8b541b7548cf33a4ef8302b0f8085/z_image_turbo-Q4_K.gguf> | 3,864,250,304 | `14b375ab4f226bc5378f68f37e899ef3c2242b8541e61e2bc1aff40976086fbd` | Apache-2.0 |
+| Qwen3-4B-Instruct-2507 Q4_K_M GGUF | <https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf> | 2,497,281,120 | `3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597` | Apache-2.0 |
+| Z-Image VAE `ae.safetensors` | <https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/vae/ae.safetensors> | 335,304,388 | `afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38` | Apache-2.0 |
+
+TripoSG and BiRefNet MIT texts are distributed as `TripoSG-MIT.md` and `BiRefNet-MIT.txt`. The Apache-2.0 text covers Z-Image, Qwen, and the VAE. BRIA RMBG-1.4 and RMBG-2.0 are not used or distributed. No generation tool or model added here uses GPL, AGPL, or another copyleft-only license.
