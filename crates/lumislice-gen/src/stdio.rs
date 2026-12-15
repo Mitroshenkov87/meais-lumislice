@@ -10,6 +10,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::TryRecvError;
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::thread;
+#[cfg(feature = "mock")]
 use std::time::Duration;
 
 pub(crate) const EXIT_SUCCESS: i32 = 0;
