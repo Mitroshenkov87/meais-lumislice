@@ -2,6 +2,14 @@
 
 All notable changes to Lumislice are recorded here.
 
+## Unreleased
+
+### Text-to-model generation foundation
+
+- Add the pinned stable-diffusion.cpp adapter for Z-Image-Turbo, Qwen3 and the ungated VAE, with exact local-model arguments, offline credential isolation, bounded diagnostics, PNG validation and process-tree cancellation.
+- Add resumable text → image → segment → reconstruct → native-preparation orchestration. GPU stages run in separate, non-overlapping processes and persist hashed intermediates.
+- Add the separate GUI text-flow controller and native mesh-preparation adapter for M3 modal/scene integration, plus mock process and GUI flow tests.
+
 ## 10.11 — 2026-12-10
 
 First stable release.

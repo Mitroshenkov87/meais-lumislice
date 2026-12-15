@@ -18,6 +18,8 @@ mod project;
 mod recent;
 mod scene;
 mod startup;
+#[allow(dead_code)]
+mod text_generation;
 mod theme;
 mod tools;
 mod viewport;

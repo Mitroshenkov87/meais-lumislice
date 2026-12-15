@@ -36,3 +36,14 @@ Anycubic output uses these components:
   https://github.com/image-rs/image-png
 
 Other Rust crates and embedded fonts retain their own licenses, listed in docs/third-party.md and in each crate's package metadata.
+
+Native text-to-model generation integrates these separately distributed components:
+- stable-diffusion.cpp by leejet and contributors, licensed under MIT.
+  https://github.com/leejet/stable-diffusion.cpp/tree/bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3
+- Lux3D and its pinned Candle fork, licensed under Apache-2.0.
+  https://github.com/FerrisMind/Lux3D
+  https://github.com/FerrisMind/candle
+- Z-Image-Turbo, Qwen3 and the Comfy-Org Z-Image VAE, licensed under Apache-2.0.
+- BiRefNet and TripoSG, licensed under MIT.
+
+The exact runtime/model revisions and upstream sources are recorded in docs/third-party.md and crates/lumislice-gen/src/pins.rs. Packages containing any of these components must include their upstream licence texts.
