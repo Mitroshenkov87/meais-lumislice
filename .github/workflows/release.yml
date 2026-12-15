@@ -96,31 +96,14 @@ jobs:
             "/DSourceDir=$PWD\stage" "/O$PWD\dist" packaging\windows\lumislice.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
 
-      - name: Test silent install and uninstall
+      - name: Test installed package
         shell: pwsh
         run: |
           $setup = Join-Path $PWD "dist\lumislice-$env:TAG-windows-x86_64-setup.exe"
-          if (-not (Test-Path $setup)) { throw "installer not found: $setup" }
-          $dir = Join-Path $env:RUNNER_TEMP 'lumislice-install'
-          $log = Join-Path $env:RUNNER_TEMP 'lumislice-install.log'
-
-          $install = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList @(
-            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$dir`"", "/LOG=`"$log`"")
-          if ($install.ExitCode -ne 0) { Get-Content $log; throw "installer failed ($($install.ExitCode))" }
-
-          foreach ($file in 'lumislice.exe', 'lumislice-cli.exe', 'unins000.exe', 'LICENSE-MIT', 'LICENSE-APACHE', 'samples\cube.stl', 'samples\overhang.stl', 'samples\scorpion-girl-1to20.stl') {
-            if (-not (Test-Path (Join-Path $dir $file))) { throw "missing after install: $file" }
-          }
-          $lines = (& (Join-Path $dir 'lumislice-cli.exe') --list-printers | Measure-Object -Line).Lines
-          if ($LASTEXITCODE -ne 0 -or $lines -le 100) { throw "installed lumislice-cli failed" }
-
-          $uninstall = Start-Process -FilePath (Join-Path $dir 'unins000.exe') -Wait -PassThru -ArgumentList @(
-            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
-          if ($uninstall.ExitCode -ne 0) { throw "uninstaller failed ($($uninstall.ExitCode))" }
-          # The uninstaller finishes in a child process; give it time to remove files.
-          for ($i = 0; $i -lt 60 -and (Test-Path (Join-Path $dir 'lumislice.exe')); $i++) { Start-Sleep -Seconds 1 }
-          if (Test-Path (Join-Path $dir 'lumislice.exe')) { throw "lumislice.exe still present after uninstall" }
-          Write-Host "install/uninstall OK"
+          & packaging/windows/test-installed-package.ps1 `
+            -SetupPath $setup `
+            -InstallDir (Join-Path $env:RUNNER_TEMP 'lumislice-install') `
+            -WorkDir (Join-Path $env:RUNNER_TEMP 'lumislice-installer-smoke')
 
       - uses: actions/upload-artifact@v4
         with:
