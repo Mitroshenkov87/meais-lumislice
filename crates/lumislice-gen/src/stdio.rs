@@ -4,9 +4,11 @@ use lumislice_gen_protocol::{
     ProtocolError, ReadyEvent, Request, PROTOCOL_VERSION,
 };
 use std::io::{self, BufWriter, Write};
+#[cfg(feature = "mock")]
+use std::sync::mpsc::RecvTimeoutError;
 #[cfg(feature = "lux3d")]
 use std::sync::mpsc::TryRecvError;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{Receiver, SyncSender};
 use std::thread;
 use std::time::Duration;
 
@@ -207,6 +209,7 @@ pub(crate) fn checkpoint(
     }
 }
 
+#[cfg(feature = "mock")]
 pub(crate) fn wait_delay(
     receiver: &Receiver<Incoming>,
     emitter: &mut Emitter,
