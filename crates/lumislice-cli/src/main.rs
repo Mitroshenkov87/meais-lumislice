@@ -1,7 +1,7 @@
 use lumislice_core::{
     Layer, LayerParams, MachineProfile, PrintJob, PrinterDatabase, PrinterDefaults,
 };
-use lumislice_fileformats::{anycubic, cbddlp, ctb, ctb_encrypted, profile};
+use lumislice_fileformats::{anycubic, cbddlp, ctb, ctb_encrypted, output::OutputFormat, profile};
 use lumislice_slice::{rasterize, slice_at_z, stl};
 use std::env;
 use std::error::Error;
@@ -43,14 +43,6 @@ Options:
                           ctb-encrypted; UVtools-compatible derivation is default
   --version               Print application version
   -h, --help              Show this help";
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum OutputFormat {
-    Ctb,
-    CtbEncrypted,
-    Cbddlp,
-    Anycubic(&'static str),
-}
 
 #[derive(Debug)]
 struct Config {
@@ -298,6 +290,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         OutputFormat::Cbddlp => cbddlp::write(&job)?,
         OutputFormat::Anycubic(suffix) => anycubic::write(&job, suffix)?,
+        OutputFormat::Unsupported(_) => unreachable!(),
     };
     fs::write(&config.output, &bytes)?;
 
@@ -383,18 +376,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Config>, 
                 "--printer" => overrides.printer = Some(value),
                 "--printer-file" => overrides.printer_file = Some(PathBuf::from(value)),
                 "--format" => {
-                    overrides.format = Some(match value.as_str() {
-                        "ctb" => OutputFormat::Ctb,
-                        "ctb-encrypted" => OutputFormat::CtbEncrypted,
-                        "cbddlp" => OutputFormat::Cbddlp,
-                        "pm4u" => OutputFormat::Anycubic("pm4u"),
-                        "pm7" => OutputFormat::Anycubic("pm7"),
-                        "pm7m" => OutputFormat::Anycubic("pm7m"),
-                        "pwsz" => OutputFormat::Anycubic("pwsz"),
-                        "pp1" => OutputFormat::Anycubic("pp1"),
-                        "pp1m" => OutputFormat::Anycubic("pp1m"),
-                        _ => return Err(format!("unsupported format: {value}")),
-                    });
+                    let format = OutputFormat::parse(&value);
+                    if !format.is_supported() {
+                        return Err(format!("unsupported format: {value}"));
+                    }
+                    overrides.format = Some(format);
                 }
                 "--encryption-material" => {
                     overrides.encryption_material = Some(PathBuf::from(value));
@@ -554,25 +540,11 @@ fn apply_defaults(config: &mut Config, defaults: &PrinterDefaults) {
 }
 
 fn output_format_for_profile(profile: &MachineProfile) -> Result<OutputFormat, String> {
-    match profile.file_format.as_str() {
-        "ctb" => {
-            if profile.encryption_required == Some(true) || profile.format_version >= Some(5) {
-                Ok(OutputFormat::CtbEncrypted)
-            } else {
-                Ok(OutputFormat::Ctb)
-            }
-        }
-        "cbddlp" => Ok(OutputFormat::Cbddlp),
-        "pm4u" => Ok(OutputFormat::Anycubic("pm4u")),
-        "pm7" => Ok(OutputFormat::Anycubic("pm7")),
-        "pm7m" => Ok(OutputFormat::Anycubic("pm7m")),
-        "pwsz" => Ok(OutputFormat::Anycubic("pwsz")),
-        "pp1" => Ok(OutputFormat::Anycubic("pp1")),
-        "pp1m" => Ok(OutputFormat::Anycubic("pp1m")),
-        format => Err(format!(
-            "printer uses .{format} output; its binary Anycubic container is not implemented; choose --format ctb, ctb-encrypted, or cbddlp"
-        )),
-    }
+    let format = OutputFormat::from_profile(profile);
+    format
+        .ensure_supported()
+        .map_err(|error| error.to_string())?;
+    Ok(format)
 }
 
 fn list_printers(vendor: Option<&String>) -> Result<(), Box<dyn Error>> {

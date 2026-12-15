@@ -38,6 +38,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Static packaging checks
+        if: runner.os == 'Linux'
+        run: packaging/tests/run-static.sh
+
       - name: Build
         run: cargo build --workspace --locked
 

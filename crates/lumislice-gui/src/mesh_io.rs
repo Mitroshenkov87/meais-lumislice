@@ -1,4 +1,5 @@
 use lumislice_slice::Mesh;
+use std::collections::HashMap;
 use std::fs::File;
 use std::path::Path;
 
@@ -7,11 +8,12 @@ pub fn load_model(path: &Path) -> Result<Mesh, String> {
         .extension()
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase)
-        .ok_or_else(|| "The model file needs an STL, 3MF, or OBJ extension".to_owned())?;
+        .ok_or_else(|| "The model file needs an STL, 3MF, OBJ, or GLB extension".to_owned())?;
     let mesh = match extension.as_str() {
         "stl" => load_stl(path)?,
         "3mf" => load_3mf(path)?,
         "obj" => load_obj(path)?,
+        "glb" => glb::load(path)?,
         _ => return Err(format!("Unsupported model format: .{extension}")),
     };
     if mesh.tris.is_empty() {
@@ -86,11 +88,54 @@ fn load_3mf(path: &Path) -> Result<Mesh, String> {
             threemf::model::Unit::Foot => 304.8,
             threemf::model::Unit::Meter => 1000.0,
         };
-        for object in model.resources.object {
-            let Some(mesh) = object.mesh else {
-                continue;
-            };
-            for triangle in mesh.triangles.triangle {
+        let objects: HashMap<_, _> = model
+            .resources
+            .object
+            .iter()
+            .map(|object| (object.id, object))
+            .collect();
+        if objects.len() != model.resources.object.len() {
+            return Err("A 3MF model contains duplicate object IDs".into());
+        }
+        for item in &model.build.item {
+            let transform = item.transform.unwrap_or(IDENTITY_3MF);
+            append_3mf_object(
+                &objects,
+                item.objectid,
+                &transform,
+                scale,
+                &mut Vec::new(),
+                &mut tris,
+            )?;
+        }
+    }
+    Ok(Mesh { tris })
+}
+
+const IDENTITY_3MF: [f64; 12] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+
+fn append_3mf_object(
+    objects: &HashMap<usize, &threemf::model::Object>,
+    id: usize,
+    transform: &[f64; 12],
+    scale: f32,
+    stack: &mut Vec<usize>,
+    tris: &mut Vec<[[f32; 3]; 3]>,
+) -> Result<(), String> {
+    if stack.contains(&id) {
+        return Err(format!("3MF component cycle at object {id}"));
+    }
+    if stack.len() >= 128 {
+        return Err("3MF component nesting exceeds 128 levels".into());
+    }
+    let object = objects
+        .get(&id)
+        .ok_or_else(|| format!("3MF build item or component references missing object {id}"))?;
+    stack.push(id);
+    let result = (|| {
+        if let Some(mesh) = &object.mesh {
+            let mirror = determinant_3mf(transform) < 0.0;
+            for triangle in &mesh.triangles.triangle {
                 let mut output = [[0.0; 3]; 3];
                 for (corner, index) in [triangle.v1, triangle.v2, triangle.v3]
                     .into_iter()
@@ -101,18 +146,66 @@ fn load_3mf(path: &Path) -> Result<Mesh, String> {
                         .vertex
                         .get(index)
                         .ok_or_else(|| "A 3MF vertex index is out of bounds".to_owned())?;
+                    let point = transform_3mf(transform, [vertex.x, vertex.y, vertex.z]);
                     output[corner] = [
-                        vertex.x as f32 * scale,
-                        vertex.y as f32 * scale,
-                        vertex.z as f32 * scale,
+                        point[0] as f32 * scale,
+                        point[1] as f32 * scale,
+                        point[2] as f32 * scale,
                     ];
+                }
+                if mirror {
+                    output.swap(1, 2);
                 }
                 tris.push(output);
             }
         }
-    }
-    Ok(Mesh { tris })
+        if let Some(components) = &object.components {
+            for component in &components.component {
+                let local = component.transform.unwrap_or(IDENTITY_3MF);
+                let combined = compose_3mf(transform, &local);
+                append_3mf_object(objects, component.objectid, &combined, scale, stack, tris)?;
+            }
+        }
+        Ok(())
+    })();
+    stack.pop();
+    result
 }
+
+fn compose_3mf(parent: &[f64; 12], child: &[f64; 12]) -> [f64; 12] {
+    let mut output = [0.0; 12];
+    for row in 0..3 {
+        for column in 0..3 {
+            output[row * 3 + column] = (0..3)
+                .map(|index| parent[row * 3 + index] * child[index * 3 + column])
+                .sum();
+        }
+        output[9 + row] = parent[9 + row]
+            + (0..3)
+                .map(|index| parent[row * 3 + index] * child[9 + index])
+                .sum::<f64>();
+    }
+    output
+}
+
+fn transform_3mf(transform: &[f64; 12], point: [f64; 3]) -> [f64; 3] {
+    let mut output = [0.0; 3];
+    for (row, value) in output.iter_mut().enumerate() {
+        *value = transform[9 + row]
+            + transform[row * 3] * point[0]
+            + transform[row * 3 + 1] * point[1]
+            + transform[row * 3 + 2] * point[2];
+    }
+    output
+}
+
+fn determinant_3mf(transform: &[f64; 12]) -> f64 {
+    transform[0] * (transform[4] * transform[8] - transform[5] * transform[7])
+        - transform[1] * (transform[3] * transform[8] - transform[5] * transform[6])
+        + transform[2] * (transform[3] * transform[7] - transform[4] * transform[6])
+}
+
+mod glb;
 
 #[cfg(test)]
 mod tests {
@@ -172,5 +265,111 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         assert_eq!(mesh.tris.len(), 1);
         assert_eq!(mesh.tris[0][1], [10.0, 0.0, 0.0]);
+    }
+
+    fn triangle_mesh() -> threemf::Mesh {
+        threemf::Mesh {
+            vertices: threemf::model::Vertices {
+                vertex: vec![
+                    threemf::model::Vertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    threemf::model::Vertex {
+                        x: 1.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    threemf::model::Vertex {
+                        x: 0.0,
+                        y: 1.0,
+                        z: 0.0,
+                    },
+                ],
+            },
+            triangles: threemf::model::Triangles {
+                triangle: vec![threemf::model::Triangle {
+                    v1: 0,
+                    v2: 1,
+                    v3: 2,
+                }],
+            },
+        }
+    }
+
+    #[test]
+    fn applies_build_and_nested_component_transforms_only_to_build_items() {
+        let mut model = threemf::model::Model::from(triangle_mesh());
+        model.unit = threemf::model::Unit::Centimeter;
+        model.resources.object.push(threemf::model::Object {
+            id: 2,
+            components: Some(threemf::model::Components {
+                component: vec![threemf::model::Component {
+                    objectid: 1,
+                    transform: Some([2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0, 1.0, 0.0, 0.0]),
+                }],
+            }),
+            ..Default::default()
+        });
+        model.resources.object.push(threemf::model::Object {
+            id: 3,
+            mesh: Some(triangle_mesh()),
+            ..Default::default()
+        });
+        model.build.item[0].objectid = 2;
+        model.build.item[0].transform =
+            Some([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 10.0, 0.0, 5.0]);
+        let path = std::env::temp_dir().join(format!(
+            "lumislice-gui-components-{}.3mf",
+            std::process::id()
+        ));
+        threemf::write(File::create(&path).unwrap(), model).unwrap();
+        let mesh = load_model(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(mesh.tris.len(), 1);
+        assert_eq!(mesh.tris[0][0], [110.0, 0.0, 50.0]);
+        assert_eq!(mesh.tris[0][1], [130.0, 0.0, 50.0]);
+        assert_eq!(mesh.tris[0][2], [110.0, 20.0, 50.0]);
+    }
+
+    #[test]
+    fn mirrored_3mf_transform_reverses_triangle_winding() {
+        let mut model = threemf::model::Model::from(triangle_mesh());
+        model.build.item[0].transform =
+            Some([-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+        let path =
+            std::env::temp_dir().join(format!("lumislice-gui-mirror-{}.3mf", std::process::id()));
+        threemf::write(File::create(&path).unwrap(), model).unwrap();
+        let mesh = load_model(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(mesh.tris[0][1], [0.0, 1.0, 0.0]);
+        assert_eq!(mesh.tris[0][2], [-1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn rejects_3mf_component_cycles() {
+        let mut model = threemf::model::Model::default();
+        model.resources.object.push(threemf::model::Object {
+            id: 1,
+            components: Some(threemf::model::Components {
+                component: vec![threemf::model::Component {
+                    objectid: 1,
+                    transform: None,
+                }],
+            }),
+            ..Default::default()
+        });
+        model.build.item.push(threemf::model::Item {
+            objectid: 1,
+            transform: None,
+            partnumber: None,
+        });
+        let path =
+            std::env::temp_dir().join(format!("lumislice-gui-cycle-{}.3mf", std::process::id()));
+        threemf::write(File::create(&path).unwrap(), model).unwrap();
+        let error = load_model(&path).unwrap_err();
+        std::fs::remove_file(path).unwrap();
+        assert!(error.contains("cycle"));
     }
 }

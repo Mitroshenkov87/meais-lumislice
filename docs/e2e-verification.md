@@ -65,3 +65,29 @@ UVtoolsCmd --no-progress print-issues overhang.pm4u   # Issues: 0
 lumislice-gui --open assets/overhang.stl --printer elegoo-mars-3-pro --lay-flat --supports medium --slice --export overhang.ctb
 UVtoolsCmd --no-progress print-issues overhang.ctb    # Issues: 0
 ```
+
+## M5/M7: реальный текстовый запрос на ROG (не выполнялось на Linux)
+
+Проверка выполняется на Windows 11 / RTX 4090 Laptop 16 GB после интеграции M3 и сборки реальных M4-sidecar. Все пути моделей должны быть MDL-проверенными blob-файлами из закреплённого runtime-манифеста. Сначала отдельно проверяется тот же запрос, который передаёт адаптер:
+
+```powershell
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+$env:HF_DATASETS_OFFLINE = '1'
+$ZOut = 'C:\Lumislice\work\output\m5-real-prompt.partial.png'
+& $SdCli --diffusion-model $ZImage --vae $Vae --llm $Qwen `
+  -p 'single object, full body, plain white background, studio light, 3D figurine, a small dragon' `
+  --cfg-scale 1.0 --steps 8 -W 1024 -H 1024 -s 42 `
+  --offload-to-cpu -v -o $ZOut
+if ($LASTEXITCODE -ne 0) { throw "Z-Image failed: $LASTEXITCODE" }
+```
+
+Далее в Lumislice выполняется полный маршрут «По описанию» с запросом `a small dragon`, высотой 100 мм и подготовкой к печати. Приёмочные условия:
+
+- `source.png` декодируется как PNG 1024 × 1024; `matte.png`, `model.stl` и `prepared.stl` существуют, а `resume.json` содержит их хеши и не содержит текст запроса.
+- Трассировка этапов имеет порядок `sd start/exit`, `segment start/exit`, `reconstruct start/exit`, native prep. Между этапами `Get-Process sd-cli,lumislice-gen -ErrorAction SilentlyContinue` не возвращает процессов; пик VRAM каждого этапа ниже 15 GiB, а между этапами виден интервал освобождения.
+- Повторный запуск с теми же входными хешами не запускает процессы. Изменение запроса, seed, любой ревизии модели, параметров реконструкции или подготовки делает соответствующие cache keys недействительными.
+- Отмена по очереди во время `sd`, `segment` и `reconstruct` завершается состоянием «Отменено»; после grace period не остаётся процессов и не появляется модель в сцене. Повтор после отмены использует только целые проверенные intermediates.
+- Итоговая модель имеет высоту 100 мм, проходит repair/manifold/thickness checks и добавляется в сцену одной undoable-операцией. CTB v5 и PM4U экспортируются из неё; `UVtoolsCmd --no-progress print-issues` возвращает `Issues: 0` для обоих файлов.
+
+В документируемый результат заносятся реальные prompt/output hashes, тайминги, VRAM trace, логи отмены и снимки GUI. Этот раздел является ручным ROG gate и не подтверждает GPU-выполнение на машине разработки.

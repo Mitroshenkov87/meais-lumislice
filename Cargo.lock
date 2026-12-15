@@ -1338,6 +1338,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1600,9 +1602,11 @@ dependencies = [
 name = "lumislice-gen"
 version = "10.11.0"
 dependencies = [
+ "image",
  "libc",
  "lumislice-gen-protocol",
  "png",
+ "serde",
  "serde_json",
  "sha2",
  "stl_io",
@@ -1628,6 +1632,8 @@ dependencies = [
  "image",
  "lumislice-core",
  "lumislice-fileformats",
+ "lumislice-gen",
+ "lumislice-gen-protocol",
  "lumislice-mesh-ops",
  "lumislice-slice",
  "lumislice-supports",

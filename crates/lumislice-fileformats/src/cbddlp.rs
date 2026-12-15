@@ -6,9 +6,9 @@
 //!   Header (0x70 bytes) -> small preview -> large preview -> layer table ->
 //!   per-layer RLE1 data.
 
-use crate::rle;
+use crate::{ctb, rle};
 use byteorder::{LittleEndian, WriteBytesExt};
-use lumislice_core::{Error, PrintJob, Result};
+use lumislice_core::{Error, Layer, LayerImage, LayerParams, PrintJob, Result};
 use std::io::Write;
 
 pub const MAGIC_CBDDLP: u32 = 0x12FD0019;
@@ -16,26 +16,42 @@ pub const VERSION: u32 = 2;
 const HEADER_LEN: u32 = 0x70;
 const PREVIEW_HEADER_LEN: u32 = 32; // 8 * u32
 const LAYER_DEF_LEN: u32 = 36; // 9 * u32/f32
+const SMALL_PREVIEW_SIZE: (u32, u32) = (116, 116);
+const LARGE_PREVIEW_SIZE: (u32, u32) = (290, 290);
 
-fn write_preview<W: Write>(w: &mut W, preview_off: u32) -> Result<u32> {
-    // Minimal 1x1 black RGB565 preview: 32-byte preview header + 2-byte pixel data.
-    let data: [u8; 2] = [0, 0];
+fn write_preview<W: Write>(
+    w: &mut W,
+    preview_off: u32,
+    size: (u32, u32),
+    pixels: &[u16],
+) -> Result<u32> {
+    let expected = (size.0 as usize)
+        .checked_mul(size.1 as usize)
+        .ok_or_else(|| Error::Invalid("preview dimensions overflow pixel count".into()))?;
+    if pixels.len() != expected {
+        return Err(Error::Invalid(
+            "preview pixel count does not match dimensions".into(),
+        ));
+    }
     let image_data_offset = preview_off
         .checked_add(PREVIEW_HEADER_LEN)
         .ok_or_else(|| Error::Invalid("preview image offset overflow".into()))?;
-    let image_data_len = data.len() as u32;
+    let image_data_len = u32::try_from(pixels.len() * 2)
+        .map_err(|_| Error::Invalid("preview image exceeds u32::MAX bytes".into()))?;
     let total_size = PREVIEW_HEADER_LEN
         .checked_add(image_data_len)
         .ok_or_else(|| Error::Invalid("preview block size overflow".into()))?;
 
-    w.write_u32::<LittleEndian>(1)?; // width
-    w.write_u32::<LittleEndian>(1)?; // height
-    w.write_u32::<LittleEndian>(image_data_offset)?; // image data offset
-    w.write_u32::<LittleEndian>(image_data_len)?; // image data length
+    w.write_u32::<LittleEndian>(size.0)?;
+    w.write_u32::<LittleEndian>(size.1)?;
+    w.write_u32::<LittleEndian>(image_data_offset)?;
+    w.write_u32::<LittleEndian>(image_data_len)?;
     for _ in 0..4 {
-        w.write_u32::<LittleEndian>(0)?; // reserved
+        w.write_u32::<LittleEndian>(0)?;
     }
-    w.write_all(&data)?;
+    for pixel in pixels {
+        w.write_u16::<LittleEndian>(*pixel)?;
+    }
     Ok(total_size)
 }
 
@@ -69,14 +85,15 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
         encoded.push(rle::encode(&layer.image.pixels.to_vec()));
     }
 
-    // Preview blocks.
+    let small_pixels = ctb::project_preview(&job.layers, job.resolution, SMALL_PREVIEW_SIZE);
+    let large_pixels = ctb::project_preview(&job.layers, job.resolution, LARGE_PREVIEW_SIZE);
     let mut previews = Vec::new();
     let small_off = HEADER_LEN;
-    let small_size = write_preview(&mut previews, small_off)?;
+    let small_size = write_preview(&mut previews, small_off, SMALL_PREVIEW_SIZE, &small_pixels)?;
     let large_off = small_off
         .checked_add(small_size)
         .ok_or_else(|| Error::Invalid("large preview offset overflow".into()))?;
-    let large_size = write_preview(&mut previews, large_off)?;
+    let large_size = write_preview(&mut previews, large_off, LARGE_PREVIEW_SIZE, &large_pixels)?;
 
     let layer_table_off = large_off
         .checked_add(large_size)
@@ -148,6 +165,112 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
+pub fn read(data: &[u8]) -> Result<PrintJob> {
+    if u32_at(data, 0)? != MAGIC_CBDDLP {
+        return Err(Error::Invalid("not a CBDDLP container".into()));
+    }
+    let version = u32_at(data, 4)?;
+    if !(1..=2).contains(&version) {
+        return Err(Error::UnsupportedVersion(version));
+    }
+    let resolution = (u32_at(data, 0x30)?, u32_at(data, 0x34)?);
+    let expected_pixels = resolution
+        .0
+        .checked_mul(resolution.1)
+        .and_then(|count| usize::try_from(count).ok())
+        .filter(|count| *count > 0)
+        .ok_or_else(|| Error::Invalid("invalid CBDDLP resolution".into()))?;
+    let layer_count = u32_at(data, 0x40)? as usize;
+    let table_offset = u32_at(data, 0x3C)? as usize;
+    bytes_at(
+        data,
+        table_offset,
+        layer_count
+            .checked_mul(LAYER_DEF_LEN as usize)
+            .ok_or_else(|| Error::Invalid("CBDDLP layer table overflow".into()))?,
+        "CBDDLP layer table",
+    )?;
+    let normal = LayerParams {
+        exposure_s: f32_at(data, 0x20)?,
+        lift_height_mm: 0.0,
+        lift_speed_mm_min: 0.0,
+        retract_speed_mm_min: 0.0,
+        light_off_delay_s: f32_at(data, 0x28)?,
+    };
+    let bottom = LayerParams {
+        exposure_s: f32_at(data, 0x24)?,
+        ..normal
+    };
+    let mut layers = Vec::with_capacity(layer_count);
+    for index in 0..layer_count {
+        let record = table_offset + index * LAYER_DEF_LEN as usize;
+        let data_offset = u32_at(data, record + 12)? as usize;
+        let data_len = u32_at(data, record + 16)? as usize;
+        let pixels = rle::decode(
+            bytes_at(data, data_offset, data_len, "CBDDLP layer RLE")?,
+            expected_pixels,
+        )?;
+        layers.push(Layer {
+            image: LayerImage {
+                width: resolution.0,
+                height: resolution.1,
+                pixels: pixels.into(),
+            },
+            z_mm: f32_at(data, record)?,
+            params: LayerParams {
+                exposure_s: f32_at(data, record + 4)?,
+                light_off_delay_s: f32_at(data, record + 8)?,
+                ..normal
+            },
+        });
+    }
+    Ok(PrintJob {
+        machine_name: "Imported CBDDLP".into(),
+        resolution,
+        display_mm: (f32_at(data, 0x08)?, f32_at(data, 0x0C)?),
+        machine_z_mm: f32_at(data, 0x10)?,
+        layer_height_mm: f32_at(data, 0x1C)?,
+        bottom_layers: u32_at(data, 0x2C)?,
+        bottom,
+        normal,
+        transition_layers: 0,
+        anti_alias_level: u32_at(data, 0x54)?,
+        blur_level: 0,
+        resin_density_g_ml: 1.1,
+        resin_cost_per_kg: 30.0,
+        support_volume_ml: 0.0,
+        modified_timestamp_minutes: 0,
+        layers,
+    })
+}
+
+fn bytes_at<'a>(data: &'a [u8], offset: usize, len: usize, name: &str) -> Result<&'a [u8]> {
+    let end = offset
+        .checked_add(len)
+        .ok_or_else(|| Error::Invalid(format!("{name} range overflow")))?;
+    data.get(offset..end)
+        .ok_or_else(|| Error::Invalid(format!("{name} is outside the file")))
+}
+
+fn u32_at(data: &[u8], offset: usize) -> Result<u32> {
+    Ok(u32::from_le_bytes(
+        bytes_at(data, offset, 4, "CBDDLP field")?
+            .try_into()
+            .unwrap(),
+    ))
+}
+
+fn f32_at(data: &[u8], offset: usize) -> Result<f32> {
+    let value = f32::from_bits(u32_at(data, offset)?);
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(Error::Invalid(format!(
+            "CBDDLP field at {offset:#x} is not finite"
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,7 +322,7 @@ mod tests {
         }
     }
 
-    fn check_preview_block(bytes: &[u8], header_field_offset: u64) {
+    fn check_preview_block(bytes: &[u8], header_field_offset: u64, size: (u32, u32)) {
         let mut c = Cursor::new(bytes);
         c.seek(SeekFrom::Start(header_field_offset)).unwrap();
         let preview_off = c.read_u32::<LittleEndian>().unwrap();
@@ -208,11 +331,12 @@ mod tests {
         let h = c.read_u32::<LittleEndian>().unwrap();
         let img_off = c.read_u32::<LittleEndian>().unwrap();
         let img_len = c.read_u32::<LittleEndian>().unwrap();
-        assert_eq!(w, 1);
-        assert_eq!(h, 1);
+        assert_eq!((w, h), size);
         assert_eq!(img_off, preview_off + 32);
-        assert_eq!(img_len, 2);
+        assert_eq!(img_len, w * h * 2);
         assert!((img_off as usize) + (img_len as usize) <= bytes.len());
+        let pixels = &bytes[img_off as usize..(img_off + img_len) as usize];
+        assert!(pixels.chunks_exact(2).any(|pixel| pixel != [0, 0]));
     }
 
     #[test]
@@ -224,8 +348,8 @@ mod tests {
         assert_eq!(c.read_u32::<LittleEndian>().unwrap(), VERSION);
 
         // Verify both large (0x38) and small (0x44) preview headers.
-        check_preview_block(&bytes, 0x38);
-        check_preview_block(&bytes, 0x44);
+        check_preview_block(&bytes, 0x38, LARGE_PREVIEW_SIZE);
+        check_preview_block(&bytes, 0x44, SMALL_PREVIEW_SIZE);
 
         // layer count field at offset 0x40 (see header layout).
         c.seek(SeekFrom::Start(0x40)).unwrap();

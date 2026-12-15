@@ -22,6 +22,9 @@ Existing crates:
 | `lumislice-supports` | Overhang/island detection, profile-driven support geometry and boolean union. |
 | `lumislice-cli` | Command-line front end. |
 | `lumislice-gui` | Desktop application, localized controls, multi-model scene editing, GPU viewport, slicing and native-format export. Scene state and undoable commands live in `scene.rs`. |
+| `lumislice-gen-protocol` | Versioned JSON-lines generation requests, events and artifact validation. |
+| `lumislice-gen` | Mock generation sidecar, process supervision, stable-diffusion.cpp adapter and sequential text-to-model orchestration. |
+| `lumislice-mdl` | Shared model manifests, verified content-addressed blobs and model views. |
 
 Planned crates *(planned)*:
 
@@ -89,6 +92,14 @@ The first desktop application uses `eframe` and `egui` for controls and `wgpu` f
 - The startup screen and About window use the current branding assets and application version.
 - Multiple models can be selected in the list or by viewport picking. Numeric transforms, duplication, deletion, plate dropping, automatic layout, and undo/redo operate on the shared scene; slicing accepts the active model or all models.
 - Interactive 3D transform gizmos and layer preview are planned.
+
+## Text-to-model generation
+
+`lumislice-gen::sd` launches the pinned stable-diffusion.cpp `sd-cli` directly with an argument array. The prompt is wrapped internally, Z-Image-Turbo runs at CFG 1.0 for 8 steps at 1024 × 1024, and all three model paths must name local regular files. Hub credentials are removed, offline mode is set, diagnostics are bounded, and cancellation kills the whole process tree. A `.partial.png` staging file is renamed to `.partial`, decoded, dimension-checked and hashed before atomic publication.
+
+`lumislice-gen::text_pipeline` runs text-to-image, BiRefNet segmentation, TripoSG reconstruction and native preparation in that order. Every generation stage uses a new process and waits for process exit before the next starts. `source.png`, `matte.png`, `model.stl`, `prepared.stl` and `resume.json` live in the job directory. Resume keys cover the wrapped input, seed, immutable model/runtime revisions, reconstruction parameters and native-preparation options; plaintext prompts are not written to the resume file.
+
+The GUI integration boundary is `lumislice-gui/src/text_generation.rs`. Its controller exposes stage, cancellation, failure, retry and completion states for the M3 modal, and `MeshNativePrep` validates, scales and optionally hollows/drains the reconstructed mesh. Scene insertion remains an M3 responsibility.
 
 ## Command-line tool
 

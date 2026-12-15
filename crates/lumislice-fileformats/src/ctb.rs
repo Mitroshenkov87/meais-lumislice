@@ -644,6 +644,170 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
+pub fn read(data: &[u8]) -> Result<PrintJob> {
+    let magic = read_u32(data, 0)?;
+    if !matches!(magic, MAGIC_CTB | MAGIC_CTB_V4) {
+        return Err(Error::Invalid("not an unencrypted CTB container".into()));
+    }
+    let version = read_u32(data, 4)?;
+    if version != VERSION {
+        return Err(Error::UnsupportedVersion(version));
+    }
+    let resolution = (read_u32(data, 0x34)?, read_u32(data, 0x38)?);
+    let expected_pixels = resolution
+        .0
+        .checked_mul(resolution.1)
+        .and_then(|count| usize::try_from(count).ok())
+        .filter(|count| *count > 0)
+        .ok_or_else(|| Error::Invalid("invalid CTB resolution".into()))?;
+    let layer_count = read_u32(data, 0x44)? as usize;
+    let table_offset = read_u32(data, 0x40)? as usize;
+    read_bytes(
+        data,
+        table_offset,
+        layer_count
+            .checked_mul(LAYER_DEF_LEN as usize)
+            .ok_or_else(|| Error::Invalid("CTB layer table overflow".into()))?,
+        "CTB layer table",
+    )?;
+    let print_params = read_u32(data, 0x54)? as usize;
+    let slicer_info = read_u32(data, 0x68)? as usize;
+    read_bytes(
+        data,
+        print_params,
+        PRINT_PARAMS_LEN as usize,
+        "CTB print parameters",
+    )?;
+    read_bytes(
+        data,
+        slicer_info,
+        SLICER_INFO_LEN as usize,
+        "CTB slicer info",
+    )?;
+    let normal = LayerParams {
+        exposure_s: read_f32(data, 0x24)?,
+        lift_height_mm: read_f32(data, print_params + 0x08)?,
+        lift_speed_mm_min: read_f32(data, print_params + 0x0C)?,
+        retract_speed_mm_min: read_f32(data, print_params + 0x10)?,
+        light_off_delay_s: read_f32(data, slicer_info + 0x34)?,
+    };
+    let print_params_v4 = read_u32(data, slicer_info + 0x40)? as usize;
+    read_bytes(
+        data,
+        print_params_v4,
+        PRINT_PARAMS_V4_LEN as usize,
+        "CTB v4 print parameters",
+    )?;
+    let bottom = LayerParams {
+        exposure_s: read_f32(data, 0x28)?,
+        lift_height_mm: read_f32(data, print_params)?,
+        lift_speed_mm_min: read_f32(data, print_params + 0x04)?,
+        retract_speed_mm_min: read_f32(data, print_params_v4)?,
+        ..normal
+    };
+    let name_offset = read_u32(data, slicer_info + 0x1C)? as usize;
+    let name_len = read_u32(data, slicer_info + 0x20)? as usize;
+    let machine_name = if name_len == 0 {
+        "Imported CTB".into()
+    } else {
+        std::str::from_utf8(read_bytes(data, name_offset, name_len, "CTB machine name")?)
+            .map_err(|_| Error::Invalid("CTB machine name is not UTF-8".into()))?
+            .to_owned()
+    };
+    let anti_alias_level = read_u32(data, slicer_info + 0x2C)?;
+    if !(1..=16).contains(&anti_alias_level) {
+        return Err(Error::Invalid(
+            "CTB anti-alias level is outside 1..=16".into(),
+        ));
+    }
+    let mut layers = Vec::with_capacity(layer_count);
+    for index in 0..layer_count {
+        let table_record = table_offset + index * LAYER_DEF_LEN as usize;
+        let data_offset = read_u32(data, table_record + 12)? as usize;
+        let data_len = read_u32(data, table_record + 16)? as usize;
+        let record_offset = data_offset
+            .checked_sub(LAYER_DATA_EX_LEN as usize)
+            .ok_or_else(|| {
+                Error::Invalid(format!("CTB layer {index} has no extended definition"))
+            })?;
+        let record = read_bytes(
+            data,
+            record_offset,
+            LAYER_DATA_EX_LEN as usize,
+            "CTB extended layer definition",
+        )?;
+        if read_u32(record, 24)? != LAYER_DATA_EX_LEN {
+            return Err(Error::Invalid(format!(
+                "CTB layer {index} extended definition has an unexpected size"
+            )));
+        }
+        let pixels = decode_rle(
+            read_bytes(data, data_offset, data_len, "CTB layer RLE")?,
+            expected_pixels,
+        )?;
+        layers.push(lumislice_core::Layer {
+            image: lumislice_core::LayerImage {
+                width: resolution.0,
+                height: resolution.1,
+                pixels: pixels.into(),
+            },
+            z_mm: read_f32(record, 0)?,
+            params: LayerParams {
+                exposure_s: read_f32(record, 4)?,
+                lift_height_mm: read_f32(record, 40)?,
+                lift_speed_mm_min: read_f32(record, 44)?,
+                retract_speed_mm_min: read_f32(record, 56)?,
+                light_off_delay_s: read_f32(record, 72)?,
+            },
+        });
+    }
+    Ok(PrintJob {
+        machine_name,
+        resolution,
+        display_mm: (read_f32(data, 0x08)?, read_f32(data, 0x0C)?),
+        machine_z_mm: read_f32(data, 0x10)?,
+        layer_height_mm: read_f32(data, 0x20)?,
+        bottom_layers: read_u32(data, 0x30)?,
+        bottom,
+        normal,
+        transition_layers: read_u32(data, slicer_info + 0x3C)?,
+        anti_alias_level,
+        blur_level: 0,
+        resin_density_g_ml: 1.1,
+        resin_cost_per_kg: 30.0,
+        support_volume_ml: 0.0,
+        modified_timestamp_minutes: read_u32(data, slicer_info + 0x28)?,
+        layers,
+    })
+}
+
+fn read_bytes<'a>(data: &'a [u8], offset: usize, len: usize, name: &str) -> Result<&'a [u8]> {
+    let end = offset
+        .checked_add(len)
+        .ok_or_else(|| Error::Invalid(format!("{name} range overflow")))?;
+    data.get(offset..end)
+        .ok_or_else(|| Error::Invalid(format!("{name} is outside the file")))
+}
+
+fn read_u32(data: &[u8], offset: usize) -> Result<u32> {
+    Ok(u32::from_le_bytes(
+        read_bytes(data, offset, 4, "CTB field")?
+            .try_into()
+            .unwrap(),
+    ))
+}
+
+fn read_f32(data: &[u8], offset: usize) -> Result<f32> {
+    let value = f32::from_bits(read_u32(data, offset)?);
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(Error::Invalid(format!(
+            "CTB field at {offset:#x} is not finite"
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
