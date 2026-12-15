@@ -97,6 +97,7 @@ pub struct LumisliceApp {
     manual_supports: bool,
     selected_support: Option<SupportSelection>,
     job: Option<Arc<PrintJob>>,
+    job_is_imported: bool,
     estimate_job: Option<PrintJob>,
     estimate: Option<PrintEstimate>,
     revision: u64,
@@ -207,6 +208,7 @@ impl LumisliceApp {
             manual_supports: false,
             selected_support: None,
             job: None,
+            job_is_imported: false,
             estimate_job: None,
             estimate: None,
             revision: 0,
@@ -319,6 +321,7 @@ impl LumisliceApp {
 
     fn invalidate_job(&mut self) {
         self.job = None;
+        self.job_is_imported = false;
         self.estimate_job = None;
         self.estimate = None;
         self.revision = self.revision.wrapping_add(1);
@@ -343,7 +346,13 @@ impl LumisliceApp {
 
     fn open_model(&mut self) {
         let paths = rfd::FileDialog::new()
-            .add_filter(self.t(Text::ModelFiles), &["stl", "3mf", "obj"])
+            .add_filter(self.t(Text::ModelFiles), &["stl", "3mf", "obj", "glb"])
+            .add_filter(
+                self.t(Text::SlicedFiles),
+                &[
+                    "ctb", "cbddlp", "pm4u", "pm7", "pm7m", "pwsz", "pp1", "pp1m",
+                ],
+            )
             .pick_files();
         if let Some(paths) = paths {
             self.load_paths(paths);
@@ -351,6 +360,10 @@ impl LumisliceApp {
     }
 
     fn load_paths(&mut self, paths: Vec<PathBuf>) {
+        let sliced_files = paths
+            .iter()
+            .filter(|path| lumislice_fileformats::inspect::is_supported_path(path))
+            .count();
         let mut loaded = 0_usize;
         let mut errors = Vec::new();
         for path in paths {
@@ -360,7 +373,11 @@ impl LumisliceApp {
             }
         }
         if errors.is_empty() {
-            self.status = format!("{}: {loaded}", self.t(Text::ModelLoaded));
+            if sliced_files == 0 {
+                self.status = format!("{}: {loaded}", self.t(Text::ModelLoaded));
+            } else if loaded > 1 {
+                self.status = format!("{}: {loaded}", self.t(Text::SlicedFiles));
+            }
             self.status_is_error = false;
         } else {
             self.set_error(errors.join("; "));
@@ -370,6 +387,9 @@ impl LumisliceApp {
     fn load_path(&mut self, path: PathBuf) -> Result<(), String> {
         if crate::project::is_project_path(&path) {
             return self.open_project_file(path);
+        }
+        if lumislice_fileformats::inspect::is_supported_path(&path) {
+            return self.open_sliced_file(path);
         }
         let printer = self.printer().clone();
         let id = engine::load_model_into_scene(&mut self.scene, &printer, path.clone())?;
@@ -382,6 +402,32 @@ impl LumisliceApp {
         self.record_recent(&path);
         crate::logging::log(&format!("model opened: {}", path.display()));
         self.invalidate_job();
+        Ok(())
+    }
+
+    fn open_sliced_file(&mut self, path: PathBuf) -> Result<(), String> {
+        let inspected =
+            lumislice_fileformats::inspect::read_path(&path).map_err(|error| error.to_string())?;
+        let layers = inspected.job.layers.len();
+        self.estimate = Some(PrintEstimate::from_job(&inspected.job));
+        self.estimate_job = None;
+        self.job = Some(Arc::new(inspected.job));
+        self.job_is_imported = true;
+        self.view_mode = ViewMode::Layers;
+        self.layer_selection = LayerSelection::default();
+        self.layer_texture = None;
+        self.layer_texture_number = None;
+        self.mini_view = None;
+        self.mini_texture = None;
+        self.mini_texture_number = None;
+        self.revision = self.revision.wrapping_add(1);
+        self.record_recent(&path);
+        self.status = self
+            .t(Text::SlicedFileLoaded)
+            .replace("{format}", &inspected.format.to_ascii_uppercase())
+            .replace("{layers}", &layers.to_string())
+            .replace("{path}", &path.display().to_string());
+        self.status_is_error = false;
         Ok(())
     }
 
@@ -695,6 +741,7 @@ impl LumisliceApp {
             }
             Command::Export => {
                 idle && self.job.is_some()
+                    && !self.job_is_imported
                     && engine::OutputFormat::native(self.printer()).is_supported()
             }
             Command::ResetView | Command::Exit => true,
@@ -1047,6 +1094,9 @@ impl LumisliceApp {
     }
 
     fn start_export(&mut self, ctx: &egui::Context) {
+        if self.job_is_imported {
+            return;
+        }
         let Some(job) = self.job.clone() else {
             return;
         };
@@ -1170,6 +1220,7 @@ impl LumisliceApp {
                     self.estimate_job = None;
                     self.estimate = Some(estimate);
                     self.job = Some(Arc::new(job));
+                    self.job_is_imported = false;
                 } else {
                     self.status = self.t(Text::Ready).to_owned();
                     self.status_is_error = false;
@@ -2862,6 +2913,9 @@ impl LumisliceApp {
 
     /// Small 3D inset: the model with supports and a band at the current slice height.
     fn layer_mini_view(&mut self, ui: &egui::Ui, rect: egui::Rect, number: u32, slice_z: f32) {
+        if self.job_is_imported {
+            return;
+        }
         if self.mini_view.is_none() {
             let mut triangles = Vec::new();
             let mut supports = Vec::new();

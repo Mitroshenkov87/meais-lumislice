@@ -9,6 +9,7 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub models: Vec<PathBuf>,
+    pub inspect: Option<PathBuf>,
     pub printer: String,
     pub lay_flat: bool,
     pub auto_orient: bool,
@@ -23,6 +24,7 @@ pub struct Config {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
     pub printer: String,
+    pub inspected_format: Option<String>,
     pub models: usize,
     pub support_points: usize,
     pub layers: usize,
@@ -42,6 +44,7 @@ pub fn is_headless(args: &[OsString]) -> bool {
         "--export",
         "--layer-height",
         "--drain-hole-diameter",
+        "--inspect",
     ];
     args.iter().any(|argument| {
         let argument = argument.to_string_lossy();
@@ -56,6 +59,7 @@ pub fn is_headless(args: &[OsString]) -> bool {
 pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, String> {
     let args: Vec<OsString> = args.into_iter().collect();
     let mut models = Vec::new();
+    let mut inspect = None;
     let mut printer = None;
     let mut lay_flat = false;
     let mut auto_orient = false;
@@ -106,6 +110,12 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
                 }
                 models.push(PathBuf::from(value));
             }
+            "--inspect" => {
+                if value.is_empty() {
+                    return Err("--inspect requires a non-empty sliced-file path".into());
+                }
+                inspect = Some(PathBuf::from(value));
+            }
             "--printer" => {
                 printer = Some(
                     value
@@ -148,17 +158,38 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
         }
         index += 1;
     }
-    if models.is_empty() {
-        return Err("headless mode requires --open <model>".into());
+    if inspect.is_some()
+        && (!models.is_empty()
+            || printer.is_some()
+            || lay_flat
+            || auto_orient
+            || supports.is_some()
+            || hollow
+            || slice
+            || export.is_some()
+            || layer_height_mm.is_some()
+            || drain_diameter_mm.is_some())
+    {
+        return Err("--inspect cannot be combined with slicing options".into());
     }
-    let printer = printer
-        .filter(|printer| !printer.trim().is_empty())
-        .ok_or_else(|| "headless mode requires --printer <id|name>".to_owned())?;
-    if !slice {
-        return Err("headless mode requires --slice".into());
+    if inspect.is_none() {
+        if models.is_empty() {
+            return Err("headless mode requires --open <model>".into());
+        }
+        if !slice {
+            return Err("headless mode requires --slice".into());
+        }
     }
+    let printer = if inspect.is_some() {
+        String::new()
+    } else {
+        printer
+            .filter(|printer| !printer.trim().is_empty())
+            .ok_or_else(|| "headless mode requires --printer <id|name>".to_owned())?
+    };
     Ok(Config {
         models,
+        inspect,
         printer,
         lay_flat,
         auto_orient,
@@ -172,6 +203,19 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
 }
 
 pub fn run(config: &Config) -> Result<Report, String> {
+    if let Some(path) = &config.inspect {
+        let inspected =
+            lumislice_fileformats::inspect::read_path(path).map_err(|error| error.to_string())?;
+        return Ok(Report {
+            printer: inspected.job.machine_name,
+            inspected_format: Some(inspected.format),
+            models: 0,
+            support_points: 0,
+            layers: inspected.job.layers.len(),
+            orientation_deg: None,
+            output: None,
+        });
+    }
     let database = PrinterDatabase::built_in().map_err(|error| error.to_string())?;
     let printer = database
         .lookup(&config.printer)
@@ -182,13 +226,9 @@ pub fn run(config: &Config) -> Result<Report, String> {
 
 fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, String> {
     if config.export.is_some() {
-        let format = engine::OutputFormat::native(printer);
-        if !format.is_supported() {
-            return Err(format!(
-                "The native .{} writer is not implemented",
-                format.extension()
-            ));
-        }
+        engine::OutputFormat::native(printer)
+            .ensure_supported()
+            .map_err(|error| error.to_string())?;
     }
 
     let mut scene = Scene::default();
@@ -269,6 +309,7 @@ fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, String
     };
     Ok(Report {
         printer: printer.full_name(),
+        inspected_format: None,
         models: scene.models().len(),
         support_points: scene
             .models()
@@ -287,6 +328,9 @@ fn startup_layer_height(printer: &Printer) -> f32 {
 
 pub fn print_report(report: &Report) {
     println!("Printer: {}", report.printer);
+    if let Some(format) = &report.inspected_format {
+        println!("Inspected format: {}", format.to_ascii_uppercase());
+    }
     println!("Models: {}", report.models);
     if let Some([x, y]) = report.orientation_deg {
         println!("Orientation: X {x:.1}°, Y {y:.1}°");
@@ -404,6 +448,7 @@ mod tests {
         let output = output_path("ctb");
         let config = Config {
             models: vec![cube()],
+            inspect: None,
             printer: "small".into(),
             lay_flat: true,
             auto_orient: false,
@@ -440,6 +485,7 @@ mod tests {
         printer.encryption_required = None;
         let config = Config {
             models: vec![cube()],
+            inspect: None,
             printer: "small".into(),
             lay_flat: true,
             auto_orient: false,
@@ -455,5 +501,59 @@ mod tests {
         let bytes = std::fs::read(&output).unwrap();
         std::fs::remove_file(output).unwrap();
         assert!(bytes.starts_with(b"PK"));
+    }
+
+    #[test]
+    fn inspects_exported_layers_without_a_printer_or_slicing_options() {
+        let output = output_path("cbddlp");
+        let mut printer = small_printer();
+        printer.file_format = "cbddlp".into();
+        let export = Config {
+            models: vec![cube()],
+            inspect: None,
+            printer: "small".into(),
+            lay_flat: true,
+            auto_orient: false,
+            supports: None,
+            hollow: false,
+            slice: true,
+            export: Some(output.clone()),
+            layer_height_mm: Some(0.25),
+            drain_diameter_mm: None,
+        };
+        run_with_printer(&export, &printer).unwrap();
+        let config = parse_args(args(&["--inspect", output.to_str().unwrap()])).unwrap();
+        let report = run(&config).unwrap();
+        std::fs::remove_file(output).unwrap();
+        assert_eq!(report.inspected_format.as_deref(), Some("cbddlp"));
+        assert_eq!(report.layers, 40);
+    }
+
+    #[test]
+    fn unsupported_native_export_is_blocked_before_model_loading_or_slicing() {
+        let mut printer = small_printer();
+        printer.file_format = "fdg".into();
+        let config = Config {
+            models: vec![PathBuf::from("/tmp/lumislice-file-that-does-not-exist.stl")],
+            inspect: None,
+            printer: "small".into(),
+            lay_flat: false,
+            auto_orient: false,
+            supports: None,
+            hollow: false,
+            slice: true,
+            export: Some(output_path("fdg")),
+            layer_height_mm: None,
+            drain_diameter_mm: None,
+        };
+        let error = run_with_printer(&config, &printer).unwrap_err();
+        assert!(error.contains(".fdg export is unavailable"));
+        assert!(error.contains("writer is not implemented"));
+        assert!(!error.contains("No such file"));
+    }
+
+    #[test]
+    fn inspection_rejects_slicing_options() {
+        assert!(parse_args(args(&["--inspect", "job.ctb", "--open", "cube.stl"])).is_err());
     }
 }
