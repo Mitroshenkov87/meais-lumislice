@@ -1,10 +1,122 @@
+mod intersections;
+mod prepare;
+mod thickness;
+mod topology;
+
+pub use prepare::{
+    auto_orient, prepare_generated_mesh, scale_to_height, HollowOptions, OrientationReport,
+    PrepOptions, PrepReport,
+};
+pub use thickness::{check_wall_thickness, ThicknessOptions, ThicknessReport, ThicknessViolation};
+pub use topology::{
+    analyze_mesh, repair_mesh, MeshBounds, MeshReport, RepairAction, RepairOptions, RepairReport,
+};
+
 use lumislice_core::{Error, Result};
 use lumislice_slice::{Mesh, Tri};
 use manifold_rust::{linalg::Vec3, manifold::Manifold, types::Error as ManifoldError};
+use std::collections::BTreeMap;
 
 pub const DEFAULT_WALL_THICKNESS_MM: f32 = 2.0;
 pub const DEFAULT_DRAIN_HOLE_DIAMETER_MM: f32 = 5.0;
 pub const DEFAULT_INFILL_DENSITY_PERCENT: f32 = 30.0;
+
+#[derive(Clone, Debug)]
+pub(crate) struct IndexedMesh {
+    pub vertices: Vec<[f32; 3]>,
+    pub faces: Vec<[u32; 3]>,
+}
+
+impl IndexedMesh {
+    pub fn from_mesh(mesh: &Mesh, tolerance: f32) -> Self {
+        let mut indexed = Self {
+            vertices: Vec::new(),
+            faces: Vec::with_capacity(mesh.tris.len()),
+        };
+        let mut exact = BTreeMap::<[u32; 3], u32>::new();
+        let mut cells = BTreeMap::<[i64; 3], Vec<u32>>::new();
+        for triangle in &mesh.tris {
+            let mut face = [0_u32; 3];
+            for (corner, vertex) in triangle.iter().enumerate() {
+                let key = vertex.map(f32::to_bits);
+                let index = if let Some(index) = exact.get(&key) {
+                    *index
+                } else {
+                    let mut found = None;
+                    if tolerance > 0.0 && vertex.iter().all(|value| value.is_finite()) {
+                        let cell = vertex.map(|value| (value / tolerance).floor() as i64);
+                        let mut best = (f64::from(tolerance) * f64::from(tolerance), u32::MAX);
+                        for x in cell[0] - 1..=cell[0] + 1 {
+                            for y in cell[1] - 1..=cell[1] + 1 {
+                                for z in cell[2] - 1..=cell[2] + 1 {
+                                    if let Some(candidates) = cells.get(&[x, y, z]) {
+                                        for &candidate in candidates {
+                                            let other = indexed.vertices[candidate as usize];
+                                            let distance = (0..3)
+                                                .map(|axis| {
+                                                    let delta =
+                                                        f64::from(vertex[axis] - other[axis]);
+                                                    delta * delta
+                                                })
+                                                .sum::<f64>();
+                                            if distance <= best.0
+                                                && (distance < best.0 || candidate < best.1)
+                                            {
+                                                best = (distance, candidate);
+                                                found = Some(candidate);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(index) = found {
+                        exact.insert(key, index);
+                        index
+                    } else {
+                        let index = indexed.vertices.len() as u32;
+                        indexed.vertices.push(*vertex);
+                        exact.insert(key, index);
+                        if tolerance > 0.0 && vertex.iter().all(|value| value.is_finite()) {
+                            let cell = vertex.map(|value| (value / tolerance).floor() as i64);
+                            cells.entry(cell).or_default().push(index);
+                        }
+                        index
+                    }
+                };
+                face[corner] = index;
+            }
+            indexed.faces.push(face);
+        }
+        indexed
+    }
+
+    pub fn to_mesh(&self) -> Mesh {
+        Mesh {
+            tris: self
+                .faces
+                .iter()
+                .map(|face| face.map(|index| self.vertices[index as usize]))
+                .collect(),
+        }
+    }
+
+    pub fn remove_unused_vertices(&mut self) {
+        let mut remap = vec![u32::MAX; self.vertices.len()];
+        let mut vertices = Vec::new();
+        for face in &mut self.faces {
+            for index in face {
+                if remap[*index as usize] == u32::MAX {
+                    remap[*index as usize] = vertices.len() as u32;
+                    vertices.push(self.vertices[*index as usize]);
+                }
+                *index = remap[*index as usize];
+            }
+        }
+        self.vertices = vertices;
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DrainHole {
@@ -105,6 +217,10 @@ pub fn has_enclosed_cavity(mesh: &Mesh) -> bool {
     !enclosed_cavities(mesh).is_empty()
 }
 
+pub(crate) fn enclosed_cavity_count(mesh: &Mesh) -> usize {
+    enclosed_cavities(mesh).len()
+}
+
 fn automatic_drain_holes(mesh: &Mesh, diameter_mm: f32) -> Vec<DrainHole> {
     let (mesh_lo, _) = mesh.bounds();
     enclosed_cavities(mesh)
@@ -125,25 +241,78 @@ pub fn hollow(mesh: &Mesh, wall_thickness_mm: f32) -> Result<Mesh> {
             "wall thickness must be a finite number greater than zero".into(),
         ));
     }
-    let original = to_manifold(mesh)?;
-    let inner = original.minkowski_difference(&Manifold::sphere(f64::from(wall_thickness_mm), 32));
+    let report = analyze_mesh(mesh);
+    topology::validate_closed(&report)?;
+    let bounds = report
+        .bounds
+        .ok_or_else(|| Error::Invalid("cannot hollow an empty mesh".into()))?;
+    let extent = bounds.size().into_iter().fold(0.0_f32, f32::max);
+    if extent <= 0.0 {
+        return Err(Error::Invalid("cannot hollow a zero-sized mesh".into()));
+    }
+    match hollow_at_scale(mesh, wall_thickness_mm, 1.0) {
+        Ok(shell) => Ok(shell),
+        Err(original_error) if (extent - 10.0).abs() > f32::EPSILON => {
+            hollow_at_scale(mesh, wall_thickness_mm, 10.0 / extent).map_err(|_| original_error)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn hollow_at_scale(mesh: &Mesh, wall_thickness_mm: f32, scale: f32) -> Result<Mesh> {
+    let scaled = Mesh {
+        tris: mesh
+            .tris
+            .iter()
+            .map(|triangle| triangle.map(|vertex| vertex.map(|value| value * scale)))
+            .collect(),
+    };
+    let original = to_manifold(&scaled)?;
+    let inner =
+        original.minkowski_difference(&Manifold::sphere(f64::from(wall_thickness_mm * scale), 32));
     check_manifold(&inner, "inner offset")?;
     let shell = original.difference(&inner);
-    from_manifold(&shell, "hollowing")
+    let shell = from_manifold(&shell, "hollowing")?;
+    let inverse = 1.0 / scale;
+    Ok(Mesh {
+        tris: shell
+            .tris
+            .iter()
+            .map(|triangle| triangle.map(|vertex| vertex.map(|value| value * inverse)))
+            .collect(),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrainReport {
+    pub requested_count: usize,
+    pub subtracted_count: usize,
+    pub cavities_before: usize,
+    pub cavities_after: usize,
 }
 
 pub fn drain_holes(mesh: &Mesh, diameter_mm: f32, holes: &[DrainHole]) -> Result<Mesh> {
+    drain_holes_with_report(mesh, diameter_mm, holes).map(|(mesh, _)| mesh)
+}
+
+pub fn drain_holes_with_report(
+    mesh: &Mesh,
+    diameter_mm: f32,
+    holes: &[DrainHole],
+) -> Result<(Mesh, DrainReport)> {
     if !diameter_mm.is_finite() || diameter_mm <= 0.0 {
         return Err(Error::Invalid(
             "drain-hole diameter must be a finite number greater than zero".into(),
         ));
     }
+    let cavities_before = enclosed_cavity_count(mesh);
     let mut result = to_manifold(mesh)?;
     let holes = if holes.is_empty() {
         automatic_drain_holes(mesh, diameter_mm)
     } else {
         holes.to_vec()
     };
+    let requested_count = holes.len();
     let original_volume = result.volume();
     for hole in &holes {
         if !hole.center_xy.iter().all(|value| value.is_finite())
@@ -178,19 +347,26 @@ pub fn drain_holes(mesh: &Mesh, diameter_mm: f32, holes: &[DrainHole]) -> Result
         ));
     }
     let drained = from_manifold(&result, "drain holes")?;
-    if has_enclosed_cavity(&drained) {
-        return Err(Error::Invalid(
-            "drain holes left an enclosed cavity; enlarge the hole or move it to the cavity bottom"
-                .into(),
-        ));
+    let cavities_after = enclosed_cavity_count(&drained);
+    if cavities_after > 0 {
+        return Err(Error::Invalid(format!(
+            "drain holes left enclosed cavities: cavities={cavities_after}, requested drains={requested_count}"
+        )));
     }
-    Ok(drained)
+    Ok((
+        drained,
+        DrainReport {
+            requested_count,
+            subtracted_count: requested_count,
+            cavities_before,
+            cavities_after,
+        },
+    ))
 }
 
 pub fn to_manifold(mesh: &Mesh) -> Result<Manifold> {
-    if mesh.tris.is_empty() {
-        return Err(Error::Invalid("the input mesh has no triangles".into()));
-    }
+    let report = analyze_mesh(mesh);
+    topology::validate_closed(&report)?;
     let mut vert_properties = Vec::with_capacity(mesh.tris.len() * 9);
     let mut tri_verts = Vec::with_capacity(mesh.tris.len() * 3);
     let mut welded = std::collections::BTreeMap::new();
@@ -245,7 +421,7 @@ pub fn from_manifold(manifold: &Manifold, operation: &str) -> Result<Mesh> {
             triangle
         })
         .collect();
-    Ok(Mesh { tris })
+    Ok(topology::clean_kernel_mesh(Mesh { tris }))
 }
 
 pub fn check_manifold(manifold: &Manifold, operation: &str) -> Result<()> {
@@ -361,5 +537,299 @@ mod tests {
     fn invalid_parameters_are_rejected() {
         assert!(hollow(&cube(10.0), 0.0).is_err());
         assert!(drain_holes(&cube(10.0), 0.0, &[]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod m2_tests {
+    use super::*;
+
+    fn box_mesh(size: [f32; 3]) -> Mesh {
+        let [x, y, z] = size;
+        let a = [0.0, 0.0, 0.0];
+        let b = [x, 0.0, 0.0];
+        let c = [x, y, 0.0];
+        let d = [0.0, y, 0.0];
+        let e = [0.0, 0.0, z];
+        let f = [x, 0.0, z];
+        let g = [x, y, z];
+        let h = [0.0, y, z];
+        Mesh {
+            tris: vec![
+                [a, c, b],
+                [a, d, c],
+                [e, f, g],
+                [e, g, h],
+                [a, b, f],
+                [a, f, e],
+                [b, c, g],
+                [b, g, f],
+                [c, d, h],
+                [c, h, g],
+                [d, a, e],
+                [d, e, h],
+            ],
+        }
+    }
+
+    #[test]
+    fn repair_welds_removes_bad_faces_and_fills_a_bounded_loop_deterministically() {
+        let mut malformed = box_mesh([10.0, 10.0, 10.0]);
+        malformed.tris.remove(3);
+        malformed.tris.remove(2);
+        malformed.tris.push(malformed.tris[0]);
+        malformed.tris.push([[1.0, 1.0, 1.0]; 3]);
+        let triangle = malformed
+            .tris
+            .iter_mut()
+            .rev()
+            .find(|triangle| triangle.contains(&[10.0, 0.0, 10.0]))
+            .unwrap();
+        let vertex = triangle
+            .iter_mut()
+            .find(|vertex| **vertex == [10.0, 0.0, 10.0])
+            .unwrap();
+        *vertex = [10.0 + 0.000001, 0.0, 10.0];
+        let (first, first_report) = repair_mesh(&malformed, RepairOptions::default()).unwrap();
+        let (second, second_report) = repair_mesh(&malformed, RepairOptions::default()).unwrap();
+        assert_eq!(first.tris, second.tris);
+        assert_eq!(first_report, second_report);
+        assert_eq!(first_report.before.boundary_edge_count, 6);
+        assert_eq!(first_report.before.degenerate_face_count, 1);
+        assert_eq!(first_report.before.duplicate_face_count, 1);
+        assert_eq!(first_report.after.boundary_edge_count, 0);
+        assert_eq!(first_report.after.non_manifold_edge_count, 0);
+        assert_eq!(first_report.after.degenerate_face_count, 0);
+        assert!(first_report
+            .actions
+            .contains(&RepairAction::VerticesWelded(27)));
+        assert!(first_report
+            .actions
+            .contains(&RepairAction::DegenerateFacesRemoved(1)));
+        assert!(first_report
+            .actions
+            .contains(&RepairAction::DuplicateFacesRemoved(1)));
+        assert!(first_report
+            .actions
+            .contains(&RepairAction::BoundaryLoopsFilled {
+                loops: 1,
+                triangles: 4,
+            }));
+        assert_eq!(
+            first_report.actions.last(),
+            Some(&RepairAction::ManifoldValidated)
+        );
+        to_manifold(&first).unwrap();
+    }
+
+    #[test]
+    fn repair_reports_each_face_winding_correction() {
+        let mut reversed = box_mesh([2.0; 3]);
+        reversed.tris[2].swap(1, 2);
+        let (_, report) = repair_mesh(&reversed, RepairOptions::default()).unwrap();
+        assert!(report.actions.contains(&RepairAction::FacesReoriented(1)));
+        assert!(report.after.consistent_normals);
+    }
+
+    #[test]
+    fn self_intersections_are_diagnostics_not_hollowing_inputs() {
+        let mut intersecting = box_mesh([2.0; 3]);
+        intersecting.tris.extend(
+            box_mesh([2.0; 3])
+                .tris
+                .iter()
+                .map(|triangle| triangle.map(|vertex| vertex.map(|value| value + 1.0))),
+        );
+        let report = analyze_mesh(&intersecting);
+        assert!(report.self_intersection_count > 0);
+        let error = repair_mesh(&intersecting, RepairOptions::default()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "invalid data: mesh validation failed: self-intersections={}",
+                report.self_intersection_count
+            )
+        );
+    }
+
+    #[test]
+    fn repair_fills_independent_boundary_loops() {
+        let mut open = box_mesh([4.0; 3]);
+        for index in [3, 2, 1, 0] {
+            open.tris.remove(index);
+        }
+        let (repaired, report) = repair_mesh(&open, RepairOptions::default()).unwrap();
+        assert_eq!(repaired.tris.len(), 16);
+        assert_eq!(report.after.boundary_edge_count, 0);
+        assert!(report.actions.contains(&RepairAction::BoundaryLoopsFilled {
+            loops: 2,
+            triangles: 8,
+        }));
+    }
+
+    #[test]
+    fn repair_splits_unambiguous_vertex_fans() {
+        let mut touching = box_mesh([1.0; 3]);
+        touching.tris.extend(
+            box_mesh([1.0; 3])
+                .tris
+                .iter()
+                .map(|triangle| triangle.map(|vertex| vertex.map(|value| value - 1.0))),
+        );
+        assert_eq!(analyze_mesh(&touching).component_count, 1);
+        let (_, report) = repair_mesh(&touching, RepairOptions::default()).unwrap();
+        assert_eq!(report.after.component_count, 2);
+        assert!(report
+            .actions
+            .contains(&RepairAction::NonManifoldFansSplit(1)));
+        assert_eq!(report.after.non_manifold_edge_count, 0);
+    }
+
+    #[test]
+    fn malformed_inputs_fail_with_exact_counts_before_manifold_conversion() {
+        let mut non_finite = box_mesh([1.0; 3]);
+        non_finite.tris[0][0][0] = f32::NAN;
+        let error = repair_mesh(&non_finite, RepairOptions::default()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid data: mesh repair rejected non-finite geometry: non-finite vertices=1, triangles=12"
+        );
+
+        let mut open = box_mesh([1.0; 3]);
+        open.tris.remove(3);
+        open.tris.remove(2);
+        let error = match to_manifold(&open) {
+            Err(error) => error,
+            Ok(_) => panic!("open mesh unexpectedly passed manifold validation"),
+        };
+        assert_eq!(
+            error.to_string(),
+            "invalid data: mesh validation failed: boundary edges=4, non-manifold edges=0, inconsistent edges=0, degenerate faces=0, duplicate faces=0"
+        );
+
+        let mut non_manifold = box_mesh([1.0; 3]);
+        non_manifold
+            .tris
+            .push([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, -1.0, 0.0]]);
+        let error = repair_mesh(&non_manifold, RepairOptions::default()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid data: mesh validation failed: boundary edges=2, non-manifold edges=1, inconsistent edges=0, degenerate faces=0, duplicate faces=0"
+        );
+    }
+
+    #[test]
+    fn tiny_component_removal_is_explicit_and_counted() {
+        let mut mesh = box_mesh([10.0; 3]);
+        mesh.tris
+            .push([[20.0, 0.0, 0.0], [21.0, 0.0, 0.0], [20.0, 1.0, 0.0]]);
+        let (repaired, report) = repair_mesh(
+            &mesh,
+            RepairOptions {
+                min_component_triangles: 2,
+                ..RepairOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(repaired.tris.len(), 12);
+        assert_eq!(report.after.component_count, 1);
+        assert!(report
+            .actions
+            .contains(&RepairAction::TinyComponentsRemoved {
+                components: 1,
+                triangles: 1,
+            }));
+    }
+
+    #[test]
+    fn two_mm_shell_passes_at_its_nominal_wall() {
+        let shell = hollow(&box_mesh([20.0; 3]), 2.0).unwrap();
+        let options = ThicknessOptions {
+            minimum_thickness_mm: 2.0,
+            sample_spacing_mm: 4.0,
+            max_samples: 5000,
+            ..ThicknessOptions::default()
+        };
+        let first = check_wall_thickness(&shell, options).unwrap();
+        let second = check_wall_thickness(&shell, options).unwrap();
+        assert_eq!(first, second);
+        assert!(
+            first.passes(),
+            "min={:?}, unhit={}, violations={}",
+            first.minimum_mm,
+            first.unhit_sample_count,
+            first.violation_count
+        );
+        assert!((first.minimum_mm.unwrap() - 2.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn half_mm_rib_fails_one_mm_at_the_sample_marker() {
+        let rib = box_mesh([10.0, 10.0, 0.5]);
+        let report = check_wall_thickness(
+            &rib,
+            ThicknessOptions {
+                minimum_thickness_mm: 1.0,
+                sample_spacing_mm: 4.0,
+                max_samples: 1000,
+                ..ThicknessOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(!report.passes());
+        assert_eq!(report.sample_count, 48);
+        assert_eq!(report.violation_count, 16);
+        assert!((report.minimum_mm.unwrap() - 0.5).abs() < 0.0001);
+        let top = rib.tris[2];
+        let expected = [
+            (top[0][0] + top[1][0] + top[2][0]) / 3.0,
+            (top[0][1] + top[1][1] + top[2][1]) / 3.0,
+            0.5,
+        ];
+        let marker = report
+            .violations
+            .iter()
+            .find(|marker| marker.triangle_index == 2)
+            .unwrap();
+        assert_eq!(marker.position, expected);
+        assert!((marker.thickness_mm - 0.5).abs() < 0.0001);
+    }
+
+    #[test]
+    fn auto_orientation_then_scaling_produces_world_z_height_100() {
+        let (oriented, _) = auto_orient(&box_mesh([10.0, 20.0, 50.0])).unwrap();
+        let (scaled, factor) = scale_to_height(&oriented, 100.0).unwrap();
+        let bounds = analyze_mesh(&scaled).bounds.unwrap();
+        assert!((bounds.max[2] - bounds.min[2] - 100.0).abs() < 0.0001);
+        assert!(
+            (factor - 100.0 / (oriented.bounds().1[2] - oriented.bounds().0[2])).abs() < 0.0001
+        );
+        assert!(bounds.min[2].abs() < 0.0001);
+    }
+
+    #[test]
+    fn preparation_drains_every_cavity_and_is_deterministic() {
+        let cube = box_mesh([15.0; 3]);
+        let options = PrepOptions {
+            target_height_mm: 100.0,
+            hollow: Some(HollowOptions::default()),
+            thickness: ThicknessOptions {
+                minimum_thickness_mm: 1.0,
+                sample_spacing_mm: 5.0,
+                max_samples: 2000,
+                ..ThicknessOptions::default()
+            },
+            ..PrepOptions::default()
+        };
+        let (first, first_report) = prepare_generated_mesh(&cube, options).unwrap();
+        let (second, second_report) = prepare_generated_mesh(&cube, options).unwrap();
+        assert_eq!(first.tris, second.tris);
+        assert_eq!(first_report, second_report);
+        assert_eq!(first_report.drain_count, 1);
+        assert_eq!(first_report.enclosed_cavity_count, 0);
+        assert!(!has_enclosed_cavity(&first));
+        assert_eq!(first_report.drain.as_ref().unwrap().cavities_before, 1);
+        assert_eq!(first_report.drain.as_ref().unwrap().cavities_after, 0);
+        assert!((first.bounds().1[2] - first.bounds().0[2] - 100.0).abs() < 0.001);
     }
 }

@@ -4,6 +4,12 @@ All notable changes to Lumislice are recorded here.
 
 ## Unreleased
 
+### Native print preparation
+
+- Add deterministic mesh analysis and repair reports, tolerant welding, bounded-hole filling, manifold validation, auto-orientation, target world-Z height scaling, and drain verification.
+- Add deterministic CPU BVH wall-thickness sampling with percentiles and world-space violation markers; expose analysis and preparation controls in Russian and English, including **Создание полости**.
+- Export prepared models as STL, OBJ, or 3MF, and cover prepared-model slicing to CTB v5 and PM4U.
+
 ### Text-to-model generation foundation
 
 - Add the pinned stable-diffusion.cpp adapter for Z-Image-Turbo, Qwen3 and the ungated VAE, with exact local-model arguments, offline credential isolation, bounded diagnostics, PNG validation and process-tree cancellation.

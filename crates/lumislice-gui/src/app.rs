@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Operation {
     Hollow,
+    Analyze,
+    Thickness,
+    Prepare,
     Supports,
     Slice,
     Export,
@@ -40,6 +43,17 @@ enum WorkerResult {
         operation: Operation,
         id: ModelId,
         mesh: Mesh,
+    },
+    Analyzed {
+        report: lumislice_mesh_ops::MeshReport,
+    },
+    ThicknessChecked {
+        report: lumislice_mesh_ops::ThicknessReport,
+    },
+    Prepared {
+        id: ModelId,
+        mesh: Mesh,
+        report: Box<lumislice_mesh_ops::PrepReport>,
     },
     SupportsGenerated {
         id: ModelId,
@@ -93,6 +107,11 @@ pub struct LumisliceApp {
     wall_thickness: f32,
     drain: bool,
     drain_diameter: f32,
+    target_height: f32,
+    prepare_hollow: bool,
+    thickness_threshold: f32,
+    mesh_report: Option<lumislice_mesh_ops::MeshReport>,
+    thickness_report: Option<lumislice_mesh_ops::ThicknessReport>,
     support_level: SupportLevel,
     manual_supports: bool,
     selected_support: Option<SupportSelection>,
@@ -204,6 +223,11 @@ impl LumisliceApp {
             wall_thickness: 2.0,
             drain: true,
             drain_diameter: 5.0,
+            target_height: 100.0,
+            prepare_hollow: false,
+            thickness_threshold: 1.0,
+            mesh_report: None,
+            thickness_report: None,
             support_level: SupportLevel::Medium,
             manual_supports: false,
             selected_support: None,
@@ -918,10 +942,14 @@ impl LumisliceApp {
         };
         let id = model.id;
         let mesh = model.mesh.as_ref().clone();
+        let world_mesh = model.world_mesh();
         let (sender, receiver) = std::sync::mpsc::channel();
         let wall_thickness = self.wall_thickness;
         let drain = self.drain;
         let drain_diameter = self.drain_diameter;
+        let target_height = self.target_height;
+        let prepare_hollow = self.prepare_hollow;
+        let thickness_threshold = self.thickness_threshold;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = match operation {
@@ -934,6 +962,37 @@ impl LumisliceApp {
                         }
                     })
                 }
+                Operation::Analyze => Ok(WorkerResult::Analyzed {
+                    report: engine::analyze_model(&world_mesh),
+                }),
+                Operation::Thickness => engine::model_thickness(
+                    &world_mesh,
+                    lumislice_mesh_ops::ThicknessOptions {
+                        minimum_thickness_mm: thickness_threshold,
+                        ..Default::default()
+                    },
+                )
+                .map(|report| WorkerResult::ThicknessChecked { report }),
+                Operation::Prepare => engine::prepare_model(
+                    &mesh,
+                    lumislice_mesh_ops::PrepOptions {
+                        target_height_mm: target_height,
+                        hollow: prepare_hollow.then_some(lumislice_mesh_ops::HollowOptions {
+                            wall_thickness_mm: wall_thickness,
+                            drain_diameter_mm: drain_diameter,
+                        }),
+                        thickness: lumislice_mesh_ops::ThicknessOptions {
+                            minimum_thickness_mm: thickness_threshold,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                )
+                .map(|(mesh, report)| WorkerResult::Prepared {
+                    id,
+                    mesh,
+                    report: Box::new(report),
+                }),
                 _ => unreachable!(),
             }
             .unwrap_or_else(|error| WorkerResult::Failed { error });
@@ -1093,6 +1152,41 @@ impl LumisliceApp {
         }
     }
 
+    fn start_model_export(&mut self, ctx: &egui::Context) {
+        let Some(model) = self.scene.selected_model() else {
+            return;
+        };
+        let mesh = model.world_mesh();
+        let file_stem = model
+            .source
+            .as_deref()
+            .and_then(|path| path.file_stem())
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or_else(|| "lumislice".into());
+        let path = rfd::FileDialog::new()
+            .set_file_name(format!("{file_stem}.stl"))
+            .add_filter(self.t(Text::ModelFiles), &["stl", "obj", "3mf"])
+            .save_file();
+        let Some(path) = path else {
+            return;
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = match engine::export_prepared_model(&mesh, &path) {
+                Ok(bytes) => WorkerResult::Exported { bytes, path },
+                Err(error) => WorkerResult::Failed { error },
+            };
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.worker_rx = Some(receiver);
+        self.busy = Some(Operation::Export);
+        self.status = self.t(Text::Working).to_owned();
+        self.status_is_error = false;
+    }
+
     fn start_export(&mut self, ctx: &egui::Context) {
         if self.job_is_imported {
             return;
@@ -1186,6 +1280,29 @@ impl LumisliceApp {
                             Text::SupportsDone
                         })
                         .to_owned();
+                    self.status_is_error = false;
+                }
+            }
+            WorkerResult::Analyzed { report } => {
+                self.status = self.t(Text::AnalysisDone).to_owned();
+                self.status_is_error = false;
+                self.mesh_report = Some(report);
+            }
+            WorkerResult::ThicknessChecked { report } => {
+                self.status = format!(
+                    "{}: {}",
+                    self.t(Text::ThicknessDone),
+                    report.violation_count
+                );
+                self.status_is_error = false;
+                self.thickness_report = Some(report);
+            }
+            WorkerResult::Prepared { id, mesh, report } => {
+                if self.scene.replace_mesh(id, Arc::new(mesh)) {
+                    self.invalidate_job();
+                    self.mesh_report = Some(report.repair.after.clone());
+                    self.thickness_report = Some(report.thickness.clone());
+                    self.status = self.t(Text::PreparationDone).to_owned();
                     self.status_is_error = false;
                 }
             }
@@ -1306,6 +1423,17 @@ impl LumisliceApp {
                         Text::SaveProjectHint,
                         "Ctrl+Shift+S",
                     );
+                    let save_model = ui.add_enabled(
+                        self.busy.is_none() && self.scene.selected_model().is_some(),
+                        egui::Button::new(self.t(Text::SaveModelAs)),
+                    );
+                    if save_model
+                        .on_hover_text(self.t(Text::SaveModelAsHint))
+                        .clicked()
+                    {
+                        ui.close();
+                        self.start_model_export(&ctx);
+                    }
                     ui.menu_button(self.t(Text::RecentFiles), |ui| {
                         let paths: Vec<PathBuf> = self.recent.paths().to_vec();
                         if paths.is_empty() {
@@ -1745,6 +1873,14 @@ impl LumisliceApp {
             false,
             None,
             |ui| self.printer_controls(ui),
+        );
+        layout::section(
+            ui,
+            "preparation-section",
+            self.t(Text::PrintPreparation),
+            false,
+            None,
+            |ui| self.preparation_controls(ui, ctx),
         );
         layout::section(
             ui,
@@ -2440,6 +2576,105 @@ impl LumisliceApp {
             self.invalidate_job_for_settings();
         }
         ui.separator();
+    }
+
+    fn preparation_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let can_edit = self.busy.is_none() && self.scene.selected_model().is_some();
+        layout::property_grid(ui, "preparation-properties-grid", |ui| {
+            ui.label(self.t(Text::TargetHeight));
+            layout::property_cell(ui, |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.target_height)
+                        .range(1.0..=1000.0)
+                        .speed(1.0),
+                );
+            });
+            ui.end_row();
+            ui.label(self.t(Text::ThicknessThreshold));
+            layout::property_cell(ui, |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.thickness_threshold)
+                        .range(0.0..=20.0)
+                        .speed(0.1),
+                );
+            });
+            ui.end_row();
+            ui.label(self.t(Text::PrepareHollow));
+            layout::property_cell(ui, |ui| {
+                ui.checkbox(&mut self.prepare_hollow, "");
+            });
+            ui.end_row();
+        });
+        let full_width = Some(egui::vec2(ui.available_width(), 26.0));
+        if theme::secondary_button(ui, self.t(Text::AnalyzeMesh), can_edit, full_width).clicked() {
+            self.start_mesh_operation(Operation::Analyze, ctx);
+        }
+        if theme::secondary_button(ui, self.t(Text::CheckThickness), can_edit, full_width).clicked()
+        {
+            self.start_mesh_operation(Operation::Thickness, ctx);
+        }
+        if theme::secondary_button(ui, self.t(Text::Prepare), can_edit, full_width)
+            .on_hover_text(self.t(Text::PrepareHint))
+            .clicked()
+        {
+            self.start_mesh_operation(Operation::Prepare, ctx);
+        }
+        if theme::secondary_button(ui, self.t(Text::SaveModelAs), can_edit, full_width)
+            .on_hover_text(self.t(Text::SaveModelAsHint))
+            .clicked()
+        {
+            self.start_model_export(ctx);
+        }
+        if let Some(report) = &self.mesh_report {
+            ui.label(format!(
+                "{}: {} / {}",
+                self.t(Text::MeshComponents),
+                report.component_count,
+                report.triangle_count
+            ));
+            ui.label(format!(
+                "{}: {}",
+                self.t(Text::MeshBoundaryEdges),
+                report.boundary_edge_count
+            ));
+            ui.label(format!(
+                "{}: {}",
+                self.t(Text::MeshNonManifoldEdges),
+                report.non_manifold_edge_count
+            ));
+        }
+        if let Some(report) = &self.thickness_report {
+            ui.label(format!(
+                "{}: {}",
+                self.t(Text::ThicknessSamples),
+                report.sample_count
+            ));
+            ui.label(format!(
+                "{}: {}",
+                self.t(Text::MinimumThickness),
+                report
+                    .minimum_mm
+                    .map_or_else(|| "—".into(), |value| format!("{value:.3}"))
+            ));
+            ui.label(format!(
+                "{}: {}",
+                self.t(Text::ThinRegions),
+                report.violation_count
+            ));
+            for marker in report.violations.iter().take(5) {
+                ui.label(
+                    RichText::new(format!(
+                        "[{:.2}, {:.2}, {:.2}] = {:.3} mm",
+                        marker.position[0],
+                        marker.position[1],
+                        marker.position[2],
+                        marker.thickness_mm
+                    ))
+                    .color(theme::MUTED)
+                    .small(),
+                );
+            }
+        }
     }
 
     fn hollow_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {

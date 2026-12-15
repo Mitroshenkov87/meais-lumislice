@@ -24,6 +24,41 @@ pub fn load_model_into_scene(
 
 pub use lumislice_fileformats::output::OutputFormat;
 
+pub fn analyze_model(mesh: &Mesh) -> lumislice_mesh_ops::MeshReport {
+    lumislice_mesh_ops::analyze_mesh(mesh)
+}
+
+#[allow(dead_code)]
+pub fn repair_model(
+    mesh: &Mesh,
+    options: lumislice_mesh_ops::RepairOptions,
+) -> Result<(Mesh, lumislice_mesh_ops::RepairReport), String> {
+    lumislice_mesh_ops::repair_mesh(mesh, options).map_err(|error| error.to_string())
+}
+
+#[allow(dead_code)]
+pub fn scale_model_to_height(mesh: &Mesh, target_mm: f32) -> Result<(Mesh, f32), String> {
+    lumislice_mesh_ops::scale_to_height(mesh, target_mm).map_err(|error| error.to_string())
+}
+
+pub fn model_thickness(
+    mesh: &Mesh,
+    options: lumislice_mesh_ops::ThicknessOptions,
+) -> Result<lumislice_mesh_ops::ThicknessReport, String> {
+    lumislice_mesh_ops::check_wall_thickness(mesh, options).map_err(|error| error.to_string())
+}
+
+pub fn prepare_model(
+    mesh: &Mesh,
+    options: lumislice_mesh_ops::PrepOptions,
+) -> Result<(Mesh, lumislice_mesh_ops::PrepReport), String> {
+    lumislice_mesh_ops::prepare_generated_mesh(mesh, options).map_err(|error| error.to_string())
+}
+
+pub fn export_prepared_model(mesh: &Mesh, path: &Path) -> Result<usize, String> {
+    crate::mesh_io::save_model(mesh, path)
+}
+
 pub fn hollow_model(
     mesh: &Mesh,
     wall_thickness_mm: f32,
@@ -667,6 +702,97 @@ mod tests {
         let estimate = lumislice_core::PrintEstimate::from_job(&supported);
         assert_eq!(estimate.support_volume_ml, supported.support_volume_ml);
         assert!(estimate.support_volume_ml < estimate.resin_volume_ml);
+    }
+
+    #[test]
+    fn prepared_fixture_exports_and_slices_to_ctb_v5_and_pm4u() {
+        let artifact_dir = std::env::var_os("LUMISLICE_M2_ARTIFACT_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("lumislice-m2-fixtures-{}", std::process::id()))
+            });
+        let keep = std::env::var_os("LUMISLICE_M2_ARTIFACT_DIR").is_some();
+        std::fs::create_dir_all(&artifact_dir).unwrap();
+        let source = cube();
+        let (repaired, _) = repair_model(&source, Default::default()).unwrap();
+        let (scaled, scale_factor) = scale_model_to_height(&repaired, 20.0).unwrap();
+        assert_eq!(scale_factor, 2.0);
+        assert_eq!(scaled.bounds().1[2], 20.0);
+        let (prepared, report) = prepare_model(
+            &source,
+            lumislice_mesh_ops::PrepOptions {
+                target_height_mm: 20.0,
+                hollow: None,
+                thickness: lumislice_mesh_ops::ThicknessOptions {
+                    max_samples: 1000,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!((report.after_bounds.size()[2] - 20.0).abs() < 0.001);
+        assert_eq!(report.enclosed_cavity_count, 0);
+        let mut reloaded = None;
+        for extension in ["stl", "obj", "3mf"] {
+            let path = artifact_dir.join(format!("prepared.{extension}"));
+            assert!(export_prepared_model(&prepared, &path).unwrap() > 84);
+            let mesh = crate::mesh_io::load_model(&path).unwrap();
+            assert_eq!(mesh.tris.len(), prepared.tris.len());
+            reloaded = Some(mesh);
+        }
+
+        let mut printer = small_printer();
+        printer.display_mm_x = 150.0;
+        printer.display_mm_y = 150.0;
+        printer.build_height_mm = 150.0;
+        printer.format_version = Some(5);
+        printer.encryption_required = Some(true);
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.layer_height_mm = 0.3;
+        let mut scene = Scene::default();
+        scene.add_model(
+            "Prepared".into(),
+            None,
+            Arc::new(reloaded.unwrap()),
+            [printer.display_mm_x, printer.display_mm_y],
+        );
+        let job = slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
+        assert_eq!(job.layers.len(), 67);
+        assert!(
+            job.layers
+                .iter()
+                .filter(|layer| layer.image.nonzero() > 0)
+                .count()
+                >= 60
+        );
+        let ctb_path = artifact_dir.join("prepared-v5.ctb");
+        export_native(&job, &printer, &ctb_path).unwrap();
+        let ctb = std::fs::read(&ctb_path).unwrap();
+        lumislice_fileformats::ctb_encrypted::read(
+            &ctb,
+            &lumislice_fileformats::ctb_encrypted::EncryptionMaterial::uvtools_compatible(),
+        )
+        .unwrap();
+
+        printer.file_format = "pm4u".into();
+        printer.format_version = None;
+        printer.encryption_required = None;
+        let pm4u_path = artifact_dir.join("prepared.pm4u");
+        export_native(&job, &printer, &pm4u_path).unwrap();
+        assert!(std::fs::metadata(&pm4u_path).unwrap().len() > 1000);
+        if !keep {
+            for name in [
+                "prepared.stl",
+                "prepared.obj",
+                "prepared.3mf",
+                "prepared-v5.ctb",
+                "prepared.pm4u",
+            ] {
+                std::fs::remove_file(artifact_dir.join(name)).unwrap();
+            }
+            std::fs::remove_dir(artifact_dir).unwrap();
+        }
     }
 
     #[test]

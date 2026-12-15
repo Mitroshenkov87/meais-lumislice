@@ -4,7 +4,7 @@ use lumislice_gen::text_pipeline::{
     TextJob,
 };
 use lumislice_gen_protocol::{Artifact, ArtifactKind, ErrorCode, ProtocolError};
-use lumislice_mesh_ops::{drain_holes, from_manifold, hollow, to_manifold};
+use lumislice_mesh_ops::{prepare_generated_mesh, HollowOptions, PrepOptions};
 use lumislice_slice::Mesh;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -217,12 +217,18 @@ impl NativePrep for MeshNativePrep {
                 "target height must be finite and in 0..=10000 mm",
             ));
         }
+        if options.hollow && !options.drain {
+            return Err(ProtocolError::new(
+                ErrorCode::InvalidRequest,
+                "hollow generated models require drain holes",
+            ));
+        }
         check_cancel(cancel)?;
         let file = File::open(&request.input_mesh)
             .map_err(|error| ProtocolError::new(ErrorCode::ArtifactInvalid, error.to_string()))?;
         let indexed = stl_io::read_stl(&mut BufReader::new(file))
             .map_err(|error| ProtocolError::new(ErrorCode::ArtifactInvalid, error.to_string()))?;
-        let mut mesh = Mesh {
+        let mesh = Mesh {
             tris: indexed
                 .faces
                 .iter()
@@ -234,26 +240,19 @@ impl NativePrep for MeshNativePrep {
                 })
                 .collect(),
         };
-        mesh = from_manifold(
-            &to_manifold(&mesh).map_err(|error| {
-                ProtocolError::new(ErrorCode::ArtifactInvalid, error.to_string())
-            })?,
-            "generated mesh validation",
-        )
-        .map_err(|error| ProtocolError::new(ErrorCode::ArtifactInvalid, error.to_string()))?;
         check_cancel(cancel)?;
-        scale_to_height(&mut mesh, options.target_height_mm)?;
-        if options.hollow {
-            mesh = hollow(&mesh, options.wall_thickness_mm).map_err(|error| {
-                ProtocolError::new(ErrorCode::InferenceFailed, error.to_string())
-            })?;
-            check_cancel(cancel)?;
-            if options.drain {
-                mesh = drain_holes(&mesh, options.drain_diameter_mm, &[]).map_err(|error| {
-                    ProtocolError::new(ErrorCode::InferenceFailed, error.to_string())
-                })?;
-            }
-        }
+        let (mesh, _report) = prepare_generated_mesh(
+            &mesh,
+            PrepOptions {
+                target_height_mm: options.target_height_mm,
+                hollow: options.hollow.then_some(HollowOptions {
+                    wall_thickness_mm: options.wall_thickness_mm,
+                    drain_diameter_mm: options.drain_diameter_mm,
+                }),
+                ..Default::default()
+            },
+        )
+        .map_err(|error| ProtocolError::new(ErrorCode::InferenceFailed, error.to_string()))?;
         check_cancel(cancel)?;
         publish_artifact(
             request.output_partial.to_str().ok_or_else(|| {
@@ -264,26 +263,6 @@ impl NativePrep for MeshNativePrep {
             |file| write_stl(file, &mesh),
         )
     }
-}
-
-fn scale_to_height(mesh: &mut Mesh, target_height_mm: f32) -> Result<(), ProtocolError> {
-    let (lo, hi) = mesh.bounds();
-    let height = hi[2] - lo[2];
-    if !height.is_finite() || height <= 0.0 {
-        return Err(ProtocolError::new(
-            ErrorCode::ArtifactInvalid,
-            "generated mesh has no positive Z height",
-        ));
-    }
-    let scale = target_height_mm / height;
-    for triangle in &mut mesh.tris {
-        for vertex in triangle {
-            for axis in 0..3 {
-                vertex[axis] = (vertex[axis] - lo[axis]) * scale;
-            }
-        }
-    }
-    Ok(())
 }
 
 fn write_stl(file: &mut File, mesh: &Mesh) -> Result<(), String> {

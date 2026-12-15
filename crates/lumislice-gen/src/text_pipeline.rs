@@ -70,7 +70,7 @@ impl Default for TextRevisions {
             lux3d: LUX3D_COMMIT.into(),
             birefnet: BIREFNET.sha256.into(),
             triposg: TRIPOSG_Q8_0.sha256.into(),
-            native_prep: "m5-native-prep-v1".into(),
+            native_prep: "m2-native-prep-v2".into(),
         }
     }
 }
