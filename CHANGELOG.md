@@ -2,6 +2,24 @@
 
 All notable changes to Lumislice are recorded here.
 
+## Unreleased
+
+### Generation and model foundation
+
+- Add the versioned JSON-lines generation protocol, process supervision, and deterministic mock sidecar with validated artifacts, progress, errors, cancellation, and crash handling.
+- Add the native `lumislice-mdl` foundation for signed model catalogs, verified shared blobs, resumable downloads, model views, and compatible queue/state files.
+
+### Models and supports
+
+- Reduce automatic support density with connected overhang patches, explicit profile spacing, island coverage, and model-intersection culling.
+- Apply Light, Medium, and Heavy profile changes to existing automatic supports immediately while preserving manual supports.
+- Improve automatic orientation with support-count constraints and lower maximum cross-section selection for standing figures.
+
+### Installation and verification
+
+- Add reusable installed-GUI smoke checks and a physical Windows/ROG validation checklist.
+- Parameterize the screenshot harness with `LUMISLICE_GUI` and `REPO_ROOT`.
+
 ## 10.11 — 2026-12-10
 
 First stable release.
