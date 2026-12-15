@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "id": "lumislice-generation-tools",
+  "lux3d": {
+    "repository": "https://github.com/FerrisMind/Lux3D",
+    "version": "0.3.0",
+    "commit": "e0991344b2ad7e31cca1e79bfb47d76b1a9ce8bb",
+    "license": "Apache-2.0",
+    "candle": {
+      "repository": "https://github.com/FerrisMind/candle",
+      "commit": "be7d97eedce095de25ec9f9968bc66648ed41887",
+      "license": "MIT OR Apache-2.0"
+    },
+    "vulkan_sdk_build_only": "1.4.357.0"
+  },
+  "stable_diffusion_cpp": {
+    "repository": "https://github.com/leejet/stable-diffusion.cpp",
+    "release": "master-1247-bb5af6a",
+    "commit": "bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3",
+    "license": "MIT",
+    "windows_vulkan_archive": {
+      "url": "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1247-bb5af6a/sd-master-bb5af6a-bin-win-vulkan-x64.zip",
+      "size": 32690540,
+      "sha256": "e7eb629d08ba95cb8352e4262e6c11f9151db61631c83619287dc916ca7cb59e"
+    },
+    "linux_vulkan": {
+      "source": "https://github.com/leejet/stable-diffusion.cpp/archive/bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3.tar.gz",
+      "build": "CMake Release, SDL_VULKAN=ON, no CUDA"
+    }
+  },
+  "ordinary_packages": {
+    "backend": "vulkan",
+    "cuda_included": false,
+    "python_included": false
+  }
+}

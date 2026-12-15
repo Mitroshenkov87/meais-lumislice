@@ -17,6 +17,7 @@ mod print_settings;
 mod project;
 mod recent;
 mod scene;
+mod sidecar;
 mod startup;
 mod theme;
 mod tools;
@@ -27,6 +28,13 @@ use eframe::egui;
 fn main() -> eframe::Result {
     logging::init();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(result) = sidecar::write_report_if_requested(&args) {
+        if let Err(error) = result {
+            eprintln!("Lumislice: {error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if headless::is_headless(&args) {
         let config = headless::parse_args(args).unwrap_or_else(|error| {
             eprintln!("Lumislice: {error}");
