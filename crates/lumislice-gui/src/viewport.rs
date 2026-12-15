@@ -4,7 +4,9 @@ use crate::theme;
 use eframe::egui::{self, PaintCallbackInfo};
 use eframe::egui_wgpu::{self, wgpu};
 use lumislice_core::MachineProfile;
-use lumislice_supports::SupportProfile;
+use lumislice_supports::{
+    AdvancedSupportOptions, SupportProfile, SupportSegment, SupportStructure,
+};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 use wgpu::util::DeviceExt as _;
@@ -251,6 +253,8 @@ pub fn show(
     state: &mut GizmoState,
     manual_supports: bool,
     selected_support: Option<SupportSelection>,
+    support_structure: SupportStructure,
+    crosslinks: bool,
 ) -> ViewportEvent {
     let geometry = ViewGeometry::from(machine);
     let available = ui.available_size().max(egui::vec2(240.0, 240.0));
@@ -424,6 +428,8 @@ pub fn show(
             // Support columns are shown whenever they exist; the editable markers
             // stay exclusive to the manual-supports mode.
             show_supports: manual_supports || scene.models().iter().any(|m| !m.supports.is_empty()),
+            support_structure,
+            crosslinks,
         },
     ));
     if let Some(gizmo) = gizmo {
@@ -450,6 +456,8 @@ struct ViewportCallback {
     orbit: Orbit,
     aspect: f32,
     show_supports: bool,
+    support_structure: SupportStructure,
+    crosslinks: bool,
 }
 
 impl egui_wgpu::CallbackTrait for ViewportCallback {
@@ -485,6 +493,8 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             &camera,
             self.show_supports,
             self.selected_support,
+            self.support_structure,
+            self.crosslinks,
         );
         if !vertices.is_empty() {
             let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1282,6 +1292,8 @@ fn build_vertices(
     camera: &Camera,
     show_supports: bool,
     selected_support: Option<SupportSelection>,
+    support_structure: SupportStructure,
+    crosslinks: bool,
 ) -> Vec<Vertex> {
     let mut vertices = Vec::new();
     push_build_volume(&mut vertices, plate, build_height_mm);
@@ -1309,25 +1321,56 @@ fn build_vertices(
                     FaceHighlight::None => base_color,
                     FaceHighlight::Overhang => [1.0, 0.32, 0.08, 1.0],
                     FaceHighlight::Island => [1.0, 0.08, 0.18, 1.0],
+                    FaceHighlight::Suction => [0.10, 0.72, 0.92, 1.0],
                 }
             };
             push_render_triangle(&mut triangles, camera, *triangle, color);
         }
         if show_supports {
-            for support in model.world_supports() {
-                let selection = SupportSelection {
-                    model_id: model.id,
-                    support_id: support.id,
-                };
-                let color = if selected_support == Some(selection) {
-                    [0.90, 0.86, 0.80, 1.0]
-                } else {
-                    match support.origin {
-                        SupportOrigin::Auto => [0.56, 0.30, 0.78, 1.0],
-                        SupportOrigin::Manual => [0.65, 0.52, 0.72, 1.0],
+            let supports = model.world_supports();
+            if support_structure == SupportStructure::Pillars && !crosslinks {
+                for support in supports {
+                    let selection = SupportSelection {
+                        model_id: model.id,
+                        support_id: support.id,
+                    };
+                    let color = if selected_support == Some(selection) {
+                        [0.90, 0.86, 0.80, 1.0]
+                    } else {
+                        match support.origin {
+                            SupportOrigin::Auto => [0.56, 0.30, 0.78, 1.0],
+                            SupportOrigin::Manual => [0.65, 0.52, 0.72, 1.0],
+                        }
+                    };
+                    push_support_preview(&mut triangles, camera, &support, 0.0, color);
+                }
+            } else {
+                let points: Vec<_> = supports
+                    .iter()
+                    .map(|support| lumislice_supports::SupportPoint {
+                        position: support.position,
+                        level: support.level,
+                    })
+                    .collect();
+                if let Ok(network) = lumislice_supports::build_support_network(
+                    &world_mesh,
+                    &points,
+                    0.0,
+                    AdvancedSupportOptions {
+                        structure: support_structure,
+                        crosslinks,
+                        ..AdvancedSupportOptions::default()
+                    },
+                ) {
+                    for segment in network.segments {
+                        push_segment_preview(
+                            &mut triangles,
+                            camera,
+                            segment,
+                            [0.60, 0.36, 0.78, 1.0],
+                        );
                     }
-                };
-                push_support_preview(&mut triangles, camera, &support, 0.0, color);
+                }
             }
         }
     }
@@ -1391,6 +1434,47 @@ fn push_support_preview(
         profile.contact_tip_diameter_mm * 0.5,
         color,
     );
+}
+
+fn push_segment_preview(
+    triangles: &mut Vec<RenderTriangle>,
+    camera: &Camera,
+    segment: SupportSegment,
+    color: [f32; 4],
+) {
+    let delta = sub(segment.end, segment.start);
+    if dot(delta, delta) <= 1.0e-8 {
+        return;
+    }
+    let direction = normalize(delta);
+    let helper = if direction[2].abs() < 0.9 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let u = normalize(cross(direction, helper));
+    let v = normalize(cross(direction, u));
+    const SIDES: usize = 16;
+    for index in 0..SIDES {
+        let angle_a = index as f32 / SIDES as f32 * std::f32::consts::TAU;
+        let angle_b = (index + 1) as f32 / SIDES as f32 * std::f32::consts::TAU;
+        let point = |center: [f32; 3], radius: f32, angle: f32| {
+            add(
+                center,
+                add(
+                    scale(u, radius * angle.cos()),
+                    scale(v, radius * angle.sin()),
+                ),
+            )
+        };
+        let a = point(segment.start, segment.start_radius_mm, angle_a);
+        let b = point(segment.start, segment.start_radius_mm, angle_b);
+        let c = point(segment.end, segment.end_radius_mm, angle_b);
+        let d = point(segment.end, segment.end_radius_mm, angle_a);
+        push_render_triangle(triangles, camera, [a, b, c], color);
+        push_render_triangle(triangles, camera, [a, c, d], color);
+        push_render_triangle(triangles, camera, [segment.end, d, c], color);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

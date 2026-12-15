@@ -1,6 +1,6 @@
 use lumislice_core::{MachineProfile, Printer, PrinterDatabase, PrinterDefaults};
-use lumislice_fileformats::profile;
-use lumislice_workflow::{engine, headless};
+use lumislice_fileformats::{output::OutputFormat, profile};
+use lumislice_workflow::headless;
 use std::env;
 use std::error::Error;
 use std::fs;
@@ -17,6 +17,9 @@ Options:
   --bottom-layers <n>     Number of bottom layers (default: 5)
   --anti-alias-level <n>  Grayscale AA sampling level, 1-16 (default: 1)
   --blur-level <n>        Layer blur radius, 0-16 (default: 0)
+  --xy-compensation <mm>  Positive shrinks and negative expands layers, -10 to 10
+  --morphology <mode>     none, erode, or dilate (default: none)
+  --morphology-radius <n> Morphology radius in pixels, 0-16 (default: 0)
   --transition-layers <n> Bottom-to-normal transition layer count
   --variable-layer <n:mm> Use a new layer height starting at layer n
   --layer-exposure <n:s>  Override exposure for one layer
@@ -44,9 +47,12 @@ Options:
   --wall-thickness <mm>   Hollow wall thickness (default: 2.0)
   --drain-hole-diameter <mm>
                           Vertical drain-hole diameter (default: 5.0)
-  --infill-density <%>    Infill density for the planned lattice stage (default: 30)
+  --infill-density <%>    Lattice density when hollowing; 0 leaves it empty (default: 30)
   --supports <light|medium|heavy>
                           Add supports before slicing
+  --support-structure <pillars|branches|tree>
+                          Support network style (default: pillars)
+  --crosslinks            Connect neighboring advanced support trunks
   --list-printers [vendor]
                           List printer vendor, model, and id
   --format <ctb|ctb-encrypted|cbddlp|pm4u|pm7|pm7m|pwsz|pp1|pp1m>
@@ -56,14 +62,6 @@ Options:
                           ctb-encrypted; UVtools-compatible derivation is default
   --version               Print application version
   -h, --help              Show this help";
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum OutputFormat {
-    Ctb,
-    CtbEncrypted,
-    Cbddlp,
-    Anycubic(&'static str),
-}
 
 #[derive(Debug)]
 struct Config {
@@ -92,6 +90,8 @@ struct Config {
     drain_hole_diameter_mm: f32,
     infill_density_percent: f32,
     supports: Option<lumislice_supports::SupportLevel>,
+    support_structure: lumislice_supports::SupportStructure,
+    crosslinks: bool,
     format: OutputFormat,
     encryption_material: Option<PathBuf>,
     printer: Option<Printer>,
@@ -99,7 +99,6 @@ struct Config {
     resin: Option<String>,
     advanced: headless::SettingsOverrides,
     explicit: headless::SettingsOverrides,
-    infill_requested: bool,
 }
 
 impl Default for Config {
@@ -130,6 +129,8 @@ impl Default for Config {
             drain_hole_diameter_mm: 5.0,
             infill_density_percent: 30.0,
             supports: None,
+            support_structure: lumislice_supports::SupportStructure::Pillars,
+            crosslinks: false,
             format: OutputFormat::Ctb,
             encryption_material: None,
             printer: None,
@@ -137,7 +138,6 @@ impl Default for Config {
             resin: None,
             advanced: headless::SettingsOverrides::default(),
             explicit: headless::SettingsOverrides::default(),
-            infill_requested: false,
         }
     }
 }
@@ -164,11 +164,12 @@ struct ArgumentOverrides {
     drain_hole_diameter_mm: Option<f32>,
     infill_density_percent: Option<f32>,
     supports: Option<lumislice_supports::SupportLevel>,
+    support_structure: Option<lumislice_supports::SupportStructure>,
+    crosslinks: bool,
     format: Option<OutputFormat>,
     encryption_material: Option<PathBuf>,
     resin: Option<String>,
     advanced: headless::SettingsOverrides,
-    infill_requested: bool,
 }
 
 fn main() {
@@ -209,14 +210,6 @@ fn run() -> Result<(), Box<dyn Error>> {
 }
 
 fn run_shared(config: Config) -> Result<(), String> {
-    if config.infill_requested && config.infill_density_percent != 30.0 {
-        return Err("only the legacy --infill-density 30 placeholder is accepted; lattice infill is not implemented".into());
-    }
-    if config.infill_requested {
-        eprintln!(
-            "warning: --infill-density 30 is a legacy placeholder and does not generate infill"
-        );
-    }
     let mut printer = match (config.printer, config.imported_machine) {
         (Some(printer), _) => printer,
         (None, Some(machine)) => printer_from_machine(machine),
@@ -280,15 +273,18 @@ fn run_shared(config: Config) -> Result<(), String> {
         printer: config.machine_name,
         lay_flat: true,
         supports: config.supports,
+        support_structure: config.support_structure,
+        crosslinks: config.crosslinks,
         hollow: config.hollow,
         drain: config.drain_holes,
         slice: true,
         export: Some(config.output),
         layer_height_mm: Some(config.layer_height),
         wall_thickness_mm: Some(config.wall_thickness_mm),
+        infill_density_percent: config.infill_density_percent,
         drain_diameter_mm: Some(config.drain_hole_diameter_mm),
         resin: config.resin,
-        format: Some(shared_format(config.format)),
+        format: Some(config.format),
         encryption_material: config.encryption_material,
         settings,
         ..headless::Config::default()
@@ -296,15 +292,6 @@ fn run_shared(config: Config) -> Result<(), String> {
     let report = headless::run_with_printer(&shared, &printer)?;
     headless::print_report(&report);
     Ok(())
-}
-
-fn shared_format(format: OutputFormat) -> engine::OutputFormat {
-    match format {
-        OutputFormat::Ctb => engine::OutputFormat::Ctb,
-        OutputFormat::CtbEncrypted => engine::OutputFormat::CtbEncrypted,
-        OutputFormat::Cbddlp => engine::OutputFormat::Cbddlp,
-        OutputFormat::Anycubic(suffix) => engine::OutputFormat::Anycubic(suffix),
-    }
 }
 
 fn printer_from_machine(machine: MachineProfile) -> Printer {
@@ -347,6 +334,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Config>, 
             overrides.hollow = true;
             continue;
         }
+        if options && argument == "--crosslinks" {
+            overrides.crosslinks = true;
+            continue;
+        }
         if options && argument.starts_with("--") {
             let (name, inline_value) = argument
                 .split_once('=')
@@ -374,6 +365,20 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Config>, 
                     overrides.anti_alias_level = Some(level);
                 }
                 "--blur-level" => overrides.advanced.blur_level = Some(parse_value(name, &value)?),
+                "--xy-compensation" => {
+                    overrides.advanced.xy_compensation_mm = Some(parse_value(name, &value)?)
+                }
+                "--morphology" => {
+                    overrides.advanced.morphology = Some(match value.as_str() {
+                        "none" => lumislice_workflow::print_settings::MorphologyOperation::None,
+                        "erode" => lumislice_workflow::print_settings::MorphologyOperation::Erode,
+                        "dilate" => lumislice_workflow::print_settings::MorphologyOperation::Dilate,
+                        _ => return Err(format!("{name} requires none, erode, or dilate")),
+                    });
+                }
+                "--morphology-radius" => {
+                    overrides.advanced.morphology_radius_px = Some(parse_value(name, &value)?)
+                }
                 "--transition-layers" => {
                     overrides.advanced.transition_layers = Some(parse_value(name, &value)?)
                 }
@@ -475,11 +480,17 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Config>, 
                     overrides.drain_hole_diameter_mm = Some(positive_f32(name, &value)?);
                 }
                 "--infill-density" => {
-                    overrides.infill_density_percent = Some(percentage_f32(name, &value)?);
-                    overrides.infill_requested = true;
+                    overrides.infill_density_percent = Some(percentage_f32(name, &value)?)
                 }
                 "--supports" => {
                     overrides.supports = Some(
+                        value
+                            .parse()
+                            .map_err(|error: lumislice_core::Error| error.to_string())?,
+                    );
+                }
+                "--support-structure" => {
+                    overrides.support_structure = Some(
                         value
                             .parse()
                             .map_err(|error: lumislice_core::Error| error.to_string())?,
@@ -621,13 +632,18 @@ fn resolve_profiles(config: &mut Config, overrides: ArgumentOverrides) -> Result
     if overrides.supports.is_some() {
         config.supports = overrides.supports;
     }
+    if let Some(value) = overrides.support_structure {
+        config.support_structure = value;
+    }
+    if overrides.crosslinks {
+        config.crosslinks = true;
+    }
     if overrides.encryption_material.is_some() {
         config.encryption_material = overrides.encryption_material;
     }
     config.resin = overrides.resin;
     config.advanced = overrides.advanced;
     config.explicit = explicit;
-    config.infill_requested = overrides.infill_requested;
     Ok(())
 }
 
@@ -948,6 +964,26 @@ mod tests {
     }
 
     #[test]
+    fn advanced_support_options_are_parsed() {
+        let configured = parse_args([
+            "in.stl".into(),
+            "out.ctb".into(),
+            "--supports".into(),
+            "medium".into(),
+            "--support-structure".into(),
+            "tree".into(),
+            "--crosslinks".into(),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            configured.support_structure,
+            lumislice_supports::SupportStructure::Tree
+        );
+        assert!(configured.crosslinks);
+    }
+
+    #[test]
     fn standalone_and_gui_headless_pipelines_produce_equivalent_jobs() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1030,7 +1066,7 @@ mod tests {
             layer_height_mm: Some(config.layer_height),
             wall_thickness_mm: Some(config.wall_thickness_mm),
             drain_diameter_mm: Some(config.drain_hole_diameter_mm),
-            format: Some(engine::OutputFormat::CtbEncrypted),
+            format: Some(OutputFormat::CtbEncrypted),
             settings: reference_settings,
             ..headless::Config::default()
         };
@@ -1075,6 +1111,12 @@ mod tests {
             "2:120".into(),
             "--rest-before-lift".into(),
             "0.4".into(),
+            "--xy-compensation".into(),
+            "0.05".into(),
+            "--morphology".into(),
+            "erode".into(),
+            "--morphology-radius".into(),
+            "2".into(),
             "--format".into(),
             "pm4u".into(),
         ])
@@ -1084,6 +1126,12 @@ mod tests {
         assert_eq!(config.advanced.layer_edits[0].exposure_s, Some(7.5));
         assert_eq!(config.advanced.layer_edits[0].light_pwm, Some(120));
         assert_eq!(config.advanced.rest_before_lift_s, Some(0.4));
+        assert_eq!(config.advanced.xy_compensation_mm, Some(0.05));
+        assert_eq!(
+            config.advanced.morphology,
+            Some(lumislice_workflow::print_settings::MorphologyOperation::Erode)
+        );
+        assert_eq!(config.advanced.morphology_radius_px, Some(2));
         assert_eq!(config.format, OutputFormat::Anycubic("pm4u"));
     }
 

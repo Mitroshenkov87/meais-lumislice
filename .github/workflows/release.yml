@@ -44,12 +44,32 @@ jobs:
       - name: Build release binaries
         run: cargo build --release --locked -p lumislice-gui -p lumislice-cli
 
-      - name: Stage binaries
+      - name: Install pinned Vulkan SDK for the sidecar
+        shell: pwsh
+        run: |
+          $version = '1.4.357.0'
+          $installer = Join-Path $env:RUNNER_TEMP "vulkansdk-windows-X64-$version.exe"
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$version/windows/vulkansdk-windows-X64-$version.exe" -OutFile $installer
+          $install = Start-Process -FilePath $installer -Wait -PassThru -ArgumentList @(
+            '--accept-licenses', '--default-answer', '--confirm-command', 'install')
+          if ($install.ExitCode -ne 0) { throw "Vulkan SDK installation failed ($($install.ExitCode))" }
+          $env:GLSLC = "C:\VulkanSDK\$version\Bin\glslc.exe"
+          if (-not (Test-Path $env:GLSLC)) { throw 'pinned glslc.exe is missing' }
+          "GLSLC=$env:GLSLC" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "VULKAN_SDK=C:\VulkanSDK\$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build Vulkan generation sidecar
+        run: cargo build --release --locked -p lumislice-gen --no-default-features --features lux3d-vulkan
+
+      - name: Stage binaries and pinned Vulkan generation tools
         shell: bash
         run: |
           mkdir -p stage dist
           cp target/release/lumislice-gui.exe stage/lumislice.exe
           cp target/release/lumislice.exe stage/lumislice-cli.exe
+          sd_cli="$(python packaging/generation/extract-sd.py --download --output "$RUNNER_TEMP/sd-vulkan")"
+          python packaging/generation/stage.py --platform windows \
+            --gen target/release/lumislice-gen.exe --sd-cli "$sd_cli" --output stage/generation
 
       - name: Smoke-test binaries
         shell: pwsh
@@ -72,7 +92,7 @@ jobs:
 
       - name: Portable zip
         shell: bash
-        run: packaging/package-portable.sh "$TAG" windows stage/lumislice.exe stage/lumislice-cli.exe dist
+        run: LUMISLICE_GENERATION_DIR=stage/generation packaging/package-portable.sh "$TAG" windows stage/lumislice.exe stage/lumislice-cli.exe dist
 
       - name: Build installer
         shell: pwsh
@@ -96,31 +116,22 @@ jobs:
             "/DSourceDir=$PWD\stage" "/O$PWD\dist" packaging\windows\lumislice.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
 
-      - name: Test silent install and uninstall
+      - name: Test installed package
         shell: pwsh
         run: |
           $setup = Join-Path $PWD "dist\lumislice-$env:TAG-windows-x86_64-setup.exe"
-          if (-not (Test-Path $setup)) { throw "installer not found: $setup" }
-          $dir = Join-Path $env:RUNNER_TEMP 'lumislice-install'
-          $log = Join-Path $env:RUNNER_TEMP 'lumislice-install.log'
+          & packaging/windows/test-installed-package.ps1 `
+            -SetupPath $setup `
+            -InstallDir (Join-Path $env:RUNNER_TEMP 'lumislice-install') `
+            -WorkDir (Join-Path $env:RUNNER_TEMP 'lumislice-installer-smoke')
 
-          $install = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList @(
-            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$dir`"", "/LOG=`"$log`"")
-          if ($install.ExitCode -ne 0) { Get-Content $log; throw "installer failed ($($install.ExitCode))" }
-
-          foreach ($file in 'lumislice.exe', 'lumislice-cli.exe', 'unins000.exe', 'LICENSE-MIT', 'LICENSE-APACHE', 'samples\cube.stl', 'samples\overhang.stl', 'samples\scorpion-girl-1to20.stl') {
-            if (-not (Test-Path (Join-Path $dir $file))) { throw "missing after install: $file" }
-          }
-          $lines = (& (Join-Path $dir 'lumislice-cli.exe') --list-printers | Measure-Object -Line).Lines
-          if ($LASTEXITCODE -ne 0 -or $lines -le 100) { throw "installed lumislice-cli failed" }
-
-          $uninstall = Start-Process -FilePath (Join-Path $dir 'unins000.exe') -Wait -PassThru -ArgumentList @(
-            '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
-          if ($uninstall.ExitCode -ne 0) { throw "uninstaller failed ($($uninstall.ExitCode))" }
-          # The uninstaller finishes in a child process; give it time to remove files.
-          for ($i = 0; $i -lt 60 -and (Test-Path (Join-Path $dir 'lumislice.exe')); $i++) { Start-Sleep -Seconds 1 }
-          if (Test-Path (Join-Path $dir 'lumislice.exe')) { throw "lumislice.exe still present after uninstall" }
-          Write-Host "install/uninstall OK"
+      - name: Test installed sidecars, associations, upgrade and uninstall
+        shell: pwsh
+        run: |
+          $setup = Join-Path $PWD "dist\lumislice-$env:TAG-windows-x86_64-setup.exe"
+          $portable = Join-Path $PWD "dist\lumislice-$env:TAG-windows-x86_64.zip"
+          packaging\tests\windows-installer-smoke.ps1 -Setup $setup -PortableZip $portable `
+            -WorkRoot (Join-Path $env:RUNNER_TEMP 'lumislice-installer-smoke')
 
       - uses: actions/upload-artifact@v4
         with:
@@ -145,14 +156,41 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev
+          sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev cmake ninja-build libvulkan-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Install pinned Vulkan SDK for the sidecar
+        run: |
+          version=1.4.357.0
+          curl --fail --location --retry 3 \
+            "https://sdk.lunarg.com/sdk/download/$version/linux/vulkansdk-linux-x86_64-$version.tar.xz" \
+            -o "$RUNNER_TEMP/vulkansdk.tar.xz"
+          mkdir -p "$RUNNER_TEMP/vulkansdk"
+          tar -xJf "$RUNNER_TEMP/vulkansdk.tar.xz" -C "$RUNNER_TEMP/vulkansdk"
+          test -x "$RUNNER_TEMP/vulkansdk/$version/x86_64/bin/glslc"
+          echo "GLSLC=$RUNNER_TEMP/vulkansdk/$version/x86_64/bin/glslc" >> "$GITHUB_ENV"
+          echo "VULKAN_SDK=$RUNNER_TEMP/vulkansdk/$version" >> "$GITHUB_ENV"
+
       - name: Build release binaries
-        run: cargo build --release --locked -p lumislice-gui -p lumislice-cli
+        run: |
+          cargo build --release --locked -p lumislice-gui -p lumislice-cli
+          cargo build --release --locked -p lumislice-gen --no-default-features --features lux3d-vulkan
+
+      - name: Build and stage pinned Vulkan generation tools
+        run: |
+          git clone https://github.com/leejet/stable-diffusion.cpp "$RUNNER_TEMP/stable-diffusion.cpp"
+          git -C "$RUNNER_TEMP/stable-diffusion.cpp" checkout --detach bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3
+          test "$(git -C "$RUNNER_TEMP/stable-diffusion.cpp" rev-parse HEAD)" = bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3
+          cmake -S "$RUNNER_TEMP/stable-diffusion.cpp" -B "$RUNNER_TEMP/sd-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DSD_VULKAN=ON -DSD_CUDA=OFF
+          cmake --build "$RUNNER_TEMP/sd-build" --target sd-cli
+          test -x "$RUNNER_TEMP/sd-build/bin/sd-cli"
+          python3 packaging/generation/stage.py --platform linux \
+            --gen target/release/lumislice-gen --sd-cli "$RUNNER_TEMP/sd-build/bin/sd-cli" \
+            --output stage/generation
 
       - name: Smoke-test binaries
         run: |
@@ -166,27 +204,48 @@ jobs:
           test -s "$export_file"
 
       - name: Portable tar.gz
-        run: packaging/package-portable.sh "$TAG" linux target/release/lumislice-gui target/release/lumislice dist
+        run: LUMISLICE_GENERATION_DIR=stage/generation packaging/package-portable.sh "$TAG" linux target/release/lumislice-gui target/release/lumislice dist
 
       - name: Debian package
         run: |
-          packaging/linux/make-deb.sh "$TAG" target/release/lumislice-gui target/release/lumislice dist
+          LUMISLICE_GENERATION_DIR=stage/generation packaging/linux/make-deb.sh "$TAG" target/release/lumislice-gui target/release/lumislice dist
           deb="$(ls dist/lumislice_*_amd64.deb)"
           dpkg-deb --info "$deb"
           dpkg-deb --contents "$deb"
+          export VOXPRINT_HOME="$RUNNER_TEMP/lumislice-user-home"
+          export VOXPRINT_MODELS_DIR="$VOXPRINT_HOME/models"
+          mkdir -p "$VOXPRINT_MODELS_DIR/blobs" "$VOXPRINT_HOME/projects"
+          printf 'shared model sentinel' > "$VOXPRINT_MODELS_DIR/blobs/sentinel"
+          printf 'project sentinel' > "$VOXPRINT_HOME/projects/preserved.lmsproj"
+          sha256sum "$VOXPRINT_MODELS_DIR/blobs/sentinel" "$VOXPRINT_HOME/projects/preserved.lmsproj" > "$RUNNER_TEMP/user-data.sha256"
           sudo apt-get install -y "./$deb"
           lines="$(lumislice-cli --list-printers | wc -l)"
           test "$lines" -gt 100
+          /usr/bin/lumislice --sidecar-report "$RUNNER_TEMP/deb-sidecars.json"
+          python3 - "$RUNNER_TEMP/deb-sidecars.json" <<'PY'
+          import json, pathlib, sys
+          report = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          assert report["generation_vulkan"] == "/usr/lib/lumislice/generation/lumislice-gen-vulkan"
+          assert report["stable_diffusion_cpp"] == "/usr/lib/lumislice/generation/sd-cli"
+          PY
           sudo apt-get remove -y lumislice
+          sha256sum -c "$RUNNER_TEMP/user-data.sha256"
 
       - name: AppImage
         run: |
           sudo apt-get install -y --no-install-recommends file desktop-file-utils
-          packaging/linux/make-appimage.sh "$TAG" target/release/lumislice-gui target/release/lumislice dist
+          LUMISLICE_GENERATION_DIR=stage/generation packaging/linux/make-appimage.sh "$TAG" target/release/lumislice-gui target/release/lumislice dist
           appimage="dist/lumislice-$TAG-linux-x86_64.AppImage"
           chmod +x "$appimage"
           lines="$(APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --cli --list-printers | wc -l)"
           test "$lines" -gt 100
+          APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --sidecar-report "$RUNNER_TEMP/appimage-sidecars.json"
+          python3 - "$RUNNER_TEMP/appimage-sidecars.json" <<'PY'
+          import json, pathlib, sys
+          report = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          assert pathlib.Path(report["generation_vulkan"]).is_file()
+          assert pathlib.Path(report["stable_diffusion_cpp"]).is_file()
+          PY
 
       - uses: actions/upload-artifact@v4
         with:

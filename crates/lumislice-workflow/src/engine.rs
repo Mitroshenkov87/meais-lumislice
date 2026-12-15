@@ -22,48 +22,41 @@ pub fn load_model_into_scene(
     Ok(scene.add_model(name, Some(path), Arc::new(mesh), plate))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OutputFormat {
-    Ctb,
-    CtbEncrypted,
-    Cbddlp,
-    Anycubic(&'static str),
-    Unsupported(String),
+pub use lumislice_fileformats::output::OutputFormat;
+
+pub fn analyze_model(mesh: &Mesh) -> lumislice_mesh_ops::MeshReport {
+    lumislice_mesh_ops::analyze_mesh(mesh)
 }
 
-impl OutputFormat {
-    pub fn native(printer: &Printer) -> Self {
-        match printer.file_format.as_str() {
-            "ctb" => {
-                if printer.encryption_required == Some(true) || printer.format_version >= Some(5) {
-                    Self::CtbEncrypted
-                } else {
-                    Self::Ctb
-                }
-            }
-            "cbddlp" => Self::Cbddlp,
-            "pm4u" => Self::Anycubic("pm4u"),
-            "pm7" => Self::Anycubic("pm7"),
-            "pm7m" => Self::Anycubic("pm7m"),
-            "pwsz" => Self::Anycubic("pwsz"),
-            "pp1" => Self::Anycubic("pp1"),
-            "pp1m" => Self::Anycubic("pp1m"),
-            format => Self::Unsupported(format.to_owned()),
-        }
-    }
+#[allow(dead_code)]
+pub fn repair_model(
+    mesh: &Mesh,
+    options: lumislice_mesh_ops::RepairOptions,
+) -> Result<(Mesh, lumislice_mesh_ops::RepairReport), String> {
+    lumislice_mesh_ops::repair_mesh(mesh, options).map_err(|error| error.to_string())
+}
 
-    pub fn extension(&self) -> &str {
-        match self {
-            Self::Ctb | Self::CtbEncrypted => "ctb",
-            Self::Cbddlp => "cbddlp",
-            Self::Anycubic(extension) => extension,
-            Self::Unsupported(extension) => extension,
-        }
-    }
+#[allow(dead_code)]
+pub fn scale_model_to_height(mesh: &Mesh, target_mm: f32) -> Result<(Mesh, f32), String> {
+    lumislice_mesh_ops::scale_to_height(mesh, target_mm).map_err(|error| error.to_string())
+}
 
-    pub fn is_supported(&self) -> bool {
-        !matches!(self, Self::Unsupported(_))
-    }
+pub fn model_thickness(
+    mesh: &Mesh,
+    options: lumislice_mesh_ops::ThicknessOptions,
+) -> Result<lumislice_mesh_ops::ThicknessReport, String> {
+    lumislice_mesh_ops::check_wall_thickness(mesh, options).map_err(|error| error.to_string())
+}
+
+pub fn prepare_model(
+    mesh: &Mesh,
+    options: lumislice_mesh_ops::PrepOptions,
+) -> Result<(Mesh, lumislice_mesh_ops::PrepReport), String> {
+    lumislice_mesh_ops::prepare_generated_mesh(mesh, options).map_err(|error| error.to_string())
+}
+
+pub fn export_prepared_model(mesh: &Mesh, path: &Path) -> Result<usize, String> {
+    crate::mesh_io::save_model(mesh, path)
 }
 
 pub fn hollow_model(
@@ -72,14 +65,35 @@ pub fn hollow_model(
     drain: bool,
     drain_diameter_mm: f32,
 ) -> Result<Mesh, String> {
-    let hollow =
-        lumislice_mesh_ops::hollow(mesh, wall_thickness_mm).map_err(|error| error.to_string())?;
-    if drain {
-        lumislice_mesh_ops::drain_holes(&hollow, drain_diameter_mm, &[])
-            .map_err(|error| error.to_string())
-    } else {
-        Ok(hollow)
-    }
+    hollow_model_with_infill(mesh, wall_thickness_mm, 0.0, drain, drain_diameter_mm)
+}
+
+pub fn hollow_model_with_infill(
+    mesh: &Mesh,
+    wall_thickness_mm: f32,
+    infill_density_percent: f32,
+    drain: bool,
+    drain_diameter_mm: f32,
+) -> Result<Mesh, String> {
+    lumislice_mesh_ops::hollow_with_options(
+        mesh,
+        lumislice_mesh_ops::HollowingOptions {
+            wall_thickness_mm,
+            infill_density_percent,
+            drain,
+            drain_hole_diameter_mm: drain_diameter_mm,
+        },
+    )
+    .map_err(|error| error.to_string())
+}
+
+pub fn drain_model(
+    mesh: &Mesh,
+    diameter_mm: f32,
+    hole: lumislice_mesh_ops::DirectedDrainHole,
+) -> Result<Mesh, String> {
+    lumislice_mesh_ops::drain_holes_directed(mesh, diameter_mm, &[hole])
+        .map_err(|error| error.to_string())
 }
 
 pub fn automatic_supports(
@@ -89,6 +103,21 @@ pub fn automatic_supports(
 ) -> Result<Vec<lumislice_supports::ContactPoint>, String> {
     lumislice_supports::auto_support_points(mesh, level, layer_height_mm)
         .map_err(|error| error.to_string())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SliceOptions {
+    pub support_structure: lumislice_supports::SupportStructure,
+    pub crosslinks: bool,
+}
+
+impl Default for SliceOptions {
+    fn default() -> Self {
+        Self {
+            support_structure: lumislice_supports::SupportStructure::Pillars,
+            crosslinks: false,
+        }
+    }
 }
 
 pub fn slice_models(
@@ -103,6 +132,22 @@ pub fn slice_models_with_progress(
     models: &[SceneModel],
     machine: &MachineProfile,
     settings: &crate::print_settings::PrintSettings,
+    progress: impl FnMut(u32, u32),
+) -> Result<PrintJob, String> {
+    slice_models_with_options_and_progress(
+        models,
+        machine,
+        settings,
+        SliceOptions::default(),
+        progress,
+    )
+}
+
+pub fn slice_models_with_options_and_progress(
+    models: &[SceneModel],
+    machine: &MachineProfile,
+    settings: &crate::print_settings::PrintSettings,
+    options: SliceOptions,
     mut progress: impl FnMut(u32, u32),
 ) -> Result<PrintJob, String> {
     settings.validate_with_layer_height_limit(machine.build_height_mm)?;
@@ -124,9 +169,24 @@ pub fn slice_models_with_progress(
             })
             .collect();
         has_supports |= !supports.is_empty();
-        let world_mesh =
+        let world_mesh = if options.support_structure
+            == lumislice_supports::SupportStructure::Pillars
+            && !options.crosslinks
+        {
             lumislice_supports::add_support_points_on_platform(&world_mesh, &supports, 0.0)
-                .map_err(|error| error.to_string())?;
+        } else {
+            lumislice_supports::add_advanced_supports_on_platform(
+                &world_mesh,
+                &supports,
+                0.0,
+                lumislice_supports::AdvancedSupportOptions {
+                    structure: options.support_structure,
+                    crosslinks: options.crosslinks,
+                    ..lumislice_supports::AdvancedSupportOptions::default()
+                },
+            )
+        }
+        .map_err(|error| error.to_string())?;
         triangles.extend(world_mesh.tris);
     }
     let model_mesh = Mesh {
@@ -138,7 +198,9 @@ pub fn slice_models_with_progress(
     if (0..3).any(|axis| {
         lo[axis] < -BOUNDS_EPSILON_MM || hi[axis] > build_volume[axis] + BOUNDS_EPSILON_MM
     }) {
-        return Err("A model exceeds the selected printer's build volume".into());
+        return Err(format!(
+            "A model exceeds the selected printer's build volume: bounds {lo:?} to {hi:?}"
+        ));
     }
     let mut layer_ranges = Vec::new();
     let mut z_bottom = 0.0_f32;
@@ -337,7 +399,10 @@ fn slice_worker_count(
     let pixels = u64::from(machine.resolution.0) * u64::from(machine.resolution.1);
     // Final image, an anti-aliasing sample, a 16-bit accumulator and the
     // model-only raster used for the support volume.
-    let samples = if settings.anti_alias_level == 1 { 2 } else { 5 };
+    let mut samples = if settings.anti_alias_level == 1 { 2 } else { 5 };
+    if settings.xy_compensation_mm != 0.0 || settings.morphology_radius_px != 0 {
+        samples += 4;
+    }
     let per_worker = pixels * samples + 64 * 1024 * 1024;
     let budget = available_memory_bytes().map_or(u64::MAX, |available| available / 3);
     let by_memory = (budget / per_worker.max(1)).max(1);
@@ -409,8 +474,109 @@ pub fn rasterize_with_settings(
                 .into(),
         }
     };
+    if settings.xy_compensation_mm != 0.0 {
+        let operation = if settings.xy_compensation_mm > 0.0 {
+            crate::print_settings::MorphologyOperation::Erode
+        } else {
+            crate::print_settings::MorphologyOperation::Dilate
+        };
+        let radius = settings.xy_compensation_mm.abs();
+        morphology_image(
+            &mut image,
+            [
+                (radius * px_per_mm[0]).round().max(0.0) as usize,
+                (radius * px_per_mm[1]).round().max(0.0) as usize,
+            ],
+            operation,
+        );
+    }
+    if settings.morphology_radius_px != 0 {
+        let radius = settings.morphology_radius_px as usize;
+        morphology_image(&mut image, [radius, radius], settings.morphology);
+    }
     blur_image(&mut image, settings.blur_level);
     image
+}
+
+fn morphology_image(
+    image: &mut lumislice_core::LayerImage,
+    radius: [usize; 2],
+    operation: crate::print_settings::MorphologyOperation,
+) {
+    use crate::print_settings::MorphologyOperation;
+
+    if operation == MorphologyOperation::None
+        || image.width == 0
+        || image.height == 0
+        || radius == [0, 0]
+    {
+        return;
+    }
+    let width = image.width as usize;
+    let height = image.height as usize;
+    let pixels = image.pixels.raw_mut();
+    let horizontal = morphology_axis(pixels, width, height, radius[0], true, operation);
+    *pixels = morphology_axis(&horizontal, width, height, radius[1], false, operation);
+}
+
+fn morphology_axis(
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+    radius: usize,
+    horizontal: bool,
+    operation: crate::print_settings::MorphologyOperation,
+) -> Vec<u8> {
+    use crate::print_settings::MorphologyOperation;
+    use std::collections::VecDeque;
+
+    if radius == 0 {
+        return pixels.to_vec();
+    }
+    let line_length = if horizontal { width } else { height };
+    let line_count = if horizontal { height } else { width };
+    let mut output = vec![0_u8; pixels.len()];
+    let padded_length = line_length + 2 * radius;
+    for line in 0..line_count {
+        let mut padded = vec![0_u8; padded_length];
+        for (index, value) in padded.iter_mut().enumerate().skip(radius).take(line_length) {
+            let source = if horizontal {
+                line * width + index - radius
+            } else {
+                (index - radius) * width + line
+            };
+            *value = pixels[source];
+        }
+        let mut window = VecDeque::new();
+        for index in 0..padded_length {
+            let value = padded[index];
+            while window.back().is_some_and(|previous: &usize| {
+                let previous = padded[*previous];
+                match operation {
+                    MorphologyOperation::Erode => value <= previous,
+                    MorphologyOperation::Dilate => value >= previous,
+                    MorphologyOperation::None => unreachable!(),
+                }
+            }) {
+                window.pop_back();
+            }
+            window.push_back(index);
+            if index >= 2 * radius {
+                let target = index - 2 * radius;
+                while window.front().is_some_and(|previous| *previous < target) {
+                    window.pop_front();
+                }
+                let value = padded[*window.front().unwrap()];
+                let destination = if horizontal {
+                    line * width + target
+                } else {
+                    target * width + line
+                };
+                output[destination] = value;
+            }
+        }
+    }
+    output
 }
 
 fn blur_image(image: &mut lumislice_core::LayerImage, radius: u32) {
@@ -629,9 +795,9 @@ mod tests {
             std::env::temp_dir().join(format!("lumislice-gui-settings-{}.ctb", std::process::id()));
         export_native(&job, &printer, &output).unwrap();
         let bytes = std::fs::read(&output).unwrap();
-        let decoded = ctb_encrypted::read(
+        let decoded = lumislice_fileformats::ctb_encrypted::read(
             &bytes,
-            &ctb_encrypted::EncryptionMaterial::uvtools_compatible(),
+            &lumislice_fileformats::ctb_encrypted::EncryptionMaterial::uvtools_compatible(),
         )
         .unwrap();
         std::fs::remove_file(output).unwrap();
@@ -806,6 +972,41 @@ mod tests {
     }
 
     #[test]
+    fn compensation_and_morphology_change_signed_layer_coverage() {
+        let printer = small_printer();
+        let mut machine = printer.machine_profile();
+        machine.resolution = (3, 3);
+        machine.display_mm = (3.0, 3.0);
+        let segments = [
+            lumislice_slice::Seg {
+                a: [1.0, 0.0],
+                b: [1.0, 3.0],
+            },
+            lumislice_slice::Seg {
+                a: [2.0, 3.0],
+                b: [2.0, 0.0],
+            },
+        ];
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        let source = rasterize_with_settings(&segments, &machine, [1.0, 1.0], &settings);
+        assert!(source.nonzero() > 0 && source.nonzero() < 9);
+
+        settings.xy_compensation_mm = 1.0;
+        let compensated = rasterize_with_settings(&segments, &machine, [1.0, 1.0], &settings);
+        assert_eq!(compensated.nonzero(), 0);
+
+        settings.xy_compensation_mm = -1.0;
+        let expanded = rasterize_with_settings(&segments, &machine, [1.0, 1.0], &settings);
+        assert_eq!(expanded.nonzero(), 9);
+
+        settings.xy_compensation_mm = 0.0;
+        settings.morphology = crate::print_settings::MorphologyOperation::Dilate;
+        settings.morphology_radius_px = 1;
+        let dilated = rasterize_with_settings(&segments, &machine, [1.0, 1.0], &settings);
+        assert_eq!(dilated.nonzero(), 9);
+    }
+
+    #[test]
     fn slicing_rejects_geometry_outside_the_plate() {
         let printer = small_printer();
         let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
@@ -888,6 +1089,129 @@ mod tests {
         let estimate = lumislice_core::PrintEstimate::from_job(&supported);
         assert_eq!(estimate.support_volume_ml, supported.support_volume_ml);
         assert!(estimate.support_volume_ml < estimate.resin_volume_ml);
+    }
+
+    #[test]
+    fn prepared_fixture_exports_and_slices_to_ctb_v5_and_pm4u() {
+        let artifact_dir = std::env::var_os("LUMISLICE_M2_ARTIFACT_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("lumislice-m2-fixtures-{}", std::process::id()))
+            });
+        let keep = std::env::var_os("LUMISLICE_M2_ARTIFACT_DIR").is_some();
+        std::fs::create_dir_all(&artifact_dir).unwrap();
+        let source = cube();
+        let (repaired, _) = repair_model(&source, Default::default()).unwrap();
+        let (scaled, scale_factor) = scale_model_to_height(&repaired, 20.0).unwrap();
+        assert_eq!(scale_factor, 2.0);
+        assert_eq!(scaled.bounds().1[2], 20.0);
+        let (prepared, report) = prepare_model(
+            &source,
+            lumislice_mesh_ops::PrepOptions {
+                target_height_mm: 20.0,
+                hollow: None,
+                thickness: lumislice_mesh_ops::ThicknessOptions {
+                    max_samples: 1000,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!((report.after_bounds.size()[2] - 20.0).abs() < 0.001);
+        assert_eq!(report.enclosed_cavity_count, 0);
+        let mut reloaded = None;
+        for extension in ["stl", "obj", "3mf"] {
+            let path = artifact_dir.join(format!("prepared.{extension}"));
+            assert!(export_prepared_model(&prepared, &path).unwrap() > 84);
+            let mesh = crate::mesh_io::load_model(&path).unwrap();
+            assert_eq!(mesh.tris.len(), prepared.tris.len());
+            reloaded = Some(mesh);
+        }
+
+        let mut printer = small_printer();
+        printer.display_mm_x = 150.0;
+        printer.display_mm_y = 150.0;
+        printer.build_height_mm = 150.0;
+        printer.format_version = Some(5);
+        printer.encryption_required = Some(true);
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.layer_height_mm = 0.3;
+        let mut scene = Scene::default();
+        scene.add_model(
+            "Prepared".into(),
+            None,
+            Arc::new(reloaded.unwrap()),
+            [printer.display_mm_x, printer.display_mm_y],
+        );
+        let job = slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
+        assert_eq!(job.layers.len(), 67);
+        assert!(
+            job.layers
+                .iter()
+                .filter(|layer| layer.image.nonzero() > 0)
+                .count()
+                >= 60
+        );
+        let ctb_path = artifact_dir.join("prepared-v5.ctb");
+        export_native(&job, &printer, &ctb_path).unwrap();
+        let ctb = std::fs::read(&ctb_path).unwrap();
+        lumislice_fileformats::ctb_encrypted::read(
+            &ctb,
+            &lumislice_fileformats::ctb_encrypted::EncryptionMaterial::uvtools_compatible(),
+        )
+        .unwrap();
+
+        printer.file_format = "pm4u".into();
+        printer.format_version = None;
+        printer.encryption_required = None;
+        let pm4u_path = artifact_dir.join("prepared.pm4u");
+        export_native(&job, &printer, &pm4u_path).unwrap();
+        assert!(std::fs::metadata(&pm4u_path).unwrap().len() > 1000);
+        if !keep {
+            for name in [
+                "prepared.stl",
+                "prepared.obj",
+                "prepared.3mf",
+                "prepared-v5.ctb",
+                "prepared.pm4u",
+            ] {
+                std::fs::remove_file(artifact_dir.join(name)).unwrap();
+            }
+            std::fs::remove_dir(artifact_dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn advanced_supports_from_editable_contacts_reach_the_layers() {
+        let printer = small_printer();
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.layer_height_mm = 0.25;
+        let mut scene = Scene::default();
+        let id = scene.add_model(
+            "Floating cube".into(),
+            None,
+            cube(),
+            [printer.display_mm_x, printer.display_mm_y],
+        );
+        let mut transform = scene.selected_model().unwrap().transform;
+        transform.position[2] = 5.0;
+        scene.set_transform(id, transform).unwrap();
+        scene.add_support(id, [2.0, 2.0, 0.0], SupportLevel::Medium);
+        scene.add_support(id, [8.0, 8.0, 0.0], SupportLevel::Medium);
+        let job = slice_models_with_options_and_progress(
+            scene.models(),
+            &printer.machine_profile(),
+            &settings,
+            SliceOptions {
+                support_structure: lumislice_supports::SupportStructure::Tree,
+                crosslinks: true,
+            },
+            |_, _| {},
+        )
+        .unwrap();
+        assert!(job.layers[2].image.nonzero() > 0);
+        assert!(job.support_volume_ml > 0.0);
     }
 
     #[test]

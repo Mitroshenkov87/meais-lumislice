@@ -1,0 +1,118 @@
+{
+  "schema": 1,
+  "app": "lumislice",
+  "runtimes": ["lux3d", "stable-diffusion-cpp"],
+  "models": [
+    {
+      "id": "triposg",
+      "version": "40e9349ff62f2270544f1bd11ca7104a9a77c6fe",
+      "vram_tier": "any",
+      "label": "TripoSG Q8_0",
+      "purpose": "Image-to-3D reconstruction",
+      "group": "generation",
+      "files": [
+        {
+          "path": "TripoSG-1.5B-Q8_0.gguf",
+          "size": 2113981920,
+          "sha256": "8ec7486168916da4db6beb5af0bfae5b3db706b6204c16a194ab2d8eacc1ad03",
+          "mirrors": [
+            {
+              "source": "url",
+              "url": "https://huggingface.co/oxide-lab/TripoSG-GGUF/resolve/40e9349ff62f2270544f1bd11ca7104a9a77c6fe/TripoSG-1.5B-Q8_0.gguf"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "birefnet",
+      "version": "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",
+      "vram_tier": "any",
+      "label": "BiRefNet",
+      "purpose": "MIT background removal",
+      "group": "generation",
+      "files": [
+        {
+          "path": "model.safetensors",
+          "size": 444473596,
+          "sha256": "9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154",
+          "mirrors": [
+            {
+              "source": "url",
+              "url": "https://huggingface.co/ZhengPeng7/BiRefNet/resolve/e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4/model.safetensors"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "z-image-turbo",
+      "version": "c61c0e422dc8b541b7548cf33a4ef8302b0f8085",
+      "vram_tier": "any",
+      "optional": true,
+      "on_demand": true,
+      "label": "Z-Image-Turbo Q4_K",
+      "purpose": "Text-to-image generation",
+      "group": "generation",
+      "files": [
+        {
+          "path": "z_image_turbo-Q4_K.gguf",
+          "size": 3864250304,
+          "sha256": "14b375ab4f226bc5378f68f37e899ef3c2242b8541e61e2bc1aff40976086fbd",
+          "mirrors": [
+            {
+              "source": "url",
+              "url": "https://huggingface.co/leejet/Z-Image-Turbo-GGUF/resolve/c61c0e422dc8b541b7548cf33a4ef8302b0f8085/z_image_turbo-Q4_K.gguf"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "qwen3-4b",
+      "version": "a06e946bb6b655725eafa393f4a9745d460374c9",
+      "vram_tier": "any",
+      "optional": true,
+      "on_demand": true,
+      "label": "Qwen3-4B Q4_K_M",
+      "purpose": "Z-Image text encoder",
+      "group": "generation",
+      "files": [
+        {
+          "path": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+          "size": 2497281120,
+          "sha256": "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+          "mirrors": [
+            {
+              "source": "url",
+              "url": "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "z-image-vae",
+      "version": "6fc90a3b1b653e935a0d175e260736de25b84df5",
+      "vram_tier": "any",
+      "optional": true,
+      "on_demand": true,
+      "label": "Z-Image VAE",
+      "purpose": "Z-Image image decoder",
+      "group": "generation",
+      "files": [
+        {
+          "path": "split_files/vae/ae.safetensors",
+          "size": 335304388,
+          "sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38",
+          "mirrors": [
+            {
+              "source": "url",
+              "url": "https://huggingface.co/Comfy-Org/Z-Image-Turbo/resolve/6fc90a3b1b653e935a0d175e260736de25b84df5/split_files/vae/ae.safetensors"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,8 +1,10 @@
 use crate::engine;
-use crate::print_settings::{LayerEdit, PrintSettings, ProjectPrintProfile, VariableLayerHeight};
+use crate::print_settings::{
+    LayerEdit, MorphologyOperation, PrintSettings, ProjectPrintProfile, VariableLayerHeight,
+};
 use crate::scene::Scene;
 use lumislice_core::{Printer, PrinterDatabase, ResinDatabase};
-use lumislice_supports::SupportLevel;
+use lumislice_supports::{SupportLevel, SupportStructure};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -21,6 +23,9 @@ pub struct SettingsOverrides {
     pub light_off_delay_s: Option<f32>,
     pub anti_alias_level: Option<u32>,
     pub blur_level: Option<u32>,
+    pub xy_compensation_mm: Option<f32>,
+    pub morphology: Option<MorphologyOperation>,
+    pub morphology_radius_px: Option<u32>,
     pub light_pwm: Option<u16>,
     pub bottom_light_pwm: Option<u16>,
     pub rest_before_lift_s: Option<f32>,
@@ -58,6 +63,9 @@ impl SettingsOverrides {
             light_off_delay_s,
             anti_alias_level,
             blur_level,
+            xy_compensation_mm,
+            morphology,
+            morphology_radius_px,
             light_pwm,
             bottom_light_pwm,
             rest_before_lift_s,
@@ -87,16 +95,20 @@ impl SettingsOverrides {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub models: Vec<PathBuf>,
+    pub inspect: Option<PathBuf>,
     pub printer: String,
     pub lay_flat: bool,
     pub auto_orient: bool,
     pub supports: Option<SupportLevel>,
+    pub support_structure: SupportStructure,
+    pub crosslinks: bool,
     pub hollow: bool,
     pub drain: bool,
     pub slice: bool,
     pub export: Option<PathBuf>,
     pub layer_height_mm: Option<f32>,
     pub wall_thickness_mm: Option<f32>,
+    pub infill_density_percent: f32,
     pub drain_diameter_mm: Option<f32>,
     pub resin: Option<String>,
     pub format: Option<engine::OutputFormat>,
@@ -108,16 +120,20 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             models: Vec::new(),
+            inspect: None,
             printer: String::new(),
             lay_flat: false,
             auto_orient: false,
             supports: None,
+            support_structure: SupportStructure::Pillars,
+            crosslinks: false,
             hollow: false,
             drain: true,
             slice: false,
             export: None,
             layer_height_mm: None,
             wall_thickness_mm: None,
+            infill_density_percent: 0.0,
             drain_diameter_mm: None,
             resin: None,
             format: None,
@@ -130,6 +146,7 @@ impl Default for Config {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
     pub printer: String,
+    pub inspected_format: Option<String>,
     pub models: usize,
     pub support_points: usize,
     pub layers: usize,
@@ -144,6 +161,8 @@ pub fn is_headless(args: &[OsString]) -> bool {
         "--lay-flat",
         "--auto-orient",
         "--supports",
+        "--support-structure",
+        "--crosslinks",
         "--hollow",
         "--slice",
         "--export",
@@ -151,6 +170,7 @@ pub fn is_headless(args: &[OsString]) -> bool {
         "--drain-hole-diameter",
         "--no-drain",
         "--wall-thickness",
+        "--infill-density",
         "--resin",
         "--exposure",
         "--bottom-exposure",
@@ -162,6 +182,9 @@ pub fn is_headless(args: &[OsString]) -> bool {
         "--light-off-delay",
         "--anti-alias-level",
         "--blur-level",
+        "--xy-compensation",
+        "--morphology",
+        "--morphology-radius",
         "--light-pwm",
         "--bottom-light-pwm",
         "--rest-before-lift",
@@ -175,6 +198,7 @@ pub fn is_headless(args: &[OsString]) -> bool {
         "--layer-pwm",
         "--format",
         "--encryption-material",
+        "--inspect",
     ];
     args.iter().any(|argument| {
         let argument = argument.to_string_lossy();
@@ -189,15 +213,19 @@ pub fn is_headless(args: &[OsString]) -> bool {
 pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, String> {
     let args: Vec<OsString> = args.into_iter().collect();
     let mut models = Vec::new();
+    let mut inspect = None;
     let mut printer = None;
     let mut lay_flat = false;
     let mut auto_orient = false;
     let mut supports = None;
+    let mut support_structure = SupportStructure::Pillars;
+    let mut crosslinks = false;
     let mut hollow = false;
     let mut slice = false;
     let mut export = None;
     let mut layer_height_mm = None;
     let mut wall_thickness_mm = None;
+    let mut infill_density_percent = 0.0;
     let mut drain_diameter_mm = None;
     let mut drain = true;
     let mut resin = None;
@@ -213,7 +241,8 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
             .split_once('=')
             .map_or((argument, None), |(name, value)| (name, Some(value)));
         match name {
-            "--lay-flat" | "--auto-orient" | "--hollow" | "--slice" | "--no-drain" => {
+            "--lay-flat" | "--auto-orient" | "--hollow" | "--slice" | "--no-drain"
+            | "--crosslinks" => {
                 if inline_value.is_some() {
                     return Err(format!("{name} does not take a value"));
                 }
@@ -223,6 +252,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
                     "--hollow" => hollow = true,
                     "--slice" => slice = true,
                     "--no-drain" => drain = false,
+                    "--crosslinks" => crosslinks = true,
                     _ => unreachable!(),
                 }
                 index += 1;
@@ -246,6 +276,12 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
                 }
                 models.push(PathBuf::from(value));
             }
+            "--inspect" => {
+                if value.is_empty() {
+                    return Err("--inspect requires a non-empty sliced-file path".into());
+                }
+                inspect = Some(PathBuf::from(value));
+            }
             "--printer" => {
                 printer = Some(
                     value
@@ -262,6 +298,14 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
                         .parse()
                         .map_err(|error: lumislice_core::Error| error.to_string())?,
                 );
+            }
+            "--support-structure" => {
+                let value = value.to_str().ok_or_else(|| {
+                    "--support-structure requires pillars, branches, or tree".to_owned()
+                })?;
+                support_structure = value
+                    .parse()
+                    .map_err(|error: lumislice_core::Error| error.to_string())?;
             }
             "--export" => {
                 if value.is_empty() {
@@ -283,6 +327,13 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
                     "--wall-thickness" => wall_thickness_mm = Some(number),
                     _ => drain_diameter_mm = Some(number),
                 }
+            }
+            "--infill-density" => {
+                let number = nonnegative_number(name, &value)?;
+                if number > 100.0 {
+                    return Err("--infill-density must be between 0 and 100".into());
+                }
+                infill_density_percent = number;
             }
             "--resin" => {
                 resin = Some(
@@ -314,6 +365,13 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
             }
             "--anti-alias-level" => settings.anti_alias_level = Some(parse_number(name, &value)?),
             "--blur-level" => settings.blur_level = Some(parse_number(name, &value)?),
+            "--xy-compensation" => settings.xy_compensation_mm = Some(parse_number(name, &value)?),
+            "--morphology" => {
+                settings.morphology = Some(parse_morphology(name, &value)?);
+            }
+            "--morphology-radius" => {
+                settings.morphology_radius_px = Some(parse_number(name, &value)?)
+            }
             "--light-pwm" => settings.light_pwm = Some(parse_number(name, &value)?),
             "--bottom-light-pwm" => settings.bottom_light_pwm = Some(parse_number(name, &value)?),
             "--rest-before-lift" => {
@@ -375,27 +433,60 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
         }
         index += 1;
     }
-    if models.is_empty() {
-        return Err("headless mode requires --open <model>".into());
+    if inspect.is_some()
+        && (!models.is_empty()
+            || printer.is_some()
+            || lay_flat
+            || auto_orient
+            || supports.is_some()
+            || support_structure != SupportStructure::Pillars
+            || crosslinks
+            || hollow
+            || slice
+            || export.is_some()
+            || layer_height_mm.is_some()
+            || wall_thickness_mm.is_some()
+            || infill_density_percent != 0.0
+            || drain_diameter_mm.is_some()
+            || !drain
+            || resin.is_some()
+            || format.is_some()
+            || encryption_material.is_some()
+            || settings != SettingsOverrides::default())
+    {
+        return Err("--inspect cannot be combined with slicing options".into());
     }
-    let printer = printer
-        .filter(|printer| !printer.trim().is_empty())
-        .ok_or_else(|| "headless mode requires --printer <id|name>".to_owned())?;
-    if !slice {
-        return Err("headless mode requires --slice".into());
+    if inspect.is_none() {
+        if models.is_empty() {
+            return Err("headless mode requires --open <model>".into());
+        }
+        if !slice {
+            return Err("headless mode requires --slice".into());
+        }
     }
+    let printer = if inspect.is_some() {
+        String::new()
+    } else {
+        printer
+            .filter(|printer| !printer.trim().is_empty())
+            .ok_or_else(|| "headless mode requires --printer <id|name>".to_owned())?
+    };
     Ok(Config {
         models,
+        inspect,
         printer,
         lay_flat,
         auto_orient,
         supports,
+        support_structure,
+        crosslinks,
         hollow,
         drain,
         slice,
         export,
         layer_height_mm,
         wall_thickness_mm,
+        infill_density_percent,
         drain_diameter_mm,
         resin,
         format,
@@ -446,6 +537,15 @@ fn parse_layer_value(name: &str, value: &OsString) -> Result<(u32, OsString), St
     Ok((layer, OsString::from(value)))
 }
 
+fn parse_morphology(name: &str, value: &OsString) -> Result<MorphologyOperation, String> {
+    match value.to_str() {
+        Some("none") => Ok(MorphologyOperation::None),
+        Some("erode") => Ok(MorphologyOperation::Erode),
+        Some("dilate") => Ok(MorphologyOperation::Dilate),
+        _ => Err(format!("{name} requires none, erode, or dilate")),
+    }
+}
+
 fn parse_output_format(value: &str) -> Result<engine::OutputFormat, String> {
     match value {
         "ctb" => Ok(engine::OutputFormat::Ctb),
@@ -467,6 +567,19 @@ fn parse_output_format(value: &str) -> Result<engine::OutputFormat, String> {
 }
 
 pub fn run(config: &Config) -> Result<Report, String> {
+    if let Some(path) = &config.inspect {
+        let inspected =
+            lumislice_fileformats::inspect::read_path(path).map_err(|error| error.to_string())?;
+        return Ok(Report {
+            printer: inspected.job.machine_name,
+            inspected_format: Some(inspected.format),
+            models: 0,
+            support_points: 0,
+            layers: inspected.job.layers.len(),
+            orientation_deg: None,
+            output: None,
+        });
+    }
     let database = PrinterDatabase::built_in().map_err(|error| error.to_string())?;
     let printer = database
         .lookup(&config.printer)
@@ -481,12 +594,9 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
             .format
             .clone()
             .unwrap_or_else(|| engine::OutputFormat::native(printer));
-        if !format.is_supported() {
-            return Err(format!(
-                "The native .{} writer is not implemented",
-                format.extension()
-            ));
-        }
+        format
+            .ensure_supported()
+            .map_err(|error| error.to_string())?;
     }
 
     let mut scene = Scene::default();
@@ -523,9 +633,10 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
         let model = scene
             .model(active)
             .ok_or_else(|| "The selected model no longer exists".to_owned())?;
-        let mesh = engine::hollow_model(
+        let mesh = engine::hollow_model_with_infill(
             &model.mesh,
             config.wall_thickness_mm.unwrap_or(2.0),
+            config.infill_density_percent,
             config.drain,
             config.drain_diameter_mm.unwrap_or(5.0),
         )?;
@@ -578,7 +689,16 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
     }
     config.settings.apply(&mut settings);
     settings.validate_with_layer_height_limit(printer.build_height_mm)?;
-    let job = engine::slice_models(scene.models(), &printer.machine_profile(), &settings)?;
+    let job = engine::slice_models_with_options_and_progress(
+        scene.models(),
+        &printer.machine_profile(),
+        &settings,
+        engine::SliceOptions {
+            support_structure: config.support_structure,
+            crosslinks: config.crosslinks,
+        },
+        |_, _| {},
+    )?;
     let output = match &config.export {
         Some(path) => {
             let format = config
@@ -605,6 +725,7 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
     };
     Ok(Report {
         printer: printer.full_name(),
+        inspected_format: None,
         models: scene.models().len(),
         support_points: scene
             .models()
@@ -623,6 +744,9 @@ fn startup_layer_height(printer: &Printer) -> f32 {
 
 pub fn print_report(report: &Report) {
     println!("Printer: {}", report.printer);
+    if let Some(format) = &report.inspected_format {
+        println!("Inspected format: {}", format.to_ascii_uppercase());
+    }
     println!("Models: {}", report.models);
     if let Some([x, y]) = report.orientation_deg {
         println!("Orientation: X {x:.1}°, Y {y:.1}°");
@@ -719,6 +843,12 @@ mod tests {
             "2:120",
             "--rest-before-lift",
             "0.4",
+            "--xy-compensation",
+            "0.05",
+            "--morphology",
+            "erode",
+            "--morphology-radius",
+            "2",
             "--lift-height-2",
             "1.5",
             "--format",
@@ -731,6 +861,9 @@ mod tests {
         assert_eq!(config.settings.layer_edits[0].exposure_s, Some(7.5));
         assert_eq!(config.settings.layer_edits[0].light_pwm, Some(120));
         assert_eq!(config.settings.rest_before_lift_s, Some(0.4));
+        assert_eq!(config.settings.xy_compensation_mm, Some(0.05));
+        assert_eq!(config.settings.morphology, Some(MorphologyOperation::Erode));
+        assert_eq!(config.settings.morphology_radius_px, Some(2));
         assert_eq!(config.settings.lift_height_2_mm, Some(1.5));
         assert_eq!(config.format, Some(engine::OutputFormat::Anycubic("pm4u")));
     }
@@ -774,6 +907,7 @@ mod tests {
         let output = output_path("ctb");
         let config = Config {
             models: vec![cube()],
+            inspect: None,
             printer: "small".into(),
             lay_flat: true,
             auto_orient: false,
@@ -811,6 +945,7 @@ mod tests {
         printer.encryption_required = None;
         let config = Config {
             models: vec![cube()],
+            inspect: None,
             printer: "small".into(),
             lay_flat: true,
             auto_orient: false,
@@ -827,5 +962,61 @@ mod tests {
         let bytes = std::fs::read(&output).unwrap();
         std::fs::remove_file(output).unwrap();
         assert!(bytes.starts_with(b"PK"));
+    }
+
+    #[test]
+    fn inspects_exported_layers_without_a_printer_or_slicing_options() {
+        let output = output_path("cbddlp");
+        let mut printer = small_printer();
+        printer.file_format = "cbddlp".into();
+        let export = Config {
+            models: vec![cube()],
+            inspect: None,
+            printer: "small".into(),
+            lay_flat: true,
+            auto_orient: false,
+            supports: None,
+            hollow: false,
+            slice: true,
+            export: Some(output.clone()),
+            layer_height_mm: Some(0.25),
+            drain_diameter_mm: None,
+            ..Config::default()
+        };
+        run_with_printer(&export, &printer).unwrap();
+        let config = parse_args(args(&["--inspect", output.to_str().unwrap()])).unwrap();
+        let report = run(&config).unwrap();
+        std::fs::remove_file(output).unwrap();
+        assert_eq!(report.inspected_format.as_deref(), Some("cbddlp"));
+        assert_eq!(report.layers, 40);
+    }
+
+    #[test]
+    fn unsupported_native_export_is_blocked_before_model_loading_or_slicing() {
+        let mut printer = small_printer();
+        printer.file_format = "fdg".into();
+        let config = Config {
+            models: vec![PathBuf::from("/tmp/lumislice-file-that-does-not-exist.stl")],
+            inspect: None,
+            printer: "small".into(),
+            lay_flat: false,
+            auto_orient: false,
+            supports: None,
+            hollow: false,
+            slice: true,
+            export: Some(output_path("fdg")),
+            layer_height_mm: None,
+            drain_diameter_mm: None,
+            ..Config::default()
+        };
+        let error = run_with_printer(&config, &printer).unwrap_err();
+        assert!(error.contains(".fdg export is unavailable"));
+        assert!(error.contains("writer is not implemented"));
+        assert!(!error.contains("No such file"));
+    }
+
+    #[test]
+    fn inspection_rejects_slicing_options() {
+        assert!(parse_args(args(&["--inspect", "job.ctb", "--open", "cube.stl"])).is_err());
     }
 }

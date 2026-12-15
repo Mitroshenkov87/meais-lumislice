@@ -18,9 +18,12 @@ pub fn is_supported(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            ["stl", "3mf", "obj", "ply", "lmsproj"]
-                .iter()
-                .any(|supported| extension.eq_ignore_ascii_case(supported))
+            [
+                "stl", "3mf", "obj", "glb", "lmsproj", "ctb", "cbddlp", "pm4u", "pm7", "pm7m",
+                "pwsz", "pp1", "pp1m",
+            ]
+            .iter()
+            .any(|supported| extension.eq_ignore_ascii_case(supported))
         })
 }
 
@@ -245,6 +248,14 @@ mod tests {
         let loaded = RecentFiles::load(&store);
         assert_eq!(loaded.paths(), recent.paths());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recent_extensions_cover_model_project_and_sliced_file_opening() {
+        for path in ["model.glb", "project.lmsproj", "job.ctb", "job.pm4u"] {
+            assert!(is_supported(Path::new(path)), "{path}");
+        }
+        assert!(!is_supported(Path::new("notes.txt")));
     }
 
     #[test]

@@ -1,14 +1,19 @@
 pub mod analysis;
 pub mod app;
 pub mod branding;
+pub mod generation;
 pub mod i18n;
 pub mod icons;
 pub mod layer_preview;
 pub mod layout;
 pub mod logging;
 pub mod mini_view;
+pub mod models;
 pub mod recent;
+pub mod sidecar;
 pub mod startup;
+#[allow(dead_code)]
+pub mod text_generation;
 pub mod theme;
 pub mod tools;
 pub mod viewport;

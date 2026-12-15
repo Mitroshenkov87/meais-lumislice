@@ -3,7 +3,7 @@ use crate::custom_printer::CustomPrinterProfile;
 use crate::i18n::{Language, Text};
 use crate::layer_preview::LayerSelection;
 use crate::print_settings::{LayerEdit, PrintSettings, ProjectPrintProfile, VariableLayerHeight};
-use crate::scene::{ModelId, Scene, SceneModel};
+use crate::scene::{ModelId, Scene, SceneModel, SupportOrigin};
 use crate::tools::{
     Command, ToolbarTool, ViewMode, TOOLBAR_GROUPS, TOOLBAR_GROUP_SIZES, VIEWPORT_TOOLS,
 };
@@ -14,7 +14,7 @@ use lumislice_core::{
     PrintEstimate, PrintJob, Printer, PrinterDatabase, ResinDatabase, ResinProfile,
 };
 use lumislice_slice::Mesh;
-use lumislice_supports::{SupportLevel, SupportProfile};
+use lumislice_supports::{SupportLevel, SupportProfile, SupportStructure};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
@@ -23,6 +23,10 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Operation {
     Hollow,
+    Analyze,
+    Thickness,
+    Prepare,
+    DrainManual,
     Supports,
     Slice,
     Export,
@@ -42,6 +46,17 @@ enum WorkerResult {
         operation: Operation,
         id: ModelId,
         mesh: Mesh,
+    },
+    Analyzed {
+        report: lumislice_mesh_ops::MeshReport,
+    },
+    ThicknessChecked {
+        report: lumislice_mesh_ops::ThicknessReport,
+    },
+    Prepared {
+        id: ModelId,
+        mesh: Mesh,
+        report: Box<lumislice_mesh_ops::PrepReport>,
     },
     SupportsGenerated {
         id: ModelId,
@@ -124,10 +139,22 @@ pub struct LumisliceApp {
     wall_thickness: f32,
     drain: bool,
     drain_diameter: f32,
+    target_height: f32,
+    prepare_hollow: bool,
+    thickness_threshold: f32,
+    mesh_report: Option<lumislice_mesh_ops::MeshReport>,
+    thickness_report: Option<lumislice_mesh_ops::ThicknessReport>,
+    infill_density: f32,
+    drain_center: [f32; 3],
+    drain_direction: [f32; 3],
+    drain_length: f32,
     support_level: SupportLevel,
+    support_structure: SupportStructure,
+    crosslinks: bool,
     manual_supports: bool,
     selected_support: Option<SupportSelection>,
     job: Option<Arc<PrintJob>>,
+    job_is_imported: bool,
     estimate_job: Option<PrintJob>,
     estimate: Option<PrintEstimate>,
     revision: u64,
@@ -160,6 +187,7 @@ pub struct LumisliceApp {
     saved_revision: u64,
     recent: crate::recent::RecentFiles,
     recent_store: Option<PathBuf>,
+    generation: crate::generation::GenerationFlow,
     close_prompt: bool,
     allow_close: bool,
     last_title: std::cell::RefCell<String>,
@@ -256,8 +284,25 @@ impl LumisliceApp {
             printers[selected_printer].display_mm_x,
             printers[selected_printer].display_mm_y,
         ];
+        let language = match std::env::var("LUMISLICE_MOCK_LANG").ok().as_deref() {
+            Some("en") => Language::English,
+            Some("ru") => Language::Russian,
+            _ => preferences.language,
+        };
+        let generation_dir = crate::recent::config_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("generation");
+        let generation = crate::generation::GenerationFlow::new(
+            generation_dir,
+            100.0_f32
+                .min(printers[selected_printer].build_height_mm)
+                .min(printers[selected_printer].display_mm_x)
+                .min(printers[selected_printer].display_mm_y),
+            printers[selected_printer].build_height_mm,
+            language,
+        );
         let mut app = Self {
-            language: preferences.language,
+            language,
             printers,
             custom_profiles,
             custom_profiles_path,
@@ -301,13 +346,25 @@ impl LumisliceApp {
             wall_thickness: preferences.wall_thickness,
             drain: preferences.drain,
             drain_diameter: preferences.drain_diameter,
+            target_height: 100.0,
+            prepare_hollow: false,
+            thickness_threshold: 1.0,
+            mesh_report: None,
+            thickness_report: None,
+            infill_density: 30.0,
+            drain_center: [0.0, 0.0, 0.0],
+            drain_direction: [1.0, 0.0, 0.0],
+            drain_length: 10.0,
             support_level: preferences
                 .support_level
                 .parse()
                 .unwrap_or(SupportLevel::Medium),
+            support_structure: SupportStructure::Branches,
+            crosslinks: true,
             manual_supports: false,
             selected_support: None,
             job: None,
+            job_is_imported: false,
             estimate_job: None,
             estimate: None,
             revision: 0,
@@ -334,7 +391,7 @@ impl LumisliceApp {
             busy: None,
             slice_progress: None,
             worker_rx: None,
-            status: Text::Ready.get(preferences.language).to_owned(),
+            status: Text::Ready.get(language).to_owned(),
             status_is_error: false,
             project_path: None,
             saved_revision: 0,
@@ -342,6 +399,7 @@ impl LumisliceApp {
                 .map(|dir| crate::recent::RecentFiles::load(&dir.join("recent.toml")))
                 .unwrap_or_default(),
             recent_store: crate::recent::config_dir().map(|dir| dir.join("recent.toml")),
+            generation,
             close_prompt: false,
             allow_close: false,
             last_title: std::cell::RefCell::new(String::new()),
@@ -350,6 +408,24 @@ impl LumisliceApp {
         };
         if let Some(path) = initial_model {
             app.load_path(path)?;
+        }
+        if std::env::var_os("LUMISLICE_MOCK_MODEL_MANAGER").is_some() {
+            app.generation.show_models = true;
+        }
+        if let Ok(mode) = std::env::var("LUMISLICE_MOCK_OPEN") {
+            app.generation.open();
+            app.generation.set_mode(match mode.as_str() {
+                "text" => crate::generation::SourceMode::Text,
+                _ => crate::generation::SourceMode::Photo,
+            });
+        }
+        if let Ok(mode) = std::env::var("LUMISLICE_MOCK_AUTOSTART") {
+            app.generation.open();
+            app.generation.set_mode(match mode.as_str() {
+                "text" => crate::generation::SourceMode::Text,
+                _ => crate::generation::SourceMode::Photo,
+            });
+            app.generation.start();
         }
         Ok(app)
     }
@@ -464,6 +540,7 @@ impl LumisliceApp {
 
     fn invalidate_job(&mut self) {
         self.job = None;
+        self.job_is_imported = false;
         self.estimate_job = None;
         self.estimate = None;
         self.revision = self.revision.wrapping_add(1);
@@ -488,7 +565,13 @@ impl LumisliceApp {
 
     fn open_model(&mut self) {
         let paths = rfd::FileDialog::new()
-            .add_filter(self.t(Text::ModelFiles), &["stl", "3mf", "obj"])
+            .add_filter(self.t(Text::ModelFiles), &["stl", "3mf", "obj", "glb"])
+            .add_filter(
+                self.t(Text::SlicedFiles),
+                &[
+                    "ctb", "cbddlp", "pm4u", "pm7", "pm7m", "pwsz", "pp1", "pp1m",
+                ],
+            )
             .pick_files();
         if let Some(paths) = paths {
             self.load_paths(paths);
@@ -496,6 +579,10 @@ impl LumisliceApp {
     }
 
     fn load_paths(&mut self, paths: Vec<PathBuf>) {
+        let sliced_files = paths
+            .iter()
+            .filter(|path| lumislice_fileformats::inspect::is_supported_path(path))
+            .count();
         let mut loaded = 0_usize;
         let mut errors = Vec::new();
         for path in paths {
@@ -505,7 +592,11 @@ impl LumisliceApp {
             }
         }
         if errors.is_empty() {
-            self.status = format!("{}: {loaded}", self.t(Text::ModelLoaded));
+            if sliced_files == 0 {
+                self.status = format!("{}: {loaded}", self.t(Text::ModelLoaded));
+            } else if loaded > 1 {
+                self.status = format!("{}: {loaded}", self.t(Text::SlicedFiles));
+            }
             self.status_is_error = false;
         } else {
             self.set_error(errors.join("; "));
@@ -515,6 +606,9 @@ impl LumisliceApp {
     fn load_path(&mut self, path: PathBuf) -> Result<(), String> {
         if crate::project::is_project_path(&path) {
             return self.open_project_file(path);
+        }
+        if lumislice_fileformats::inspect::is_supported_path(&path) {
+            return self.open_sliced_file(path);
         }
         let printer = self.printer().clone();
         let id = engine::load_model_into_scene(&mut self.scene, &printer, path.clone())?;
@@ -527,6 +621,32 @@ impl LumisliceApp {
         self.record_recent(&path);
         crate::logging::log(&format!("model opened: {}", path.display()));
         self.invalidate_job();
+        Ok(())
+    }
+
+    fn open_sliced_file(&mut self, path: PathBuf) -> Result<(), String> {
+        let inspected =
+            lumislice_fileformats::inspect::read_path(&path).map_err(|error| error.to_string())?;
+        let layers = inspected.job.layers.len();
+        self.estimate = Some(PrintEstimate::from_job(&inspected.job));
+        self.estimate_job = None;
+        self.job = Some(Arc::new(inspected.job));
+        self.job_is_imported = true;
+        self.view_mode = ViewMode::Layers;
+        self.layer_selection = LayerSelection::default();
+        self.layer_texture = None;
+        self.layer_texture_number = None;
+        self.mini_view = None;
+        self.mini_texture = None;
+        self.mini_texture_number = None;
+        self.revision = self.revision.wrapping_add(1);
+        self.record_recent(&path);
+        self.status = self
+            .t(Text::SlicedFileLoaded)
+            .replace("{format}", &inspected.format.to_ascii_uppercase())
+            .replace("{layers}", &layers.to_string())
+            .replace("{path}", &path.display().to_string());
+        self.status_is_error = false;
         Ok(())
     }
 
@@ -546,6 +666,7 @@ impl LumisliceApp {
             wall_thickness_mm: self.wall_thickness,
             drain: self.drain,
             drain_diameter_mm: self.drain_diameter,
+            infill_density_percent: self.infill_density,
         }
     }
 
@@ -564,6 +685,7 @@ impl LumisliceApp {
             self.print_profile.settings(),
             self.hollowing_settings(),
             self.support_level,
+            self.support_structure,
             self.slice_scope == SliceScope::Active,
         );
         match result {
@@ -639,7 +761,9 @@ impl LumisliceApp {
         self.wall_thickness = loaded.hollowing.wall_thickness_mm;
         self.drain = loaded.hollowing.drain;
         self.drain_diameter = loaded.hollowing.drain_diameter_mm;
+        self.infill_density = loaded.hollowing.infill_density_percent;
         self.support_level = loaded.support_level;
+        self.support_structure = loaded.support_structure;
         self.slice_scope = if loaded.slice_active_only {
             SliceScope::Active
         } else {
@@ -840,6 +964,7 @@ impl LumisliceApp {
             }
             Command::Export => {
                 idle && self.job.is_some()
+                    && !self.job_is_imported
                     && engine::OutputFormat::native(self.printer()).is_supported()
             }
             Command::ResetView | Command::Exit => true,
@@ -1016,22 +1141,72 @@ impl LumisliceApp {
         };
         let id = model.id;
         let mesh = model.mesh.as_ref().clone();
+        let world_mesh = model.world_mesh();
         let (sender, receiver) = std::sync::mpsc::channel();
         let wall_thickness = self.wall_thickness;
         let drain = self.drain;
         let drain_diameter = self.drain_diameter;
+        let target_height = self.target_height;
+        let prepare_hollow = self.prepare_hollow;
+        let thickness_threshold = self.thickness_threshold;
+        let infill_density = self.infill_density;
+        let manual_hole = lumislice_mesh_ops::DirectedDrainHole::new(
+            self.drain_center,
+            self.drain_direction,
+            self.drain_length,
+        );
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = match operation {
-                Operation::Hollow => {
-                    engine::hollow_model(&mesh, wall_thickness, drain, drain_diameter).map(|mesh| {
-                        WorkerResult::Mesh {
-                            operation,
-                            id,
-                            mesh,
-                        }
-                    })
-                }
+                Operation::Hollow => engine::hollow_model_with_infill(
+                    &mesh,
+                    wall_thickness,
+                    infill_density,
+                    drain,
+                    drain_diameter,
+                )
+                .map(|mesh| WorkerResult::Mesh {
+                    operation,
+                    id,
+                    mesh,
+                }),
+                Operation::Analyze => Ok(WorkerResult::Analyzed {
+                    report: engine::analyze_model(&world_mesh),
+                }),
+                Operation::Thickness => engine::model_thickness(
+                    &world_mesh,
+                    lumislice_mesh_ops::ThicknessOptions {
+                        minimum_thickness_mm: thickness_threshold,
+                        ..Default::default()
+                    },
+                )
+                .map(|report| WorkerResult::ThicknessChecked { report }),
+                Operation::Prepare => engine::prepare_model(
+                    &mesh,
+                    lumislice_mesh_ops::PrepOptions {
+                        target_height_mm: target_height,
+                        hollow: prepare_hollow.then_some(lumislice_mesh_ops::HollowOptions {
+                            wall_thickness_mm: wall_thickness,
+                            drain_diameter_mm: drain_diameter,
+                        }),
+                        thickness: lumislice_mesh_ops::ThicknessOptions {
+                            minimum_thickness_mm: thickness_threshold,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                )
+                .map(|(mesh, report)| WorkerResult::Prepared {
+                    id,
+                    mesh,
+                    report: Box::new(report),
+                }),
+                Operation::DrainManual => engine::drain_model(&mesh, drain_diameter, manual_hole)
+                    .map(|mesh| WorkerResult::Mesh {
+                        operation,
+                        id,
+                        mesh,
+                    }),
                 _ => unreachable!(),
             }
             .unwrap_or_else(|error| WorkerResult::Failed { error });
@@ -1045,6 +1220,19 @@ impl LumisliceApp {
         self.status_is_error = false;
     }
 
+    fn change_support_level(&mut self, level: SupportLevel, ctx: &egui::Context) {
+        if level == self.support_level || self.busy.is_some() {
+            return;
+        }
+        let regeneration_target =
+            support_regeneration_target(&self.scene, self.support_level, level);
+        self.support_level = level;
+        self.invalidate_job();
+        if regeneration_target.is_some() {
+            self.start_support_generation(ctx);
+        }
+    }
+
     fn start_support_generation(&mut self, ctx: &egui::Context) {
         let Some(model) = self.scene.selected_model() else {
             return;
@@ -1056,13 +1244,7 @@ impl LumisliceApp {
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = engine::automatic_supports(&mesh, level, layer_height)
-                .map(|contacts| WorkerResult::SupportsGenerated {
-                    id,
-                    contacts,
-                    level,
-                })
-                .unwrap_or_else(|error| WorkerResult::Failed { error });
+            let result = run_support_generation(id, mesh, level, layer_height);
             let _ = sender.send(result);
             ctx.request_repaint();
         });
@@ -1089,16 +1271,21 @@ impl LumisliceApp {
         }
         let machine = self.machine_profile();
         let settings = self.print_profile.settings().clone();
+        let options = engine::SliceOptions {
+            support_structure: self.support_structure,
+            crosslinks: self.crosslinks,
+        };
         let revision = self.revision;
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let progress_sender = sender.clone();
             let progress_ctx = ctx.clone();
-            let result = match engine::slice_models_with_progress(
+            let result = match engine::slice_models_with_options_and_progress(
                 &models,
                 &machine,
                 &settings,
+                options,
                 move |completed, total| {
                     if progress_sender
                         .send(WorkerResult::SliceProgress { completed, total })
@@ -1184,7 +1371,45 @@ impl LumisliceApp {
         }
     }
 
+    fn start_model_export(&mut self, ctx: &egui::Context) {
+        let Some(model) = self.scene.selected_model() else {
+            return;
+        };
+        let mesh = model.world_mesh();
+        let file_stem = model
+            .source
+            .as_deref()
+            .and_then(|path| path.file_stem())
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or_else(|| "lumislice".into());
+        let path = rfd::FileDialog::new()
+            .set_file_name(format!("{file_stem}.stl"))
+            .add_filter(self.t(Text::ModelFiles), &["stl", "obj", "3mf"])
+            .save_file();
+        let Some(path) = path else {
+            return;
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = match engine::export_prepared_model(&mesh, &path) {
+                Ok(bytes) => WorkerResult::Exported { bytes, path },
+                Err(error) => WorkerResult::Failed { error },
+            };
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.worker_rx = Some(receiver);
+        self.busy = Some(Operation::Export);
+        self.status = self.t(Text::Working).to_owned();
+        self.status_is_error = false;
+    }
+
     fn start_export(&mut self, ctx: &egui::Context) {
+        if self.job_is_imported {
+            return;
+        }
         let Some(job) = self.job.clone() else {
             return;
         };
@@ -1268,12 +1493,35 @@ impl LumisliceApp {
                 if self.scene.replace_mesh(id, Arc::new(mesh)) {
                     self.invalidate_job();
                     self.status = self
-                        .t(if operation == Operation::Hollow {
-                            Text::HollowDone
-                        } else {
-                            Text::SupportsDone
+                        .t(match operation {
+                            Operation::Hollow => Text::HollowDone,
+                            Operation::DrainManual => Text::DrainDone,
+                            _ => Text::SupportsDone,
                         })
                         .to_owned();
+                    self.status_is_error = false;
+                }
+            }
+            WorkerResult::Analyzed { report } => {
+                self.status = self.t(Text::AnalysisDone).to_owned();
+                self.status_is_error = false;
+                self.mesh_report = Some(report);
+            }
+            WorkerResult::ThicknessChecked { report } => {
+                self.status = format!(
+                    "{}: {}",
+                    self.t(Text::ThicknessDone),
+                    report.violation_count
+                );
+                self.status_is_error = false;
+                self.thickness_report = Some(report);
+            }
+            WorkerResult::Prepared { id, mesh, report } => {
+                if self.scene.replace_mesh(id, Arc::new(mesh)) {
+                    self.invalidate_job();
+                    self.mesh_report = Some(report.repair.after.clone());
+                    self.thickness_report = Some(report.thickness.clone());
+                    self.status = self.t(Text::PreparationDone).to_owned();
                     self.status_is_error = false;
                 }
             }
@@ -1308,6 +1556,7 @@ impl LumisliceApp {
                     self.estimate_job = None;
                     self.estimate = Some(estimate);
                     self.job = Some(Arc::new(job));
+                    self.job_is_imported = false;
                 } else {
                     self.status = self.t(Text::Ready).to_owned();
                     self.status_is_error = false;
@@ -1432,6 +1681,17 @@ impl LumisliceApp {
                         Text::SaveProjectHint,
                         "Ctrl+Shift+S",
                     );
+                    let save_model = ui.add_enabled(
+                        self.busy.is_none() && self.scene.selected_model().is_some(),
+                        egui::Button::new(self.t(Text::SaveModelAs)),
+                    );
+                    if save_model
+                        .on_hover_text(self.t(Text::SaveModelAsHint))
+                        .clicked()
+                    {
+                        ui.close();
+                        self.start_model_export(&ctx);
+                    }
                     ui.menu_button(self.t(Text::RecentFiles), |ui| {
                         let paths: Vec<PathBuf> = self.recent.paths().to_vec();
                         if paths.is_empty() {
@@ -1864,6 +2124,14 @@ impl LumisliceApp {
         );
         layout::section(
             ui,
+            "preparation-section",
+            self.t(Text::PrintPreparation),
+            false,
+            None,
+            |ui| self.preparation_controls(ui, ctx),
+        );
+        layout::section(
+            ui,
             "hollow-section",
             self.t(Text::HollowDetails),
             false,
@@ -1907,16 +2175,40 @@ impl LumisliceApp {
     }
 
     fn scene_controls(&mut self, ui: &mut egui::Ui) {
+        let button_width = ((ui.available_width() - 6.0) * 0.5).max(100.0);
+        ui.horizontal(|ui| {
+            if theme::secondary_button(
+                ui,
+                self.t(Text::OpenModel),
+                self.busy.is_none() && !self.generation.is_active(),
+                Some(egui::vec2(button_width, 26.0)),
+            )
+            .on_hover_text(self.t(Text::OpenModelHint))
+            .clicked()
+            {
+                self.open_model();
+            }
+            if theme::secondary_button(
+                ui,
+                self.t(Text::CreateModel),
+                self.busy.is_none() && !self.generation.is_active(),
+                Some(egui::vec2(button_width, 26.0)),
+            )
+            .on_hover_text(self.t(Text::CreateModelHint))
+            .clicked()
+            {
+                self.generation.open();
+            }
+        });
         if theme::secondary_button(
             ui,
-            self.t(Text::OpenModel),
-            self.busy.is_none(),
-            Some(egui::vec2(ui.available_width(), 26.0)),
+            self.t(Text::ManageModels),
+            true,
+            Some(egui::vec2(ui.available_width(), 24.0)),
         )
-        .on_hover_text(self.t(Text::OpenModelHint))
         .clicked()
         {
-            self.open_model();
+            self.generation.show_models = true;
         }
         ui.add_space(4.0);
         if self.scene.models().is_empty() {
@@ -2642,6 +2934,61 @@ impl LumisliceApp {
                 );
                 float_print_field(
                     ui,
+                    self.t(Text::XyCompensation),
+                    &mut settings.xy_compensation_mm,
+                    -crate::print_settings::MAX_XY_COMPENSATION_MM
+                        ..=crate::print_settings::MAX_XY_COMPENSATION_MM,
+                    0.01,
+                    3,
+                    self.t(Text::XyCompensationHint),
+                );
+                ui.label(self.t(Text::Morphology));
+                layout::property_cell(ui, |ui| {
+                    egui::ComboBox::from_id_salt("layer-morphology")
+                        .selected_text(match settings.morphology {
+                            crate::print_settings::MorphologyOperation::None => {
+                                self.t(Text::MorphologyNone)
+                            }
+                            crate::print_settings::MorphologyOperation::Erode => {
+                                self.t(Text::MorphologyErode)
+                            }
+                            crate::print_settings::MorphologyOperation::Dilate => {
+                                self.t(Text::MorphologyDilate)
+                            }
+                        })
+                        .show_ui(ui, |ui| {
+                            for (operation, text) in [
+                                (
+                                    crate::print_settings::MorphologyOperation::None,
+                                    Text::MorphologyNone,
+                                ),
+                                (
+                                    crate::print_settings::MorphologyOperation::Erode,
+                                    Text::MorphologyErode,
+                                ),
+                                (
+                                    crate::print_settings::MorphologyOperation::Dilate,
+                                    Text::MorphologyDilate,
+                                ),
+                            ] {
+                                ui.selectable_value(
+                                    &mut settings.morphology,
+                                    operation,
+                                    self.t(text),
+                                );
+                            }
+                        });
+                });
+                ui.end_row();
+                integer_print_field(
+                    ui,
+                    self.t(Text::MorphologyRadius),
+                    &mut settings.morphology_radius_px,
+                    0..=crate::print_settings::MAX_MORPHOLOGY_RADIUS_PX,
+                    self.t(Text::MorphologyRadius),
+                );
+                float_print_field(
+                    ui,
                     self.t(Text::RestBeforeLift),
                     &mut settings.rest_before_lift_s,
                     0.0..=crate::print_settings::MAX_LIGHT_OFF_DELAY_S,
@@ -2767,6 +3114,105 @@ impl LumisliceApp {
         ui.separator();
     }
 
+    fn preparation_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let can_edit = self.busy.is_none() && self.scene.selected_model().is_some();
+        layout::property_grid(ui, "preparation-properties-grid", |ui| {
+            ui.label(self.t(Text::TargetHeight));
+            layout::property_cell(ui, |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.target_height)
+                        .range(1.0..=1000.0)
+                        .speed(1.0),
+                );
+            });
+            ui.end_row();
+            ui.label(self.t(Text::ThicknessThreshold));
+            layout::property_cell(ui, |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.thickness_threshold)
+                        .range(0.0..=20.0)
+                        .speed(0.1),
+                );
+            });
+            ui.end_row();
+            ui.label(self.t(Text::PrepareHollow));
+            layout::property_cell(ui, |ui| {
+                ui.checkbox(&mut self.prepare_hollow, "");
+            });
+            ui.end_row();
+        });
+        let full_width = Some(egui::vec2(ui.available_width(), 26.0));
+        if theme::secondary_button(ui, self.t(Text::AnalyzeMesh), can_edit, full_width).clicked() {
+            self.start_mesh_operation(Operation::Analyze, ctx);
+        }
+        if theme::secondary_button(ui, self.t(Text::CheckThickness), can_edit, full_width).clicked()
+        {
+            self.start_mesh_operation(Operation::Thickness, ctx);
+        }
+        if theme::secondary_button(ui, self.t(Text::Prepare), can_edit, full_width)
+            .on_hover_text(self.t(Text::PrepareHint))
+            .clicked()
+        {
+            self.start_mesh_operation(Operation::Prepare, ctx);
+        }
+        if theme::secondary_button(ui, self.t(Text::SaveModelAs), can_edit, full_width)
+            .on_hover_text(self.t(Text::SaveModelAsHint))
+            .clicked()
+        {
+            self.start_model_export(ctx);
+        }
+        if let Some(report) = &self.mesh_report {
+            ui.label(format!(
+                "{}: {} / {}",
+                self.t(Text::MeshComponents),
+                report.component_count,
+                report.triangle_count
+            ));
+            ui.label(format!(
+                "{}: {}",
+                self.t(Text::MeshBoundaryEdges),
+                report.boundary_edge_count
+            ));
+            ui.label(format!(
+                "{}: {}",
+                self.t(Text::MeshNonManifoldEdges),
+                report.non_manifold_edge_count
+            ));
+        }
+        if let Some(report) = &self.thickness_report {
+            ui.label(format!(
+                "{}: {}",
+                self.t(Text::ThicknessSamples),
+                report.sample_count
+            ));
+            ui.label(format!(
+                "{}: {}",
+                self.t(Text::MinimumThickness),
+                report
+                    .minimum_mm
+                    .map_or_else(|| "—".into(), |value| format!("{value:.3}"))
+            ));
+            ui.label(format!(
+                "{}: {}",
+                self.t(Text::ThinRegions),
+                report.violation_count
+            ));
+            for marker in report.violations.iter().take(5) {
+                ui.label(
+                    RichText::new(format!(
+                        "[{:.2}, {:.2}, {:.2}] = {:.3} mm",
+                        marker.position[0],
+                        marker.position[1],
+                        marker.position[2],
+                        marker.thickness_mm
+                    ))
+                    .color(theme::MUTED)
+                    .small(),
+                );
+            }
+        }
+    }
+
     fn hollow_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         layout::property_grid(ui, "hollow-properties-grid", |ui| {
             ui.label(self.t(Text::WallThickness));
@@ -2795,6 +3241,40 @@ impl LumisliceApp {
                 .on_hover_text(self.t(Text::DrainHint));
             });
             ui.end_row();
+            ui.label(self.t(Text::InfillDensity));
+            layout::property_value(
+                ui,
+                egui::DragValue::new(&mut self.infill_density)
+                    .range(0.0..=100.0)
+                    .speed(1.0),
+            );
+            ui.end_row();
+            ui.label(self.t(Text::DrainPosition));
+            layout::property_cell(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for value in self.drain_center.iter_mut().rev() {
+                        ui.add(egui::DragValue::new(value).speed(0.5));
+                    }
+                })
+            });
+            ui.end_row();
+            ui.label(self.t(Text::DrainDirection));
+            layout::property_cell(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for value in self.drain_direction.iter_mut().rev() {
+                        ui.add(egui::DragValue::new(value).range(-1.0..=1.0).speed(0.1));
+                    }
+                })
+            });
+            ui.end_row();
+            ui.label(self.t(Text::DrainLength));
+            layout::property_value(
+                ui,
+                egui::DragValue::new(&mut self.drain_length)
+                    .range(0.5..=500.0)
+                    .speed(1.0),
+            );
+            ui.end_row();
         });
         if command_button(
             ui,
@@ -2809,44 +3289,99 @@ impl LumisliceApp {
         {
             self.start_mesh_operation(Operation::Hollow, ctx);
         }
+        if theme::secondary_button(
+            ui,
+            self.t(Text::AddDrain),
+            self.command_enabled(Command::Hollow),
+            Some(egui::vec2(ui.available_width(), 26.0)),
+        )
+        .clicked()
+        {
+            self.start_mesh_operation(Operation::DrainManual, ctx);
+        }
     }
 
     fn supports_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let light = self.t(Text::Light);
         let medium = self.t(Text::Medium);
         let heavy = self.t(Text::Heavy);
+        let pillars = self.t(Text::Pillars);
+        let branches = self.t(Text::Branches);
+        let tree = self.t(Text::Tree);
+        let previous_structure = self.support_structure;
+        let previous_crosslinks = self.crosslinks;
         let support_count = self
             .scene
             .selected_model()
             .map_or(0, |model| model.supports.len());
+        let mut selected_level = self.support_level;
         layout::property_grid(ui, "support-properties-grid", |ui| {
             ui.label(self.t(Text::SupportLevel));
             layout::property_cell(ui, |ui| {
-                egui::ComboBox::from_id_salt("support-level")
-                    .selected_text(match self.support_level {
-                        SupportLevel::Light => light,
-                        SupportLevel::Medium => medium,
-                        SupportLevel::Heavy => heavy,
+                ui.add_enabled_ui(self.busy.is_none(), |ui| {
+                    egui::ComboBox::from_id_salt("support-level")
+                        .selected_text(match selected_level {
+                            SupportLevel::Light => light,
+                            SupportLevel::Medium => medium,
+                            SupportLevel::Heavy => heavy,
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut selected_level,
+                                SupportLevel::Light,
+                                RichText::new(light).color(theme::TEXT),
+                            );
+                            ui.selectable_value(
+                                &mut selected_level,
+                                SupportLevel::Medium,
+                                RichText::new(medium).color(theme::TEXT),
+                            );
+                            ui.selectable_value(
+                                &mut selected_level,
+                                SupportLevel::Heavy,
+                                RichText::new(heavy).color(theme::TEXT),
+                            );
+                        })
+                        .response
+                        .on_hover_text(self.t(Text::SupportLevelHint));
+                });
+            });
+            ui.end_row();
+            ui.label(self.t(Text::SupportStructure));
+            layout::property_cell(ui, |ui| {
+                egui::ComboBox::from_id_salt("support-structure")
+                    .selected_text(match self.support_structure {
+                        SupportStructure::Pillars => pillars,
+                        SupportStructure::Branches => branches,
+                        SupportStructure::Tree => tree,
                     })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
-                            &mut self.support_level,
-                            SupportLevel::Light,
-                            RichText::new(light).color(theme::TEXT),
+                            &mut self.support_structure,
+                            SupportStructure::Pillars,
+                            RichText::new(pillars).color(theme::TEXT),
                         );
                         ui.selectable_value(
-                            &mut self.support_level,
-                            SupportLevel::Medium,
-                            RichText::new(medium).color(theme::TEXT),
+                            &mut self.support_structure,
+                            SupportStructure::Branches,
+                            RichText::new(branches).color(theme::TEXT),
                         );
                         ui.selectable_value(
-                            &mut self.support_level,
-                            SupportLevel::Heavy,
-                            RichText::new(heavy).color(theme::TEXT),
+                            &mut self.support_structure,
+                            SupportStructure::Tree,
+                            RichText::new(tree).color(theme::TEXT),
                         );
                     })
                     .response
-                    .on_hover_text(self.t(Text::SupportLevelHint));
+                    .on_hover_text(self.t(Text::SupportStructureHint));
+            });
+            ui.end_row();
+            ui.label(self.t(Text::Crosslinks));
+            layout::property_cell(ui, |ui| {
+                ui.add_enabled(
+                    self.support_structure != SupportStructure::Pillars,
+                    egui::Checkbox::new(&mut self.crosslinks, ""),
+                );
             });
             ui.end_row();
             ui.label(self.t(Text::SupportCount));
@@ -2855,6 +3390,12 @@ impl LumisliceApp {
             });
             ui.end_row();
         });
+        if selected_level != self.support_level {
+            self.change_support_level(selected_level, ctx);
+        }
+        if previous_structure != self.support_structure || previous_crosslinks != self.crosslinks {
+            self.invalidate_job();
+        }
         let full_width = Some(egui::vec2(ui.available_width(), 26.0));
         let manual_response = if self.manual_supports {
             theme::selected_button(
@@ -2945,6 +3486,7 @@ impl LumisliceApp {
         } else if self.overhangs_enabled && !self.scene.models().is_empty() {
             let mut overhangs = 0_usize;
             let mut islands = 0_usize;
+            let mut suction_faces = 0_usize;
             for faces in self.overhang_highlights.values() {
                 overhangs += faces
                     .iter()
@@ -2954,9 +3496,17 @@ impl LumisliceApp {
                     .iter()
                     .filter(|face| **face == FaceHighlight::Island)
                     .count();
+                suction_faces += faces
+                    .iter()
+                    .filter(|face| **face == FaceHighlight::Suction)
+                    .count();
             }
             ui.label(format!("{}: {overhangs}", self.t(Text::Overhangs)));
             ui.label(format!("{}: {islands}", self.t(Text::Islands)));
+            ui.label(format!(
+                "{}: {suction_faces}",
+                self.t(Text::SuctionCavities)
+            ));
         }
     }
 
@@ -3232,6 +3782,9 @@ impl LumisliceApp {
 
     /// Small 3D inset: the model with supports and a band at the current slice height.
     fn layer_mini_view(&mut self, ui: &egui::Ui, rect: egui::Rect, number: u32, slice_z: f32) {
+        if self.job_is_imported {
+            return;
+        }
         if self.mini_view.is_none() {
             let mut triangles = Vec::new();
             let mut supports = Vec::new();
@@ -3760,6 +4313,24 @@ impl LumisliceApp {
         }
     }
 
+    fn poll_generation(&mut self) {
+        self.generation.poll();
+        let Some(completed) = self.generation.take_completed() else {
+            return;
+        };
+        match insert_generated_model(&mut self.scene, &completed, self.plate_mm) {
+            Ok(_) => {
+                self.invalidate_job();
+                self.status = self.t(Text::GenerationComplete).to_owned();
+                self.status_is_error = false;
+            }
+            Err(error) => {
+                self.generation.fail_import(error.clone());
+                self.set_error(error);
+            }
+        }
+    }
+
     fn about(&mut self, ui: &mut egui::Ui) {
         if !self.show_about {
             return;
@@ -3786,6 +4357,7 @@ impl eframe::App for LumisliceApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_worker();
         self.poll_overhang_worker();
+        self.poll_generation();
         if self.splash_started.elapsed() < self.splash_duration {
             self.splash(ui);
             return;
@@ -3861,6 +4433,8 @@ impl eframe::App for LumisliceApp {
                         &mut self.gizmo_state,
                         self.manual_supports,
                         self.selected_support,
+                        self.support_structure,
+                        self.crosslinks,
                     );
                     if self.busy.is_some() {
                         event.transform = None;
@@ -3940,9 +4514,25 @@ impl eframe::App for LumisliceApp {
         self.custom_resin_dialog(ui);
         self.calibration_dialog(ui);
         self.network_dialog(ui);
+        self.generation.show(ui.ctx(), self.language);
         self.about(ui);
         self.persist_preferences();
     }
+}
+
+fn insert_generated_model(
+    scene: &mut Scene,
+    completed: &crate::generation::CompletedGeneration,
+    plate_mm: [f32; 2],
+) -> Result<ModelId, String> {
+    let mut mesh = crate::mesh_io::load_model(&completed.mesh)?;
+    crate::generation::scale_mesh_to_height(&mut mesh, completed.height_mm)?;
+    Ok(scene.add_model(
+        completed.name.clone(),
+        Some(completed.mesh.clone()),
+        Arc::new(mesh),
+        plate_mm,
+    ))
 }
 
 /// Shows a path relative to the home folder as `~/...`, which is shorter and tidier for users.
@@ -4084,6 +4674,9 @@ fn settings_change_requires_new_layers(before: &PrintSettings, after: &PrintSett
         || before.variable_layers != after.variable_layers
         || before.anti_alias_level != after.anti_alias_level
         || before.blur_level != after.blur_level
+        || before.xy_compensation_mm != after.xy_compensation_mm
+        || before.morphology != after.morphology
+        || before.morphology_radius_px != after.morphology_radius_px
 }
 
 fn advanced_layer_controls(ui: &mut egui::Ui, settings: &mut PrintSettings, language: Language) {
@@ -4218,6 +4811,37 @@ fn integer_print_field(
     ui.end_row();
 }
 
+fn support_regeneration_target(
+    scene: &Scene,
+    current: SupportLevel,
+    selected: SupportLevel,
+) -> Option<ModelId> {
+    if current == selected {
+        return None;
+    }
+    let model = scene.selected_model()?;
+    model
+        .supports
+        .iter()
+        .any(|support| support.origin == SupportOrigin::Auto)
+        .then_some(model.id)
+}
+
+fn run_support_generation(
+    id: ModelId,
+    mesh: Mesh,
+    level: SupportLevel,
+    layer_height: f32,
+) -> WorkerResult {
+    engine::automatic_supports(&mesh, level, layer_height)
+        .map(|contacts| WorkerResult::SupportsGenerated {
+            id,
+            contacts,
+            level,
+        })
+        .unwrap_or_else(|error| WorkerResult::Failed { error })
+}
+
 fn command_button(
     ui: &mut egui::Ui,
     tool: ToolbarTool,
@@ -4248,6 +4872,142 @@ fn command_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cube_at(origin: [f32; 3], size: f32) -> Mesh {
+        let [x, y, z] = origin;
+        let a = [x, y, z];
+        let b = [x + size, y, z];
+        let c = [x + size, y + size, z];
+        let d = [x, y + size, z];
+        let e = [x, y, z + size];
+        let f = [x + size, y, z + size];
+        let g = [x + size, y + size, z + size];
+        let h = [x, y + size, z + size];
+        Mesh {
+            tris: vec![
+                [a, c, b],
+                [a, d, c],
+                [e, f, g],
+                [e, g, h],
+                [a, b, f],
+                [a, f, e],
+                [b, c, g],
+                [b, g, f],
+                [c, d, h],
+                [c, h, g],
+                [d, a, e],
+                [d, e, h],
+            ],
+        }
+    }
+
+    fn apply_support_result(scene: &mut Scene, result: WorkerResult) {
+        match result {
+            WorkerResult::SupportsGenerated {
+                id,
+                contacts,
+                level,
+            } => assert!(scene.regenerate_auto_supports_from_world(id, contacts, level)),
+            WorkerResult::Failed { error } => panic!("support generation failed: {error}"),
+            _ => panic!("unexpected worker result"),
+        }
+    }
+
+    fn diameter_at_height(mesh: &Mesh, center: [f32; 3], z: f32) -> f32 {
+        let radii: Vec<f32> = mesh
+            .tris
+            .iter()
+            .flatten()
+            .filter(|point| (point[2] - z).abs() < 0.0001)
+            .map(|point| (point[0] - center[0]).hypot(point[1] - center[1]))
+            .collect();
+        assert!(!radii.is_empty(), "no geometry at z={z}");
+        2.0 * radii.into_iter().fold(0.0_f32, f32::max)
+    }
+
+    #[test]
+    fn light_profile_regeneration_preserves_manual_supports_and_builds_light_geometry() {
+        let mut mesh = cube_at([0.0, 0.0, 0.0], 4.0);
+        mesh.tris.extend(cube_at([0.0, 0.0, 6.0], 1.0).tris);
+        let mut scene = Scene::default();
+        let id = scene.add_model("Floating cube".into(), None, Arc::new(mesh), [50.0, 50.0]);
+
+        let medium = run_support_generation(
+            id,
+            scene.selected_model().unwrap().world_mesh(),
+            SupportLevel::Medium,
+            0.05,
+        );
+        apply_support_result(&mut scene, medium);
+        let manual_id = scene
+            .add_support(id, [3.0, 3.0, 0.0], SupportLevel::Heavy)
+            .unwrap();
+        let manual_before = scene
+            .selected_model()
+            .unwrap()
+            .supports
+            .iter()
+            .find(|support| support.id == manual_id)
+            .copied()
+            .unwrap();
+
+        assert_eq!(
+            support_regeneration_target(&scene, SupportLevel::Medium, SupportLevel::Light),
+            Some(id)
+        );
+        assert_eq!(
+            support_regeneration_target(&scene, SupportLevel::Light, SupportLevel::Light),
+            None
+        );
+        let light = run_support_generation(
+            id,
+            scene.selected_model().unwrap().world_mesh(),
+            SupportLevel::Light,
+            0.05,
+        );
+        apply_support_result(&mut scene, light);
+
+        let model = scene.selected_model().unwrap();
+        let manual_after = model
+            .supports
+            .iter()
+            .find(|support| support.id == manual_id)
+            .copied()
+            .unwrap();
+        assert_eq!(manual_after, manual_before);
+        assert!(model.supports.iter().any(|support| {
+            support.origin == SupportOrigin::Auto && support.level == SupportLevel::Light
+        }));
+        assert!(model.supports.iter().all(|support| {
+            support.origin == SupportOrigin::Manual || support.level == SupportLevel::Light
+        }));
+
+        let automatic = model
+            .world_supports()
+            .into_iter()
+            .find(|support| support.origin == SupportOrigin::Auto)
+            .unwrap();
+        let geometry = lumislice_supports::add_support_points_on_platform(
+            &cube_at([100.0, 100.0, 0.0], 1.0),
+            &[lumislice_supports::SupportPoint {
+                position: automatic.position,
+                level: automatic.level,
+            }],
+            0.0,
+        )
+        .unwrap();
+        let light_profile = SupportProfile::load(SupportLevel::Light).unwrap();
+        assert_eq!(light_profile.pillar_diameter_mm, 0.8);
+        assert_eq!(light_profile.contact_tip_diameter_mm, 0.5);
+        assert_eq!(light_profile.contact_tip_length_mm, 2.0);
+        let tip_start = automatic.position[2] - light_profile.contact_tip_length_mm;
+        let tip_end = automatic.position[2] + 0.5;
+        let pillar_diameter = diameter_at_height(&geometry, automatic.position, tip_start);
+        let tip_diameter = diameter_at_height(&geometry, automatic.position, tip_end);
+        assert!((pillar_diameter - 0.8).abs() < 0.0002);
+        assert!((tip_diameter - 0.5).abs() < 0.0002);
+        assert!((tip_end - tip_start - 2.5).abs() < 0.0001);
+    }
 
     #[test]
     fn layer_image_sits_below_the_caption_and_left_of_the_mini_view_and_slider() {
@@ -4291,5 +5051,31 @@ mod tests {
         assert!(compact.contains("40"));
         assert!(compact.contains("250.00 мл"));
         assert!(compact.contains("30.00 EUR"));
+    }
+
+    #[test]
+    fn generated_import_adds_one_undoable_model_and_preserves_the_scene() {
+        let mut scene = Scene::default();
+        let original = scene.add_model(
+            "Existing".into(),
+            None,
+            Arc::new(Mesh {
+                tris: vec![[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]],
+            }),
+            [100.0, 100.0],
+        );
+        let generated = crate::generation::CompletedGeneration {
+            mesh: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/cube.stl"),
+            height_mm: 100.0,
+            name: "Generated".into(),
+        };
+        let generated_id = insert_generated_model(&mut scene, &generated, [100.0, 100.0]).unwrap();
+        assert_eq!(scene.models().len(), 2);
+        assert!(scene.model(original).is_some());
+        assert_eq!(scene.model(generated_id).unwrap().mesh.bounds().1[2], 100.0);
+        assert!(scene.undo());
+        assert_eq!(scene.models().len(), 1);
+        assert!(scene.model(original).is_some());
+        assert!(scene.model(generated_id).is_none());
     }
 }

@@ -4,8 +4,9 @@
 ;   ISCC.exe /DAppVersion=10.11.0 /DArtifactVersion=v10.11.0 ^
 ;            /DSourceDir=C:\path\to\stage /O"dist" packaging\windows\lumislice.iss
 ;
-; SourceDir must contain lumislice.exe (desktop app) and lumislice-cli.exe.
-; Licenses, samples and the icon are taken from the repository checkout.
+; SourceDir must contain lumislice.exe, lumislice-cli.exe and generation\.
+; generation\ is produced by packaging/generation/stage.py for Windows.
+; Samples and the icon are taken from the repository checkout.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -72,6 +73,7 @@ Name: "assoc"; Description: "{cm:AssocFileExtension,Lumislice,.lmsproj}"
 [Files]
 Source: "{#SourceDir}\lumislice.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\lumislice-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\generation\*"; DestDir: "{app}\generation"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#RepoDir}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoDir}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoDir}\assets\cube.stl"; DestDir: "{app}\samples"; Flags: ignoreversion

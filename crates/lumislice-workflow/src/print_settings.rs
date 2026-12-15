@@ -10,12 +10,23 @@ pub const MAX_SPEED_MM_MIN: f32 = 10_000.0;
 pub const MAX_LIGHT_OFF_DELAY_S: f32 = 600.0;
 pub const MAX_ANTI_ALIAS_LEVEL: u32 = 16;
 pub const MAX_BLUR_LEVEL: u32 = 16;
+pub const MAX_XY_COMPENSATION_MM: f32 = 10.0;
+pub const MAX_MORPHOLOGY_RADIUS_PX: u32 = 16;
 pub const MAX_LAYER_EDITS: usize = 100_000;
 pub const DEFAULT_RESIN_BOTTLE_VOLUME_ML: f32 = 1000.0;
 pub const DEFAULT_RESIN_CURRENCY: &str = "USD";
 
 const fn default_light_pwm() -> u16 {
     255
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MorphologyOperation {
+    #[default]
+    None,
+    Erode,
+    Dilate,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
@@ -50,6 +61,12 @@ pub struct PrintSettings {
     pub light_off_delay_s: f32,
     pub anti_alias_level: u32,
     pub blur_level: u32,
+    #[serde(default)]
+    pub xy_compensation_mm: f32,
+    #[serde(default)]
+    pub morphology: MorphologyOperation,
+    #[serde(default)]
+    pub morphology_radius_px: u32,
     #[serde(default)]
     pub variable_layers: Vec<VariableLayerHeight>,
     #[serde(default)]
@@ -128,6 +145,9 @@ impl PrintSettings {
             light_off_delay_s: defaults.default_light_off_delay_s.unwrap_or(0.5),
             anti_alias_level: 1,
             blur_level: 0,
+            xy_compensation_mm: 0.0,
+            morphology: MorphologyOperation::None,
+            morphology_radius_px: 0,
             variable_layers: Vec::new(),
             layer_edits: Vec::new(),
             light_pwm: default_light_pwm(),
@@ -279,6 +299,18 @@ impl PrintSettings {
         }
         if self.blur_level > MAX_BLUR_LEVEL {
             return Err(format!("blur level must be at most {MAX_BLUR_LEVEL}"));
+        }
+        if !self.xy_compensation_mm.is_finite()
+            || self.xy_compensation_mm.abs() > MAX_XY_COMPENSATION_MM
+        {
+            return Err(format!(
+                "XY compensation must be finite and between -{MAX_XY_COMPENSATION_MM} and {MAX_XY_COMPENSATION_MM} mm"
+            ));
+        }
+        if self.morphology_radius_px > MAX_MORPHOLOGY_RADIUS_PX {
+            return Err(format!(
+                "morphology radius must be at most {MAX_MORPHOLOGY_RADIUS_PX} pixels"
+            ));
         }
         let mut previous_from_layer = 0;
         for entry in &self.variable_layers {
@@ -538,6 +570,9 @@ mod tests {
         for field in [
             "variable_layers",
             "layer_edits",
+            "xy_compensation_mm",
+            "morphology",
+            "morphology_radius_px",
             "light_pwm",
             "bottom_light_pwm",
             "rest_before_lift_s",
@@ -552,6 +587,9 @@ mod tests {
         let old: PrintSettings = serde_json::from_value(json).unwrap();
         assert!(old.variable_layers.is_empty());
         assert!(old.layer_edits.is_empty());
+        assert_eq!(old.xy_compensation_mm, 0.0);
+        assert_eq!(old.morphology, MorphologyOperation::None);
+        assert_eq!(old.morphology_radius_px, 0);
         assert_eq!(old.light_pwm, 255);
         assert_eq!(old.bottom_light_pwm, 255);
         assert!(old.validate().is_ok());
@@ -570,6 +608,12 @@ mod tests {
         assert!(settings.validate().is_err());
         settings.light_off_delay_s = 0.0;
         settings.anti_alias_level = 17;
+        assert!(settings.validate().is_err());
+        settings.anti_alias_level = 1;
+        settings.xy_compensation_mm = f32::NAN;
+        assert!(settings.validate().is_err());
+        settings.xy_compensation_mm = 0.0;
+        settings.morphology_radius_px = MAX_MORPHOLOGY_RADIUS_PX + 1;
         assert!(settings.validate().is_err());
     }
 }

@@ -1,0 +1,80 @@
+{
+  "schema": 1,
+  "app": "lumislice",
+  "runtimes": ["lux3d", "stable-diffusion-cpp"],
+  "models": [
+    {
+      "id": "stable-diffusion-cpp-cuda12-bb5af6a",
+      "version": "bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3",
+      "label": "stable-diffusion.cpp CUDA 12 (bb5af6a)",
+      "purpose": "runtime.engine",
+      "runtime_engine": "stable-diffusion.cpp",
+      "group": "generation-cuda",
+      "optional": true,
+      "on_demand": true,
+      "vram_tier": "16gb",
+      "license": "MIT",
+      "post_install": {
+        "extract_zip": [
+          {
+            "path": "sd-master-bb5af6a-bin-win-cuda12-x64.zip",
+            "into": "sd-cli-cuda12"
+          },
+          {
+            "path": "cudart-sd-bin-win-cu12-x64.zip",
+            "into": "sd-cli-cuda12"
+          }
+        ],
+        "reject_traversal": true,
+        "reject_symlinks": true
+      },
+      "files": [
+        {
+          "path": "sd-master-bb5af6a-bin-win-cuda12-x64.zip",
+          "size": 443914093,
+          "sha256": "e230487167ff7accbfdbe93dd905f5ffe2dda1b5d20151802b16c18d75fd8a32",
+          "file_groups": ["sd-cli-cuda12"],
+          "mirrors": [
+            {
+              "source": "url",
+              "url": "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1247-bb5af6a/sd-master-bb5af6a-bin-win-cuda12-x64.zip"
+            }
+          ]
+        },
+        {
+          "path": "cudart-sd-bin-win-cu12-x64.zip",
+          "size": 563452046,
+          "sha256": "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d",
+          "file_groups": ["sd-cli-cuda12"],
+          "mirrors": [
+            {
+              "source": "url",
+              "url": "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1247-bb5af6a/cudart-sd-bin-win-cu12-x64.zip"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "pending_models": [
+    {
+      "id": "lux3d-cuda12-e099134",
+      "purpose": "runtime.engine",
+      "runtime_engine": "lux3d",
+      "optional": true,
+      "on_demand": true,
+      "version": "e0991344b2ad7e31cca1e79bfb47d76b1a9ce8bb",
+      "cuda_toolkit_build": "12.6.0",
+      "cuda_compute_cap": "89",
+      "status": "unpublished-build-required",
+      "files": [],
+      "expected_installed_files": [
+        "lumislice-gen-cuda.exe",
+        "cudart64_12.dll",
+        "cublas64_12.dll",
+        "cublasLt64_12.dll",
+        "curand64_10.dll"
+      ]
+    }
+  ]
+}
