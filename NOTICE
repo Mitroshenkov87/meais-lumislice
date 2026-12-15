@@ -35,4 +35,16 @@ Anycubic output uses these components:
 - png by the image-rs contributors, licensed under MIT OR Apache-2.0.
   https://github.com/image-rs/image-png
 
-Other Rust crates and embedded fonts retain their own licenses, listed in docs/third-party.md and in each crate's package metadata.
+The optional generation sidecar uses these components:
+- lux3d-core by FerrisMind, licensed under Apache-2.0, pinned at e0991344b2ad7e31cca1e79bfb47d76b1a9ce8bb.
+  https://github.com/FerrisMind/Lux3D
+- Candle by the Candle contributors and FerrisMind fork contributors, licensed under MIT OR Apache-2.0, pinned at be7d97eedce095de25ec9f9968bc66648ed41887.
+  https://github.com/FerrisMind/candle
+- BiRefNet by ZhengPeng, licensed under MIT.
+  https://github.com/ZhengPeng7/BiRefNet
+- TripoSG by VAST-AI-Research and contributors, licensed under MIT.
+  https://github.com/VAST-AI-Research/TripoSG
+- TripoSG-GGUF by oxide-lab, licensed under MIT with the VAST-AI-Research terms.
+  https://huggingface.co/oxide-lab/TripoSG-GGUF
+
+The pinned Lux3D, Candle, BiRefNet, and TripoSG license texts are distributed in docs/licenses. Other Rust crates and embedded fonts retain their own licenses, listed in docs/third-party.md and in each crate's package metadata.

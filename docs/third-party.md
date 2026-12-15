@@ -1,5 +1,28 @@
 # Third-party components
 
+## Optional Lux3D generation backend
+
+`lumislice-gen` builds its ordinary mock backend without Lux3D, Candle, or CUDA. The `lux3d` feature selects the CPU backend; `lux3d-vulkan` and `lux3d-cuda` map one-to-one to the corresponding Lux3D/Candle features and are intended for separate sidecar builds.
+
+The immutable runtime pins are:
+
+| Component | Revision | License |
+| --- | --- | --- |
+| Lux3D `lux3d-core` 0.3.0 | `e0991344b2ad7e31cca1e79bfb47d76b1a9ce8bb` | Apache-2.0 |
+| FerrisMind Candle fork | `be7d97eedce095de25ec9f9968bc66648ed41887` | MIT OR Apache-2.0 |
+
+Sources: <https://github.com/FerrisMind/Lux3D> and <https://github.com/FerrisMind/candle>. Their pinned license texts are preserved in `docs/licenses/lux3d-LICENSE`, `docs/licenses/candle-LICENSE-APACHE`, and `docs/licenses/candle-LICENSE-MIT`. Lumislice uses the public core API directly; no upstream source files are modified or copied into the Rust implementation.
+
+The optional runtime also uses `meshopt` and `xatlas-rs-v2` (MIT), `isomesh` (MIT OR Apache-2.0), `mcubes` (MIT), `nalgebra` (Apache-2.0), `safetensors` and `hf-hub` (Apache-2.0), plus their transitive crates. The complete `lux3d` CPU feature tree was inspected with `cargo tree --prefix none --format "{p} {l}"`. Metadata lists MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, 0BSD, Zlib, ISC, BSL-1.0, CC0-1.0, MIT-0, Unlicense, Unicode-3.0, CDLA-Permissive-2.0, Apache-2.0 WITH LLVM-exception, and the file-level MPL-2.0 `option-ext` dependency of `dirs-sys`. No GPL or AGPL package is present.
+
+Model weights remain external, verified local inputs and are never fetched by the sidecar:
+
+- **BiRefNet** by ZhengPeng, MIT: <https://github.com/ZhengPeng7/BiRefNet> and <https://huggingface.co/ZhengPeng7/BiRefNet>. License: `docs/licenses/birefnet-LICENSE`.
+- **TripoSG** by VAST-AI-Research and contributors, MIT: <https://github.com/VAST-AI-Research/TripoSG>. License: `docs/licenses/triposg-LICENSE`.
+- **TripoSG-GGUF** by oxide-lab, MIT with the same VAST-AI-Research copyright and permission terms: <https://huggingface.co/oxide-lab/TripoSG-GGUF>. Its license is preserved in `docs/licenses/triposg-LICENSE`.
+
+The implementation does not supply or invoke BRIA RMBG-1.4 or RMBG-2.0 weights. Raw MIT BiRefNet safetensors are loaded through Lux3D's `Rmbg2Model::load_from_path`; reconstruction uses standalone TripoSG GGUF files.
+
 ## CSG selection: manifold-rust
 
 `lumislice-mesh-ops` uses **manifold-rust 0.19.6** for constructive solid geometry, Minkowski erosion, and boolean subtraction. It is a pure Rust port of Emmett Lalish's Manifold geometry kernel used in OpenSCAD. The crate is licensed under **Apache-2.0** and does not require a C++ toolchain.

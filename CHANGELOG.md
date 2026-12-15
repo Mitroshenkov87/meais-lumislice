@@ -2,6 +2,16 @@
 
 All notable changes to Lumislice are recorded here.
 
+## Unreleased
+
+### Photo generation backend
+
+- Add optional pinned Lux3D CPU, Vulkan, and CUDA sidecar builds while keeping the ordinary mock/default build CUDA-free.
+- Load raw MIT BiRefNet safetensors for segmentation, threshold difficult masks, enforce TripoSG's two extreme alpha bins, and skip segmentation when input alpha is already valid.
+- Reconstruct from verified local standalone TripoSG GGUF weights with explicit run options, offline operation, backend/device reporting, named indeterminate progress, and cancellation checkpoints.
+- Validate and hash `.partial` PNG/STL outputs by reloading them before atomic publication; report missing and corrupt weights through structured protocol errors.
+- Add shared mock/real protocol fixture tests and an ignored real-weight CPU smoke test. GPU inference remains subject to physical ROG validation.
+
 ## 10.11 — 2026-12-10
 
 First stable release.
