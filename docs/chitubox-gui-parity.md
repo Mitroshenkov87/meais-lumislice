@@ -14,7 +14,7 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Automatic plate layout | **Дополнительно → Преобразования модели → Расставить** | Multi-model row layout with plate limits and a 2 mm gap. |
 | [x] | Move, rotate and scale interactively | Viewport toolbar and gizmos | Axis/ring handles and mouse scaling operate on the selected model. |
 | [x] | Move, rotate and scale numerically | **Дополнительно → Преобразования модели → Точные значения** | Position, XYZ rotation and XYZ scale fields, resets and 90° rotation actions. |
-| [ ] | Mirror a model on X, Y or Z | Transform section | Explicit mirror action is missing. |
+| [x] | Mirror a model on X, Y or Z | **Дополнительно → Преобразования модели → Точные значения → Зеркально отразить** | Undoable X/Y/Z reflection; numeric negative scale is supported and support points follow the model. |
 | [x] | Automatic orientation | **Models → Автоориентация** and **Вид → Автоориентация при открытии** | Support-constrained orientation with plate fitting; import preference is persistent. |
 | [x] | Manual orientation and lay-flat placement | Rotation gizmo, exact rotation fields, 90° actions and **Положить на плиту** | Direct selection of a model face as the base plane is a remaining refinement. |
 | [x] | Fit a model to the build plate | Transform toolbar / **Вписать в платформу** | Uniform scaling, centering and Z drop. |
@@ -39,9 +39,9 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Printer selection | **Принтер** combo or Printer menu | 198 built-in profiles, vendor filtering and build-volume information. |
 | [x] | Custom printer profile | **Свой принтер** dialog | Persistent name, build volume, resolution and pixel size; output is CBDDLP. |
 | [x] | Resin selection | **Дополнительно → Принтер и смола → Профиль смолы** | 908 built-in material profiles with exposure, motion, density and price defaults. |
-| [ ] | Custom resin profile | Printer/resin section | Save, reuse and delete user material profiles are missing. |
+| [x] | Custom resin profile | **Свой профиль смолы** beside printer selection; management in **Принтер и смола** | Save the complete current print setup under a unique name, reload it after restart, select it for any printer, and delete it. |
 | [x] | Layer height and exposure | **Дополнительно → Настройки печати** | Normal/bottom exposure, bottom and transition layers. |
-| [~] | Lift, retract and delay settings | Print settings section | Normal motion and delay are visible; bottom lift height/speed and bottom retract speed exist in the profile but lack GUI fields. |
+| [x] | Lift, retract and delay settings | Print settings section | Normal and bottom lift height/speed, bottom retract speed and light-off delay are editable and saved in projects/custom resins. |
 | [x] | Anti-aliasing and blur | Print settings section | AA level and blur radius feed slicing/export; CBDDLP writer restrictions are reported. |
 | [~] | Rest-time and two-stage motion | Print settings section | One light-off delay and separate bottom motion values exist; CHITUBOX rest-time modes and two-stage motion sequences are not complete. |
 | [ ] | Compensation/morphology | No corresponding GUI control | Shrinkage/exposure compensation and erode/dilate controls are absent. |
@@ -59,7 +59,7 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Print time, resin and cost estimate | Main **Оценка** section | Time, layer count, model/support resin volume, weight and bottle-based cost. |
 | [x] | Project save/open | File menu | Versioned atomic `.lmsproj`, embedded meshes, transforms, settings and supports. |
 | [x] | Recent files and unsaved changes | File menu and close prompt | Recent list, clear action and save/discard/cancel close flow. |
-| [~] | Application preference persistence | View menu and panels | Auto-orient preference persists; language and panel layout currently reset between launches. |
+| [x] | Application preference persistence | View menu and panels | Auto-orient, Russian/English language, right-panel visibility and advanced/exact-value expansion persist between launches. |
 | [ ] | Exposure/calibration test generator | No corresponding GUI control | No calibration-part/job workflow. |
 | [ ] | Network discovery, upload and monitoring | No corresponding GUI control | No printer communication workflow. |
 | [~] | Collision detection and measurement | Viewport bounds and model dimensions | Build-volume bounds are checked; model-to-model collision, point/plane measurement and ruler tools are absent. |
@@ -69,6 +69,6 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 
 ## Release-blocking owner workflows
 
-The explicitly required import, multi-model arrange/layout, gizmo/numeric move/rotate/scale, automatic/manual orientation, **Создание полости**, automatic/manual arbitrary drains, automatic/manual supports, advanced structures, slicing settings, printer/resin profiles, layer preview, estimates, repair and project workflows must all be reachable in the GUI. Mirror and custom-resin persistence are implementation items in this milestone. Export is complete only for the implemented native writers; every other selected profile must explain its blocked extension before slicing.
+The explicitly required import, multi-model arrange/layout, gizmo/numeric move/rotate/scale/mirror, automatic/manual orientation, **Создание полости**, automatic/manual arbitrary drains, automatic/manual supports, advanced structures, slicing settings, printer/resin profiles including custom profiles, layer preview, estimates, repair and project workflows are reachable in the GUI. Export is complete for the implemented native writers; every other selected profile explains its blocked extension before slicing.
 
 Remaining gaps above are intentionally precise: they are not represented as completed parity. Hardware discovery/printing, physical printer output, GPU inference and physical Windows/ROG installation require separate hardware validation.

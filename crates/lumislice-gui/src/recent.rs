@@ -38,27 +38,81 @@ pub fn config_dir() -> Option<PathBuf> {
 
 const PREFERENCES_FILE: &str = "preferences.toml";
 
+#[derive(Clone, Copy, Debug)]
+pub struct UiPreferences {
+    pub auto_orient_on_import: bool,
+    pub english: bool,
+    pub right_open: bool,
+    pub advanced_open: bool,
+    pub exact_values_open: bool,
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            auto_orient_on_import: true,
+            english: false,
+            right_open: true,
+            advanced_open: false,
+            exact_values_open: false,
+        }
+    }
+}
+
 #[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
 struct Preferences {
     auto_orient_on_import: Option<bool>,
+    english: Option<bool>,
+    right_open: Option<bool>,
+    advanced_open: Option<bool>,
+    exact_values_open: Option<bool>,
 }
 
-/// Whether newly opened models are auto-oriented; on unless turned off.
-pub fn load_auto_orient_on_import(config_dir: &Path) -> bool {
+fn load_preferences(config_dir: &Path) -> Preferences {
     std::fs::read_to_string(config_dir.join(PREFERENCES_FILE))
         .ok()
         .and_then(|text| toml::from_str::<Preferences>(&text).ok())
-        .and_then(|preferences| preferences.auto_orient_on_import)
-        .unwrap_or(true)
+        .unwrap_or_default()
+}
+
+pub fn load_ui_preferences(config_dir: &Path) -> UiPreferences {
+    let stored = load_preferences(config_dir);
+    let defaults = UiPreferences::default();
+    UiPreferences {
+        auto_orient_on_import: stored.auto_orient_on_import.unwrap_or(true),
+        english: stored.english.unwrap_or(defaults.english),
+        right_open: stored.right_open.unwrap_or(defaults.right_open),
+        advanced_open: stored.advanced_open.unwrap_or(defaults.advanced_open),
+        exact_values_open: stored
+            .exact_values_open
+            .unwrap_or(defaults.exact_values_open),
+    }
+}
+
+fn write_preferences(config_dir: &Path, preferences: &Preferences) -> Result<(), String> {
+    std::fs::create_dir_all(config_dir).map_err(|error| error.to_string())?;
+    let text = toml::to_string(preferences).map_err(|error| error.to_string())?;
+    let path = config_dir.join(PREFERENCES_FILE);
+    lumislice_mdl::util::atomic_write(&path, text.as_bytes()).map_err(|error| error.to_string())
+}
+
+pub fn save_ui_preferences(config_dir: &Path, ui: UiPreferences) -> Result<(), String> {
+    write_preferences(
+        config_dir,
+        &Preferences {
+            auto_orient_on_import: Some(ui.auto_orient_on_import),
+            english: Some(ui.english),
+            right_open: Some(ui.right_open),
+            advanced_open: Some(ui.advanced_open),
+            exact_values_open: Some(ui.exact_values_open),
+        },
+    )
 }
 
 pub fn save_auto_orient_on_import(config_dir: &Path, enabled: bool) -> Result<(), String> {
-    std::fs::create_dir_all(config_dir).map_err(|error| error.to_string())?;
-    let preferences = Preferences {
-        auto_orient_on_import: Some(enabled),
-    };
-    let text = toml::to_string(&preferences).map_err(|error| error.to_string())?;
-    std::fs::write(config_dir.join(PREFERENCES_FILE), text).map_err(|error| error.to_string())
+    let mut preferences = load_preferences(config_dir);
+    preferences.auto_orient_on_import = Some(enabled);
+    write_preferences(config_dir, &preferences)
 }
 
 impl RecentFiles {
@@ -114,12 +168,48 @@ mod tests {
     fn auto_orient_preference_defaults_on_and_round_trips() {
         let dir = std::env::temp_dir().join(format!("lumislice-prefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(load_auto_orient_on_import(&dir));
+        assert!(load_ui_preferences(&dir).auto_orient_on_import);
         save_auto_orient_on_import(&dir, false).unwrap();
-        assert!(!load_auto_orient_on_import(&dir));
+        assert!(!load_ui_preferences(&dir).auto_orient_on_import);
         save_auto_orient_on_import(&dir, true).unwrap();
-        assert!(load_auto_orient_on_import(&dir));
+        assert!(load_ui_preferences(&dir).auto_orient_on_import);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ui_preferences_round_trip_without_losing_auto_orient() {
+        let dir = std::env::temp_dir().join(format!(
+            "lumislice-ui-prefs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        save_auto_orient_on_import(&dir, false).unwrap();
+        save_ui_preferences(
+            &dir,
+            UiPreferences {
+                auto_orient_on_import: false,
+                english: true,
+                right_open: false,
+                advanced_open: true,
+                exact_values_open: true,
+            },
+        )
+        .unwrap();
+        let loaded = load_ui_preferences(&dir);
+        assert!(!loaded.auto_orient_on_import);
+        assert!(loaded.english);
+        assert!(!loaded.right_open);
+        assert!(loaded.advanced_open);
+        assert!(loaded.exact_values_open);
+        save_auto_orient_on_import(&dir, true).unwrap();
+        let loaded = load_ui_preferences(&dir);
+        assert!(loaded.auto_orient_on_import);
+        assert!(loaded.english);
+        assert!(!loaded.right_open);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

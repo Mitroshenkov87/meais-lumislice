@@ -4,6 +4,14 @@ All notable changes to Lumislice are recorded here.
 
 ## Unreleased
 
+### CHITUBOX GUI parity
+
+- Add the evidence-mapped `docs/chitubox-gui-parity.md` checklist with concrete GUI locations, workflow status and remaining feature gaps.
+- Add undoable X/Y/Z mirroring with numeric negative scale, correct winding, reflected support positions and mirror-preserving gizmo scaling.
+- Add persistent custom resin profiles containing the complete exposure, layer, motion, material-cost and currency settings, with save, select and delete actions.
+- Expose bottom-layer lift height, lift speed and retract speed in the print-settings GUI.
+- Persist interface language and editor panel preferences. Unsupported printer formats now show their blocked extension before slicing and disable the Slice action.
+
 ### Native print preparation
 
 - Add deterministic mesh analysis and repair reports, tolerant welding, bounded-hole filling, manifold validation, auto-orientation, target world-Z height scaling, and drain verification.

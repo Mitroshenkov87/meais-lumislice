@@ -3,6 +3,7 @@ mod analysis;
 mod app;
 mod branding;
 mod custom_printer;
+mod custom_resin;
 mod engine;
 mod generation;
 mod headless;
