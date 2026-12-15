@@ -1,0 +1,831 @@
+use crate::engine;
+use crate::print_settings::{LayerEdit, PrintSettings, ProjectPrintProfile, VariableLayerHeight};
+use crate::scene::Scene;
+use lumislice_core::{Printer, PrinterDatabase, ResinDatabase};
+use lumislice_supports::SupportLevel;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettingsOverrides {
+    pub exposure_s: Option<f32>,
+    pub bottom_exposure_s: Option<f32>,
+    pub bottom_layers: Option<u32>,
+    pub transition_layers: Option<u32>,
+    pub lift_height_mm: Option<f32>,
+    pub lift_speed_mm_min: Option<f32>,
+    pub retract_speed_mm_min: Option<f32>,
+    pub bottom_lift_height_mm: Option<f32>,
+    pub bottom_lift_speed_mm_min: Option<f32>,
+    pub bottom_retract_speed_mm_min: Option<f32>,
+    pub light_off_delay_s: Option<f32>,
+    pub anti_alias_level: Option<u32>,
+    pub blur_level: Option<u32>,
+    pub light_pwm: Option<u16>,
+    pub bottom_light_pwm: Option<u16>,
+    pub rest_before_lift_s: Option<f32>,
+    pub rest_after_lift_s: Option<f32>,
+    pub lift_height_2_mm: Option<f32>,
+    pub lift_speed_2_mm_min: Option<f32>,
+    pub retract_height_2_mm: Option<f32>,
+    pub retract_speed_2_mm_min: Option<f32>,
+    pub resin_density_g_ml: Option<f32>,
+    pub resin_cost_per_kg: Option<f32>,
+    pub variable_layers: Vec<VariableLayerHeight>,
+    pub layer_edits: Vec<LayerEdit>,
+}
+
+impl SettingsOverrides {
+    pub fn apply(&self, settings: &mut PrintSettings) {
+        macro_rules! apply {
+            ($($field:ident),+ $(,)?) => {
+                $(if let Some(value) = self.$field {
+                    settings.$field = value;
+                })+
+            };
+        }
+        apply!(
+            exposure_s,
+            bottom_exposure_s,
+            bottom_layers,
+            transition_layers,
+            lift_height_mm,
+            lift_speed_mm_min,
+            retract_speed_mm_min,
+            bottom_lift_height_mm,
+            bottom_lift_speed_mm_min,
+            bottom_retract_speed_mm_min,
+            light_off_delay_s,
+            anti_alias_level,
+            blur_level,
+            light_pwm,
+            bottom_light_pwm,
+            rest_before_lift_s,
+            rest_after_lift_s,
+            lift_height_2_mm,
+            lift_speed_2_mm_min,
+            retract_height_2_mm,
+            retract_speed_2_mm_min,
+            resin_density_g_ml,
+        );
+        if let Some(cost) = self.resin_cost_per_kg {
+            settings.resin_bottle_price = cost * settings.resin_density_g_ml;
+        }
+        if !self.variable_layers.is_empty() {
+            settings.variable_layers = self.variable_layers.clone();
+            settings
+                .variable_layers
+                .sort_by_key(|entry| entry.from_layer);
+        }
+        if !self.layer_edits.is_empty() {
+            settings.layer_edits = self.layer_edits.clone();
+            settings.layer_edits.sort_by_key(|edit| edit.layer);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub models: Vec<PathBuf>,
+    pub printer: String,
+    pub lay_flat: bool,
+    pub auto_orient: bool,
+    pub supports: Option<SupportLevel>,
+    pub hollow: bool,
+    pub drain: bool,
+    pub slice: bool,
+    pub export: Option<PathBuf>,
+    pub layer_height_mm: Option<f32>,
+    pub wall_thickness_mm: Option<f32>,
+    pub drain_diameter_mm: Option<f32>,
+    pub resin: Option<String>,
+    pub format: Option<engine::OutputFormat>,
+    pub encryption_material: Option<PathBuf>,
+    pub settings: SettingsOverrides,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            models: Vec::new(),
+            printer: String::new(),
+            lay_flat: false,
+            auto_orient: false,
+            supports: None,
+            hollow: false,
+            drain: true,
+            slice: false,
+            export: None,
+            layer_height_mm: None,
+            wall_thickness_mm: None,
+            drain_diameter_mm: None,
+            resin: None,
+            format: None,
+            encryption_material: None,
+            settings: SettingsOverrides::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Report {
+    pub printer: String,
+    pub models: usize,
+    pub support_points: usize,
+    pub layers: usize,
+    /// Rotation about X and Y chosen by `--auto-orient` (last model).
+    pub orientation_deg: Option<[f32; 2]>,
+    pub output: Option<(PathBuf, usize)>,
+}
+
+pub fn is_headless(args: &[OsString]) -> bool {
+    const FLAGS: &[&str] = &[
+        "--printer",
+        "--lay-flat",
+        "--auto-orient",
+        "--supports",
+        "--hollow",
+        "--slice",
+        "--export",
+        "--layer-height",
+        "--drain-hole-diameter",
+        "--no-drain",
+        "--wall-thickness",
+        "--resin",
+        "--exposure",
+        "--bottom-exposure",
+        "--bottom-layers",
+        "--transition-layers",
+        "--lift-height",
+        "--lift-speed",
+        "--retract-speed",
+        "--light-off-delay",
+        "--anti-alias-level",
+        "--blur-level",
+        "--light-pwm",
+        "--bottom-light-pwm",
+        "--rest-before-lift",
+        "--rest-after-lift",
+        "--lift-height-2",
+        "--lift-speed-2",
+        "--retract-height-2",
+        "--retract-speed-2",
+        "--variable-layer",
+        "--layer-exposure",
+        "--layer-pwm",
+        "--format",
+        "--encryption-material",
+    ];
+    args.iter().any(|argument| {
+        let argument = argument.to_string_lossy();
+        FLAGS.iter().any(|flag| {
+            argument
+                .strip_prefix(flag)
+                .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('='))
+        })
+    })
+}
+
+pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, String> {
+    let args: Vec<OsString> = args.into_iter().collect();
+    let mut models = Vec::new();
+    let mut printer = None;
+    let mut lay_flat = false;
+    let mut auto_orient = false;
+    let mut supports = None;
+    let mut hollow = false;
+    let mut slice = false;
+    let mut export = None;
+    let mut layer_height_mm = None;
+    let mut wall_thickness_mm = None;
+    let mut drain_diameter_mm = None;
+    let mut drain = true;
+    let mut resin = None;
+    let mut format = None;
+    let mut encryption_material = None;
+    let mut settings = SettingsOverrides::default();
+    let mut index = 0;
+    while index < args.len() {
+        let argument = args[index]
+            .to_str()
+            .ok_or_else(|| "options must be valid UTF-8".to_owned())?;
+        let (name, inline_value) = argument
+            .split_once('=')
+            .map_or((argument, None), |(name, value)| (name, Some(value)));
+        match name {
+            "--lay-flat" | "--auto-orient" | "--hollow" | "--slice" | "--no-drain" => {
+                if inline_value.is_some() {
+                    return Err(format!("{name} does not take a value"));
+                }
+                match name {
+                    "--lay-flat" => lay_flat = true,
+                    "--auto-orient" => auto_orient = true,
+                    "--hollow" => hollow = true,
+                    "--slice" => slice = true,
+                    "--no-drain" => drain = false,
+                    _ => unreachable!(),
+                }
+                index += 1;
+                continue;
+            }
+            _ => {}
+        }
+        let value = match inline_value {
+            Some(value) => OsString::from(value),
+            None => {
+                index += 1;
+                args.get(index)
+                    .cloned()
+                    .ok_or_else(|| format!("missing value for {name}"))?
+            }
+        };
+        match name {
+            "--open" => {
+                if value.is_empty() {
+                    return Err("--open requires a non-empty model path".into());
+                }
+                models.push(PathBuf::from(value));
+            }
+            "--printer" => {
+                printer = Some(
+                    value
+                        .into_string()
+                        .map_err(|_| "--printer requires a valid UTF-8 name".to_owned())?,
+                );
+            }
+            "--supports" => {
+                let value = value
+                    .to_str()
+                    .ok_or_else(|| "--supports requires light, medium, or heavy".to_owned())?;
+                supports = Some(
+                    value
+                        .parse()
+                        .map_err(|error: lumislice_core::Error| error.to_string())?,
+                );
+            }
+            "--export" => {
+                if value.is_empty() {
+                    return Err("--export requires a non-empty output path".into());
+                }
+                export = Some(PathBuf::from(value));
+            }
+            "--layer-height" | "--wall-thickness" | "--drain-hole-diameter" => {
+                let number = value
+                    .to_str()
+                    .ok_or_else(|| format!("{name} requires a number"))?
+                    .parse::<f32>()
+                    .map_err(|_| format!("{name} requires a number"))?;
+                if !number.is_finite() || number <= 0.0 {
+                    return Err(format!("{name} must be a finite number greater than zero"));
+                }
+                match name {
+                    "--layer-height" => layer_height_mm = Some(number),
+                    "--wall-thickness" => wall_thickness_mm = Some(number),
+                    _ => drain_diameter_mm = Some(number),
+                }
+            }
+            "--resin" => {
+                resin = Some(
+                    value
+                        .into_string()
+                        .map_err(|_| "--resin requires a valid UTF-8 id".to_owned())?,
+                );
+            }
+            "--format" => {
+                let value = value
+                    .to_str()
+                    .ok_or_else(|| "--format requires valid UTF-8".to_owned())?;
+                format = Some(parse_output_format(value)?);
+            }
+            "--encryption-material" => encryption_material = Some(PathBuf::from(value)),
+            "--exposure" => settings.exposure_s = Some(positive_number(name, &value)?),
+            "--bottom-exposure" => {
+                settings.bottom_exposure_s = Some(positive_number(name, &value)?)
+            }
+            "--bottom-layers" => settings.bottom_layers = Some(parse_number(name, &value)?),
+            "--transition-layers" => settings.transition_layers = Some(parse_number(name, &value)?),
+            "--lift-height" => settings.lift_height_mm = Some(nonnegative_number(name, &value)?),
+            "--lift-speed" => settings.lift_speed_mm_min = Some(nonnegative_number(name, &value)?),
+            "--retract-speed" => {
+                settings.retract_speed_mm_min = Some(nonnegative_number(name, &value)?)
+            }
+            "--light-off-delay" => {
+                settings.light_off_delay_s = Some(nonnegative_number(name, &value)?)
+            }
+            "--anti-alias-level" => settings.anti_alias_level = Some(parse_number(name, &value)?),
+            "--blur-level" => settings.blur_level = Some(parse_number(name, &value)?),
+            "--light-pwm" => settings.light_pwm = Some(parse_number(name, &value)?),
+            "--bottom-light-pwm" => settings.bottom_light_pwm = Some(parse_number(name, &value)?),
+            "--rest-before-lift" => {
+                settings.rest_before_lift_s = Some(nonnegative_number(name, &value)?)
+            }
+            "--rest-after-lift" => {
+                settings.rest_after_lift_s = Some(nonnegative_number(name, &value)?)
+            }
+            "--lift-height-2" => {
+                settings.lift_height_2_mm = Some(nonnegative_number(name, &value)?)
+            }
+            "--lift-speed-2" => {
+                settings.lift_speed_2_mm_min = Some(nonnegative_number(name, &value)?)
+            }
+            "--retract-height-2" => {
+                settings.retract_height_2_mm = Some(nonnegative_number(name, &value)?)
+            }
+            "--retract-speed-2" => {
+                settings.retract_speed_2_mm_min = Some(nonnegative_number(name, &value)?)
+            }
+            "--variable-layer" => {
+                let (layer, height) = parse_layer_value(name, &value)?;
+                settings.variable_layers.push(VariableLayerHeight {
+                    from_layer: layer,
+                    layer_height_mm: positive_number(name, &height)?,
+                });
+            }
+            "--layer-exposure" | "--layer-pwm" => {
+                let (layer, raw) = parse_layer_value(name, &value)?;
+                let edit = settings
+                    .layer_edits
+                    .iter_mut()
+                    .find(|edit| edit.layer == layer);
+                if name == "--layer-exposure" {
+                    let exposure = positive_number(name, &raw)?;
+                    if let Some(edit) = edit {
+                        edit.exposure_s = Some(exposure);
+                    } else {
+                        settings.layer_edits.push(LayerEdit {
+                            layer,
+                            exposure_s: Some(exposure),
+                            light_pwm: None,
+                        });
+                    }
+                } else {
+                    let pwm = parse_number(name, &raw)?;
+                    if let Some(edit) = edit {
+                        edit.light_pwm = Some(pwm);
+                    } else {
+                        settings.layer_edits.push(LayerEdit {
+                            layer,
+                            exposure_s: None,
+                            light_pwm: Some(pwm),
+                        });
+                    }
+                }
+            }
+            _ => return Err(format!("unknown headless option: {name}")),
+        }
+        index += 1;
+    }
+    if models.is_empty() {
+        return Err("headless mode requires --open <model>".into());
+    }
+    let printer = printer
+        .filter(|printer| !printer.trim().is_empty())
+        .ok_or_else(|| "headless mode requires --printer <id|name>".to_owned())?;
+    if !slice {
+        return Err("headless mode requires --slice".into());
+    }
+    Ok(Config {
+        models,
+        printer,
+        lay_flat,
+        auto_orient,
+        supports,
+        hollow,
+        drain,
+        slice,
+        export,
+        layer_height_mm,
+        wall_thickness_mm,
+        drain_diameter_mm,
+        resin,
+        format,
+        encryption_material,
+        settings,
+    })
+}
+
+fn parse_number<T: std::str::FromStr>(name: &str, value: &OsString) -> Result<T, String> {
+    value
+        .to_str()
+        .ok_or_else(|| format!("{name} requires valid UTF-8"))?
+        .parse()
+        .map_err(|_| format!("invalid value for {name}"))
+}
+
+fn positive_number(name: &str, value: &OsString) -> Result<f32, String> {
+    let number = nonnegative_number(name, value)?;
+    if number == 0.0 {
+        Err(format!("{name} must be greater than zero"))
+    } else {
+        Ok(number)
+    }
+}
+
+fn nonnegative_number(name: &str, value: &OsString) -> Result<f32, String> {
+    let number: f32 = parse_number(name, value)?;
+    if number.is_finite() && number >= 0.0 {
+        Ok(number)
+    } else {
+        Err(format!("{name} must be a finite non-negative number"))
+    }
+}
+
+fn parse_layer_value(name: &str, value: &OsString) -> Result<(u32, OsString), String> {
+    let value = value
+        .to_str()
+        .ok_or_else(|| format!("{name} requires layer:value"))?;
+    let (layer, value) = value
+        .split_once(':')
+        .ok_or_else(|| format!("{name} requires layer:value"))?;
+    let layer = layer
+        .parse::<u32>()
+        .map_err(|_| format!("{name} requires a positive layer number"))?;
+    if layer == 0 || value.is_empty() {
+        return Err(format!("{name} requires a positive layer number and value"));
+    }
+    Ok((layer, OsString::from(value)))
+}
+
+fn parse_output_format(value: &str) -> Result<engine::OutputFormat, String> {
+    match value {
+        "ctb" => Ok(engine::OutputFormat::Ctb),
+        "ctb-encrypted" => Ok(engine::OutputFormat::CtbEncrypted),
+        "cbddlp" => Ok(engine::OutputFormat::Cbddlp),
+        "pm4u" | "pm7" | "pm7m" | "pwsz" | "pp1" | "pp1m" => {
+            Ok(engine::OutputFormat::Anycubic(match value {
+                "pm4u" => "pm4u",
+                "pm7" => "pm7",
+                "pm7m" => "pm7m",
+                "pwsz" => "pwsz",
+                "pp1" => "pp1",
+                "pp1m" => "pp1m",
+                _ => unreachable!(),
+            }))
+        }
+        _ => Err(format!("unsupported format: {value}")),
+    }
+}
+
+pub fn run(config: &Config) -> Result<Report, String> {
+    let database = PrinterDatabase::built_in().map_err(|error| error.to_string())?;
+    let printer = database
+        .lookup(&config.printer)
+        .map_err(|error| error.to_string())?
+        .clone();
+    run_with_printer(config, &printer)
+}
+
+pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, String> {
+    if config.export.is_some() {
+        let format = config
+            .format
+            .clone()
+            .unwrap_or_else(|| engine::OutputFormat::native(printer));
+        if !format.is_supported() {
+            return Err(format!(
+                "The native .{} writer is not implemented",
+                format.extension()
+            ));
+        }
+    }
+
+    let mut scene = Scene::default();
+    let mut project_settings: Option<PrintSettings> = None;
+    for path in &config.models {
+        if crate::project::is_project_path(path) {
+            let loaded = crate::project::load(path)?;
+            scene = loaded.scene;
+            project_settings = Some(loaded.print_profile.settings().clone());
+        } else {
+            engine::load_model_into_scene(&mut scene, printer, path.clone())?;
+        }
+    }
+    let mut orientation = None;
+    if config.auto_orient {
+        let ids: Vec<_> = scene.models().iter().map(|model| model.id).collect();
+        for id in ids {
+            scene.select(id);
+            orientation =
+                scene.auto_orient_selected(Some(printer.machine_profile().build_volume_mm()))?;
+        }
+    }
+    if config.lay_flat {
+        let ids: Vec<_> = scene.models().iter().map(|model| model.id).collect();
+        for id in ids {
+            scene.select(id);
+            scene.drop_selected_on_plate()?;
+        }
+    }
+    let active = scene
+        .selected()
+        .ok_or_else(|| "There are no models to process".to_owned())?;
+    if config.hollow {
+        let model = scene
+            .model(active)
+            .ok_or_else(|| "The selected model no longer exists".to_owned())?;
+        let mesh = engine::hollow_model(
+            &model.mesh,
+            config.wall_thickness_mm.unwrap_or(2.0),
+            config.drain,
+            config.drain_diameter_mm.unwrap_or(5.0),
+        )?;
+        if !scene.replace_mesh(active, std::sync::Arc::new(mesh)) {
+            return Err("The selected model no longer exists".into());
+        }
+    }
+    if let Some(level) = config.supports {
+        let model = scene
+            .model(active)
+            .ok_or_else(|| "The selected model no longer exists".to_owned())?;
+        let layer_height = config
+            .layer_height_mm
+            .unwrap_or_else(|| startup_layer_height(printer));
+        let contacts = engine::automatic_supports(&model.world_mesh(), level, layer_height)?;
+        if !scene.regenerate_auto_supports_from_world(active, contacts, level) {
+            return Err("The selected model no longer exists".into());
+        }
+    }
+
+    let resins = ResinDatabase::built_in().map_err(|error| error.to_string())?;
+    let custom_resins = crate::custom_resin::profiles_path()
+        .map(|path| crate::custom_resin::load(&path))
+        .transpose()?
+        .unwrap_or_default();
+    let resin = resins
+        .profiles()
+        .iter()
+        .chain(custom_resins.iter())
+        .find(|resin| {
+            config
+                .resin
+                .as_ref()
+                .map_or_else(|| resin.matches_printer(printer), |id| &resin.id == id)
+        });
+    if config.resin.is_some() && resin.is_none() {
+        return Err(format!(
+            "unknown resin profile: {}",
+            config.resin.as_deref().unwrap_or_default()
+        ));
+    }
+    let profile = ProjectPrintProfile::new(printer, resin);
+    let mut settings = if config.resin.is_some() {
+        profile.settings().clone()
+    } else {
+        project_settings.unwrap_or_else(|| profile.settings().clone())
+    };
+    if let Some(layer_height) = config.layer_height_mm {
+        settings.layer_height_mm = layer_height;
+    }
+    config.settings.apply(&mut settings);
+    settings.validate_with_layer_height_limit(printer.build_height_mm)?;
+    let job = engine::slice_models(scene.models(), &printer.machine_profile(), &settings)?;
+    let output = match &config.export {
+        Some(path) => {
+            let format = config
+                .format
+                .clone()
+                .unwrap_or_else(|| engine::OutputFormat::native(printer));
+            let mut path = path.clone();
+            if path.extension().is_none() {
+                path.set_extension(format.extension());
+            }
+            let material = config
+                .encryption_material
+                .as_ref()
+                .map(|path| {
+                    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+                    lumislice_fileformats::ctb_encrypted::EncryptionMaterial::from_bytes(&bytes)
+                        .map_err(|error| error.to_string())
+                })
+                .transpose()?;
+            let bytes = engine::export_with_options(&job, &path, &format, material.as_ref())?;
+            Some((path, bytes))
+        }
+        None => None,
+    };
+    Ok(Report {
+        printer: printer.full_name(),
+        models: scene.models().len(),
+        support_points: scene
+            .models()
+            .iter()
+            .map(|model| model.supports.len())
+            .sum(),
+        layers: job.layers.len(),
+        orientation_deg: orientation.map(|orientation| orientation.rotation_deg),
+        output,
+    })
+}
+
+fn startup_layer_height(printer: &Printer) -> f32 {
+    PrintSettings::from_profiles(printer, None).layer_height_mm
+}
+
+pub fn print_report(report: &Report) {
+    println!("Printer: {}", report.printer);
+    println!("Models: {}", report.models);
+    if let Some([x, y]) = report.orientation_deg {
+        println!("Orientation: X {x:.1}°, Y {y:.1}°");
+    }
+    println!("Support points: {}", report.support_points);
+    println!("Layers: {}", report.layers);
+    if let Some((path, bytes)) = &report.output {
+        println!("Output size: {bytes} bytes");
+        println!("Output: {}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn args(values: &[&str]) -> Vec<OsString> {
+        values.iter().map(OsString::from).collect()
+    }
+
+    fn output_path(extension: &str) -> PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "lumislice-headless-{}-{unique}.{extension}",
+            std::process::id()
+        ))
+    }
+
+    fn small_printer() -> Printer {
+        let database = PrinterDatabase::built_in().unwrap();
+        let mut printer = database.get("elegoo-mars-3-pro").unwrap().clone();
+        printer.resolution_x = 64;
+        printer.resolution_y = 64;
+        printer.display_mm_x = 30.0;
+        printer.display_mm_y = 30.0;
+        printer.build_height_mm = 20.0;
+        printer
+    }
+
+    fn cube() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/cube.stl")
+    }
+
+    #[test]
+    fn parses_the_complete_headless_chain() {
+        let config = parse_args(args(&[
+            "--open",
+            "cube.stl",
+            "--open=second.obj",
+            "--printer",
+            "elegoo-mars-3-pro",
+            "--lay-flat",
+            "--supports",
+            "heavy",
+            "--hollow",
+            "--slice",
+            "--export",
+            "out.ctb",
+            "--layer-height=0.1",
+            "--drain-hole-diameter=10",
+        ]))
+        .unwrap();
+        assert_eq!(
+            config.models,
+            vec![PathBuf::from("cube.stl"), PathBuf::from("second.obj")]
+        );
+        assert_eq!(config.printer, "elegoo-mars-3-pro");
+        assert!(config.lay_flat && config.hollow && config.slice);
+        assert_eq!(config.supports, Some(SupportLevel::Heavy));
+        assert_eq!(config.export, Some(PathBuf::from("out.ctb")));
+        assert_eq!(config.layer_height_mm, Some(0.1));
+        assert_eq!(config.drain_diameter_mm, Some(10.0));
+    }
+
+    #[test]
+    fn parses_advanced_print_and_export_settings() {
+        let config = parse_args(args(&[
+            "--open",
+            "cube.obj",
+            "--printer",
+            "elegoo-mars-3-pro",
+            "--slice",
+            "--anti-alias-level",
+            "4",
+            "--variable-layer",
+            "3:0.1",
+            "--layer-exposure",
+            "2:7.5",
+            "--layer-pwm",
+            "2:120",
+            "--rest-before-lift",
+            "0.4",
+            "--lift-height-2",
+            "1.5",
+            "--format",
+            "pm4u",
+        ]))
+        .unwrap();
+        assert_eq!(config.settings.anti_alias_level, Some(4));
+        assert_eq!(config.settings.variable_layers[0].from_layer, 3);
+        assert_eq!(config.settings.variable_layers[0].layer_height_mm, 0.1);
+        assert_eq!(config.settings.layer_edits[0].exposure_s, Some(7.5));
+        assert_eq!(config.settings.layer_edits[0].light_pwm, Some(120));
+        assert_eq!(config.settings.rest_before_lift_s, Some(0.4));
+        assert_eq!(config.settings.lift_height_2_mm, Some(1.5));
+        assert_eq!(config.format, Some(engine::OutputFormat::Anycubic("pm4u")));
+    }
+
+    #[test]
+    fn rejects_incomplete_or_invalid_headless_arguments() {
+        assert!(parse_args(args(&["--open", "cube.stl", "--slice"])).is_err());
+        assert!(parse_args(args(&[
+            "--open",
+            "cube.stl",
+            "--printer",
+            "elegoo-mars-3-pro",
+            "--export",
+            "out.ctb"
+        ]))
+        .is_err());
+        assert!(parse_args(args(&[
+            "--open",
+            "cube.stl",
+            "--printer",
+            "elegoo-mars-3-pro",
+            "--supports",
+            "strong",
+            "--slice"
+        ]))
+        .is_err());
+        assert!(parse_args(args(&[
+            "--open",
+            "cube.stl",
+            "--printer",
+            "elegoo-mars-3-pro",
+            "--slice",
+            "--layer-height",
+            "0"
+        ]))
+        .is_err());
+    }
+
+    #[test]
+    fn executes_hollowing_supports_slicing_and_native_ctb_export() {
+        let output = output_path("ctb");
+        let config = Config {
+            models: vec![cube()],
+            printer: "small".into(),
+            lay_flat: true,
+            auto_orient: false,
+            supports: Some(SupportLevel::Light),
+            hollow: true,
+            slice: true,
+            export: Some(output.with_extension("")),
+            layer_height_mm: Some(0.25),
+            drain_diameter_mm: None,
+            ..Config::default()
+        };
+        let report = run_with_printer(&config, &small_printer()).unwrap();
+        assert_eq!(report.models, 1);
+        assert_eq!(report.layers, 40);
+        let path = output.with_extension("");
+        assert_eq!(report.output.unwrap().0, path.with_extension("ctb"));
+        let bytes = std::fs::read(path.with_extension("ctb")).unwrap();
+        let job = lumislice_fileformats::ctb_encrypted::read(
+            &bytes,
+            &lumislice_fileformats::ctb_encrypted::EncryptionMaterial::uvtools_compatible(),
+        )
+        .unwrap();
+        std::fs::remove_file(path.with_extension("ctb")).unwrap();
+        assert_eq!(job.layers.len(), 40);
+        assert_eq!(job.resolution, (64, 64));
+        assert!(job.layers.iter().all(|layer| layer.image.nonzero() > 0));
+    }
+
+    #[test]
+    fn executes_native_pm4u_export() {
+        let output = output_path("pm4u");
+        let mut printer = small_printer();
+        printer.file_format = "pm4u".into();
+        printer.format_version = None;
+        printer.encryption_required = None;
+        let config = Config {
+            models: vec![cube()],
+            printer: "small".into(),
+            lay_flat: true,
+            auto_orient: false,
+            supports: None,
+            hollow: false,
+            slice: true,
+            export: Some(output.clone()),
+            layer_height_mm: Some(0.25),
+            drain_diameter_mm: None,
+            ..Config::default()
+        };
+        let report = run_with_printer(&config, &printer).unwrap();
+        assert_eq!(report.layers, 40);
+        let bytes = std::fs::read(&output).unwrap();
+        std::fs::remove_file(output).unwrap();
+        assert!(bytes.starts_with(b"PK"));
+    }
+}

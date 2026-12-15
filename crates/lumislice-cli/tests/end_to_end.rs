@@ -404,3 +404,77 @@ fn overhang_with_medium_supports_slices_to_valid_ctb() {
     fs::remove_file(stl_path).unwrap();
     fs::remove_file(output_path).unwrap();
 }
+
+#[test]
+fn obj_and_advanced_options_run_through_the_real_cli_binary() {
+    let (workspace, output_path) = workspace_and_temp("ctb");
+    let (_, obj_path) = workspace_and_temp("obj");
+    fs::write(
+        &obj_path,
+        "v 0 0 0\nv 10 0 0\nv 10 10 0\nv 0 10 0\nv 0 0 10\nv 10 0 10\nv 10 10 10\nv 0 10 10\nf 1 3 2\nf 1 4 3\nf 5 6 7\nf 5 7 8\nf 1 2 6\nf 1 6 5\nf 2 3 7\nf 2 7 6\nf 3 4 8\nf 3 8 7\nf 4 1 5\nf 4 5 8\n",
+    )
+    .unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_lumislice"))
+        .current_dir(workspace)
+        .arg(&obj_path)
+        .arg(&output_path)
+        .args([
+            "--resolution-x",
+            "64",
+            "--resolution-y",
+            "64",
+            "--display-mm-x",
+            "30",
+            "--display-mm-y",
+            "30",
+            "--machine-z",
+            "20",
+            "--layer-height",
+            "0.1",
+            "--bottom-layers",
+            "1",
+            "--anti-alias-level",
+            "4",
+            "--variable-layer",
+            "3:0.2",
+            "--layer-exposure",
+            "2:8",
+            "--layer-pwm",
+            "2:120",
+            "--rest-before-lift",
+            "0.4",
+            "--lift-height-2",
+            "1.5",
+            "--format",
+            "ctb-encrypted",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "advanced CLI failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let job = ctb_encrypted::read(
+        &fs::read(&output_path).unwrap(),
+        &ctb_encrypted::EncryptionMaterial::uvtools_compatible(),
+    )
+    .unwrap();
+    fs::remove_file(output_path).unwrap();
+    fs::remove_file(obj_path).unwrap();
+    assert_eq!(job.anti_alias_level, 4);
+    assert_eq!(job.layers[2].z_mm, 0.4);
+    assert_eq!(job.layers[1].params.exposure_s, 8.0);
+    assert_eq!(job.layers[1].params.light_pwm, 120);
+    assert_eq!(job.layers[2].params.rest_before_lift_s, 0.4);
+    assert_eq!(job.layers[2].params.lift_height_2_mm, 1.5);
+    assert!(job.layers.iter().any(|layer| {
+        layer
+            .image
+            .pixels
+            .to_vec()
+            .iter()
+            .any(|pixel| *pixel != 0 && *pixel != 255)
+    }));
+}

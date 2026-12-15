@@ -105,7 +105,7 @@ pub fn slice_models_with_progress(
     settings: &crate::print_settings::PrintSettings,
     mut progress: impl FnMut(u32, u32),
 ) -> Result<PrintJob, String> {
-    settings.validate()?;
+    settings.validate_with_layer_height_limit(machine.build_height_mm)?;
     if models.is_empty() {
         return Err("There are no models to slice".into());
     }
@@ -140,11 +140,23 @@ pub fn slice_models_with_progress(
     }) {
         return Err("A model exceeds the selected printer's build volume".into());
     }
-    let layer_count = (hi[2] / settings.layer_height_mm).ceil();
-    if !layer_count.is_finite() || layer_count <= 0.0 || layer_count > u32::MAX as f32 {
+    let mut layer_ranges = Vec::new();
+    let mut z_bottom = 0.0_f32;
+    while z_bottom < hi[2] {
+        let index = u32::try_from(layer_ranges.len() + 1)
+            .map_err(|_| "The scene height produces too many layers".to_owned())?;
+        let height = settings.layer_height_for(index);
+        let z_top = (z_bottom + height).min(hi[2]);
+        if !z_top.is_finite() || z_top <= z_bottom {
+            return Err("The variable layer schedule does not advance in Z".into());
+        }
+        layer_ranges.push((z_top, (z_bottom + z_top) * 0.5, z_top - z_bottom));
+        z_bottom = z_top;
+    }
+    if layer_ranges.is_empty() {
         return Err("The scene height produces an invalid layer count".into());
     }
-    let layer_count = layer_count as u32;
+    let layer_count = layer_ranges.len() as u32;
     let bottom = settings.bottom_params();
     let normal = settings.normal_params();
     let px_per_mm = [
@@ -152,9 +164,8 @@ pub fn slice_models_with_progress(
         machine.resolution.1 as f32 / machine.display_mm.1,
     ];
     let layer_z = |index: u32| -> (f32, f32) {
-        let z_top = (index as f32 * settings.layer_height_mm).min(hi[2]);
-        let z_bottom = (index - 1) as f32 * settings.layer_height_mm;
-        (z_top, (z_bottom + z_top) * 0.5)
+        let (z_top, z_middle, _) = layer_ranges[(index - 1) as usize];
+        (z_top, z_middle)
     };
     let mesh_index = ZChunks::new(&mesh, layer_count, &layer_z);
     let model_index = if has_supports {
@@ -164,8 +175,10 @@ pub fn slice_models_with_progress(
     };
     drop(mesh);
     drop(model_mesh);
-    let compute_layer = |index: u32| -> (Layer, u64) {
-        let (z_top, z_middle) = layer_z(index);
+    let pixel_area_mm2 = f64::from(machine.display_mm.0) * f64::from(machine.display_mm.1)
+        / (f64::from(machine.resolution.0) * f64::from(machine.resolution.1));
+    let compute_layer = |index: u32| -> (Layer, f64) {
+        let (z_top, z_middle, height_mm) = layer_ranges[(index - 1) as usize];
         let segments = slice_at_z(mesh_index.for_layer(index), z_middle);
         let mut image = rasterize_with_settings(&segments, machine, px_per_mm, settings);
         drop(segments);
@@ -183,16 +196,16 @@ pub fn slice_models_with_progress(
                 z_mm: z_top,
                 params: settings.params_for_layer(index),
             },
-            support_pixels,
+            pixel_area_mm2 * support_pixels as f64 * f64::from(height_mm) / 1000.0,
         )
     };
     let threads = slice_worker_count(machine, settings, layer_count);
     let next_layer = std::sync::atomic::AtomicU32::new(1);
     let mut slots: Vec<Option<Layer>> = Vec::new();
     slots.resize_with(layer_count as usize, || None);
-    let mut support_pixels = 0_u64;
+    let mut support_volume_ml = 0.0_f64;
     std::thread::scope(|scope| -> Result<(), String> {
-        let (sender, receiver) = std::sync::mpsc::channel::<(u32, (Layer, u64))>();
+        let (sender, receiver) = std::sync::mpsc::channel::<(u32, (Layer, f64))>();
         for _ in 0..threads {
             let compute_layer = &compute_layer;
             let next_layer = &next_layer;
@@ -216,8 +229,8 @@ pub fn slice_models_with_progress(
         let mut last_report = std::time::Instant::now();
         // `recv` ends with an error once every worker has finished (or one
         // panicked and dropped its sender); missing layers are checked below.
-        while let Ok((index, (layer, pixels))) = receiver.recv() {
-            support_pixels += pixels;
+        while let Ok((index, (layer, volume))) = receiver.recv() {
+            support_volume_ml += volume;
             slots[(index - 1) as usize] = Some(layer);
             completed += 1;
             if last_report.elapsed() >= std::time::Duration::from_millis(100) {
@@ -232,10 +245,6 @@ pub fn slice_models_with_progress(
         .collect::<Option<Vec<Layer>>>()
         .ok_or_else(|| "Slicing stopped before every layer was finished".to_owned())?;
     progress(layer_count, layer_count);
-    let pixel_area_mm2 = f64::from(machine.display_mm.0) * f64::from(machine.display_mm.1)
-        / (f64::from(machine.resolution.0) * f64::from(machine.resolution.1));
-    let support_volume_ml =
-        pixel_area_mm2 * support_pixels as f64 * f64::from(settings.layer_height_mm) / 1000.0;
     let modified_timestamp_minutes = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|error| error.to_string())?
@@ -353,13 +362,14 @@ fn available_memory_bytes() -> Option<u64> {
     None
 }
 
-fn rasterize_with_settings(
+pub fn rasterize_with_settings(
     segments: &[lumislice_slice::Seg],
     machine: &MachineProfile,
     px_per_mm: [f32; 2],
     settings: &crate::print_settings::PrintSettings,
 ) -> lumislice_core::LayerImage {
-    let mut image = if settings.anti_alias_level == 1 {
+    let level = settings.anti_alias_level;
+    let mut image = if level == 1 {
         rasterize(
             segments,
             machine.resolution.0,
@@ -368,20 +378,24 @@ fn rasterize_with_settings(
             px_per_mm,
         )
     } else {
-        let samples = [-0.25, 0.25];
-        let mut accumulated = vec![0_u16; (machine.resolution.0 * machine.resolution.1) as usize];
-        for x_offset in samples {
-            for y_offset in samples {
+        let sample_count = level * level;
+        let mut accumulated = vec![0_u32; (machine.resolution.0 * machine.resolution.1) as usize];
+        for y_sample in 0..level {
+            for x_sample in 0..level {
+                let offset = |sample: u32| (sample as f32 + 0.5) / level as f32 - 0.5;
                 let sample = rasterize(
                     segments,
                     machine.resolution.0,
                     machine.resolution.1,
-                    [x_offset / px_per_mm[0], y_offset / px_per_mm[1]],
+                    [
+                        offset(x_sample) / px_per_mm[0],
+                        offset(y_sample) / px_per_mm[1],
+                    ],
                     px_per_mm,
                 );
                 let sample = sample.pixels.as_raw().unwrap_or(&[]);
                 for (sum, pixel) in accumulated.iter_mut().zip(sample) {
-                    *sum += u16::from(*pixel);
+                    *sum += u32::from(*pixel);
                 }
             }
         }
@@ -390,7 +404,7 @@ fn rasterize_with_settings(
             height: machine.resolution.1,
             pixels: accumulated
                 .into_iter()
-                .map(|sum| (sum / 4) as u8)
+                .map(|sum| ((sum + sample_count / 2) / sample_count) as u8)
                 .collect::<Vec<u8>>()
                 .into(),
         }
@@ -453,14 +467,40 @@ pub fn native_export_path(mut path: PathBuf, printer: &Printer) -> PathBuf {
 }
 
 pub fn export_native(job: &PrintJob, printer: &Printer, path: &Path) -> Result<usize, String> {
-    let format = OutputFormat::native(printer);
+    export_with_options(job, path, &OutputFormat::native(printer), None)
+}
+
+pub fn export_with_options(
+    job: &PrintJob,
+    path: &Path,
+    format: &OutputFormat,
+    encryption_material: Option<&ctb_encrypted::EncryptionMaterial>,
+) -> Result<usize, String> {
+    if encryption_material.is_some() && !matches!(format, OutputFormat::CtbEncrypted) {
+        return Err("Encryption material is only valid for encrypted CTB output".into());
+    }
     let bytes = match format {
         OutputFormat::Ctb => ctb::write(job),
-        OutputFormat::CtbEncrypted => ctb_encrypted::write(
-            job,
-            &ctb_encrypted::EncryptionMaterial::uvtools_compatible(),
-        ),
-        OutputFormat::Cbddlp => cbddlp::write(job),
+        OutputFormat::CtbEncrypted => {
+            let default_material;
+            let material = match encryption_material {
+                Some(material) => material,
+                None => {
+                    default_material = ctb_encrypted::EncryptionMaterial::uvtools_compatible();
+                    &default_material
+                }
+            };
+            ctb_encrypted::write(job, material)
+        }
+        OutputFormat::Cbddlp => {
+            if job.layers.iter().any(|layer| layer.params.has_extended_motion()) {
+                return Err(
+                    "CBDDLP export does not support rest-time, two-stage motion, or PWM settings; use CTB or an Anycubic archive"
+                        .into(),
+                );
+            }
+            cbddlp::write(job)
+        }
         OutputFormat::Anycubic(extension) => anycubic::write(job, extension),
         OutputFormat::Unsupported(extension) => {
             return Err(format!("The native .{extension} writer is not implemented"))
@@ -605,6 +645,156 @@ mod tests {
     }
 
     #[test]
+    fn anti_alias_level_controls_real_subpixel_grayscale() {
+        let printer = small_printer();
+        let mut machine = printer.machine_profile();
+        machine.resolution = (1, 1);
+        machine.display_mm = (1.0, 1.0);
+        let segments = [
+            lumislice_slice::Seg {
+                a: [0.25, 0.0],
+                b: [0.25, 1.0],
+            },
+            lumislice_slice::Seg {
+                a: [0.85, 1.0],
+                b: [0.85, 0.0],
+            },
+        ];
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.anti_alias_level = 1;
+        let binary = rasterize_with_settings(&segments, &machine, [1.0, 1.0], &settings);
+        assert!(binary
+            .pixels
+            .to_vec()
+            .iter()
+            .all(|pixel| matches!(pixel, 0 | 255)));
+        settings.anti_alias_level = 4;
+        let aa4 = rasterize_with_settings(&segments, &machine, [1.0, 1.0], &settings);
+        assert!(aa4
+            .pixels
+            .to_vec()
+            .iter()
+            .any(|pixel| *pixel > 0 && *pixel < 255));
+        settings.anti_alias_level = 8;
+        let aa8 = rasterize_with_settings(&segments, &machine, [1.0, 1.0], &settings);
+        assert_ne!(aa4.pixels, aa8.pixels);
+    }
+
+    #[test]
+    fn variable_layers_edits_and_advanced_motion_reach_native_exports() {
+        let printer = small_printer();
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.layer_height_mm = 0.1;
+        settings.variable_layers = vec![crate::print_settings::VariableLayerHeight {
+            from_layer: 3,
+            layer_height_mm: 0.2,
+        }];
+        settings.bottom_layers = 1;
+        settings.bottom_exposure_s = 30.0;
+        settings.exposure_s = 3.0;
+        settings.layer_edits = vec![crate::print_settings::LayerEdit {
+            layer: 2,
+            exposure_s: Some(9.0),
+            light_pwm: Some(120),
+        }];
+        settings.light_pwm = 220;
+        settings.bottom_light_pwm = 230;
+        settings.rest_before_lift_s = 0.4;
+        settings.rest_after_lift_s = 0.6;
+        settings.lift_height_2_mm = 1.5;
+        settings.lift_speed_2_mm_min = 45.0;
+        settings.retract_height_2_mm = 0.75;
+        settings.retract_speed_2_mm_min = 80.0;
+        let mut scene = Scene::default();
+        let id = scene.add_model(
+            "Cube".into(),
+            None,
+            cube(),
+            [printer.display_mm_x, printer.display_mm_y],
+        );
+        let mut transform = scene.selected_model().unwrap().transform;
+        transform.scale_percent = [10.0; 3];
+        scene.set_transform(id, transform).unwrap();
+        let job = slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
+        let z: Vec<f32> = job.layers.iter().map(|layer| layer.z_mm).collect();
+        assert_eq!(z, vec![0.1, 0.2, 0.4, 0.6, 0.8, 1.0]);
+        assert_eq!(job.layers[1].params.exposure_s, 9.0);
+        assert_eq!(job.layers[1].params.light_pwm, 120);
+        assert_eq!(job.layers[2].params.light_pwm, 220);
+        assert_eq!(job.layers[2].params.rest_before_lift_s, 0.4);
+        assert_eq!(job.layers[2].params.lift_height_2_mm, 1.5);
+
+        let ctb_path =
+            std::env::temp_dir().join(format!("lumislice-advanced-{}.ctb", std::process::id()));
+        export_native(&job, &printer, &ctb_path).unwrap();
+        let decoded = ctb_encrypted::read(
+            &std::fs::read(&ctb_path).unwrap(),
+            &ctb_encrypted::EncryptionMaterial::uvtools_compatible(),
+        )
+        .unwrap();
+        std::fs::remove_file(&ctb_path).unwrap();
+        assert_eq!(decoded.normal.light_pwm, 220);
+        assert_eq!(decoded.bottom.light_pwm, 230);
+        assert_eq!(decoded.normal.rest_before_lift_s, 0.4);
+        assert_eq!(decoded.normal.rest_after_lift_s, 0.6);
+        assert_eq!(decoded.normal.lift_height_2_mm, 1.5);
+        assert_eq!(decoded.normal.lift_speed_2_mm_min, 45.0);
+        assert_eq!(decoded.normal.retract_height_2_mm, 0.75);
+        assert_eq!(decoded.normal.retract_speed_2_mm_min, 80.0);
+        assert_eq!(decoded.layers[1].params.exposure_s, 9.0);
+        assert_eq!(decoded.layers[1].params.light_pwm, 120);
+        assert_eq!(decoded.layers[2].z_mm, 0.4);
+
+        let mut anycubic_printer = printer.clone();
+        anycubic_printer.file_format = "pm4u".into();
+        anycubic_printer.format_version = None;
+        anycubic_printer.encryption_required = None;
+        let pm4u_path =
+            std::env::temp_dir().join(format!("lumislice-advanced-{}.pm4u", std::process::id()));
+        export_native(&job, &anycubic_printer, &pm4u_path).unwrap();
+        let file = std::fs::File::open(&pm4u_path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut layers = String::new();
+        std::io::Read::read_to_string(
+            &mut archive.by_name("layers_controller.conf").unwrap(),
+            &mut layers,
+        )
+        .unwrap();
+        let layers: serde_json::Value = serde_json::from_str(&layers).unwrap();
+        drop(archive);
+        std::fs::remove_file(&pm4u_path).unwrap();
+        let paras = layers["paras"].as_array().unwrap();
+        assert!((paras[0]["layer_thickness"].as_f64().unwrap() - 0.1).abs() < 1e-6);
+        assert!((paras[2]["layer_thickness"].as_f64().unwrap() - 0.2).abs() < 1e-6);
+        assert!((paras[2]["layer_minheight"].as_f64().unwrap() - 0.2).abs() < 1e-6);
+        assert_eq!(paras[1]["exposure_time"], 9.0);
+        assert_eq!(paras[1]["light_pwm"], 120);
+        assert!((paras[2]["wait_time_after_cure"].as_f64().unwrap() - 0.4).abs() < 1e-6);
+        assert_eq!(paras[2]["zup_height2"], 1.5);
+    }
+
+    #[test]
+    fn cbddlp_rejects_advanced_motion_instead_of_dropping_it() {
+        let mut printer = small_printer();
+        printer.file_format = "cbddlp".into();
+        printer.format_version = None;
+        printer.encryption_required = None;
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.layer_height_mm = 0.1;
+        settings.rest_before_lift_s = 1.0;
+        let mut scene = Scene::default();
+        scene.add_model("Cube".into(), None, cube(), [30.0, 30.0]);
+        let job = slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "lumislice-unsupported-advanced-{}.cbddlp",
+            std::process::id()
+        ));
+        let error = export_native(&job, &printer, &path).unwrap_err();
+        assert!(error.contains("does not support"));
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn blur_is_applied_to_layer_pixels() {
         let mut image = lumislice_core::LayerImage {
             width: 5,
@@ -631,30 +821,6 @@ mod tests {
         transform.position[0] = -20.0;
         scene.set_transform(id, transform).unwrap();
         assert!(slice_models(scene.models(), &printer.machine_profile(), &settings).is_err());
-    }
-
-    #[test]
-    fn view_geometry_and_sliced_output_share_xyz_and_resolution() {
-        let printer = small_printer();
-        let machine = printer.machine_profile();
-        let view = crate::viewport::ViewGeometry::from(&machine);
-        let settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
-        let mut scene = Scene::default();
-        scene.add_model(
-            "Cube".into(),
-            None,
-            cube(),
-            [printer.display_mm_x, printer.display_mm_y],
-        );
-        let job = slice_models(scene.models(), &machine, &settings).unwrap();
-
-        assert_eq!(view.plate, [job.display_mm.0, job.display_mm.1]);
-        assert_eq!(view.build_height_mm, job.machine_z_mm);
-        assert_eq!(view.resolution, job.resolution);
-        assert!(job
-            .layers
-            .iter()
-            .all(|layer| (layer.image.width, layer.image.height) == view.resolution));
     }
 
     #[test]

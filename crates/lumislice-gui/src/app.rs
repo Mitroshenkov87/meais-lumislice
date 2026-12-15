@@ -2,7 +2,7 @@ use crate::analysis::{FaceHighlight, HighlightMap};
 use crate::custom_printer::CustomPrinterProfile;
 use crate::i18n::{Language, Text};
 use crate::layer_preview::LayerSelection;
-use crate::print_settings::{PrintSettings, ProjectPrintProfile};
+use crate::print_settings::{LayerEdit, PrintSettings, ProjectPrintProfile, VariableLayerHeight};
 use crate::scene::{ModelId, Scene, SceneModel};
 use crate::tools::{
     Command, ToolbarTool, ViewMode, TOOLBAR_GROUPS, TOOLBAR_GROUP_SIZES, VIEWPORT_TOOLS,
@@ -26,6 +26,8 @@ enum Operation {
     Supports,
     Slice,
     Export,
+    Calibration,
+    Network,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,6 +60,19 @@ enum WorkerResult {
         bytes: usize,
         path: PathBuf,
     },
+    CalibrationExported {
+        files: usize,
+        path: PathBuf,
+    },
+    NetworkDiscovered {
+        printers: Vec<crate::network::DiscoveredPrinter>,
+    },
+    NetworkStatus {
+        status: crate::network::PrinterStatus,
+    },
+    NetworkUploaded {
+        receipt: crate::network::UploadReceipt,
+    },
     Failed {
         error: String,
     },
@@ -75,6 +90,22 @@ pub struct LumisliceApp {
     custom_profiles_path: Option<PathBuf>,
     custom_printer_draft: CustomPrinterProfile,
     show_custom_printer: bool,
+    custom_resins: Vec<ResinProfile>,
+    custom_resins_path: Option<PathBuf>,
+    custom_resin_draft: ResinProfile,
+    custom_resin_original: Option<String>,
+    show_custom_resin: bool,
+    show_calibration: bool,
+    calibration_config: crate::calibration::CalibrationConfig,
+    calibration_exposures: String,
+    calibration_output: Option<PathBuf>,
+    show_network: bool,
+    network_printer_id: String,
+    network_printer_name: String,
+    network_address: String,
+    network_port: u16,
+    network_discovery_port: u16,
+    network_status: String,
     rotate_flyout_open: bool,
     out_of_bounds: Vec<ModelId>,
     resins: Vec<ResinProfile>,
@@ -132,6 +163,8 @@ pub struct LumisliceApp {
     close_prompt: bool,
     allow_close: bool,
     last_title: std::cell::RefCell<String>,
+    preferences_dir: Option<PathBuf>,
+    last_saved_preferences: crate::recent::Preferences,
 }
 
 impl LumisliceApp {
@@ -139,6 +172,11 @@ impl LumisliceApp {
         cc: &eframe::CreationContext<'_>,
         initial_model: Option<PathBuf>,
     ) -> Result<Self, String> {
+        let preferences_dir = crate::recent::config_dir();
+        let preferences = preferences_dir
+            .as_deref()
+            .map(crate::recent::load_preferences)
+            .unwrap_or_default();
         let database = PrinterDatabase::built_in().map_err(|error| error.to_string())?;
         let mut printers = database.printers().to_vec();
         let custom_profiles_path = custom_printer::profiles_path();
@@ -150,18 +188,58 @@ impl LumisliceApp {
             printers.push(profile.printer()?);
         }
         let resin_database = ResinDatabase::built_in().map_err(|error| error.to_string())?;
-        let resins = resin_database.profiles().to_vec();
-        let selected_printer = printers
-            .iter()
-            .position(|printer| printer.id == "elegoo-mars-3-pro")
+        let custom_resins_path = crate::custom_resin::profiles_path();
+        let custom_resins = match custom_resins_path.as_deref() {
+            Some(path) => crate::custom_resin::load(path)?,
+            None => Vec::new(),
+        };
+        let mut resins = resin_database.profiles().to_vec();
+        resins.extend(custom_resins.iter().cloned());
+        let selected_printer = preferences
+            .printer_id
+            .as_deref()
+            .and_then(|id| printers.iter().position(|printer| printer.id == id))
+            .or_else(|| {
+                printers
+                    .iter()
+                    .position(|printer| printer.id == "elegoo-mars-3-pro")
+            })
             .unwrap_or(0);
-        let selected_resin = resins
-            .iter()
-            .position(|resin| resin.matches_printer(&printers[selected_printer]));
-        let print_profile = ProjectPrintProfile::new(
-            &printers[selected_printer],
-            selected_resin.map(|index| &resins[index]),
-        );
+        let selected_resin = preferences
+            .resin_id
+            .as_deref()
+            .and_then(|id| resins.iter().position(|resin| resin.id == id))
+            .or_else(|| {
+                resins
+                    .iter()
+                    .position(|resin| resin.matches_printer(&printers[selected_printer]))
+            });
+        let print_profile = preferences
+            .print_settings
+            .clone()
+            .map(|settings| {
+                ProjectPrintProfile::from_parts(
+                    &printers[selected_printer],
+                    selected_resin.map(|index| resins[index].id.clone()),
+                    settings,
+                )
+            })
+            .unwrap_or_else(|| {
+                ProjectPrintProfile::new(
+                    &printers[selected_printer],
+                    selected_resin.map(|index| &resins[index]),
+                )
+            });
+        let mut custom_resin_draft = selected_resin
+            .map(|index| resins[index].clone())
+            .unwrap_or_else(|| {
+                crate::custom_resin::profile_from_settings(
+                    "Custom resin".into(),
+                    print_profile.settings(),
+                )
+            });
+        custom_resin_draft.id = "Custom resin".into();
+        custom_resin_draft.machine_count = 1;
         let mut vendors: Vec<String> = printers
             .iter()
             .map(|printer| printer.vendor.clone())
@@ -179,12 +257,28 @@ impl LumisliceApp {
             printers[selected_printer].display_mm_y,
         ];
         let mut app = Self {
-            language: Language::default(),
+            language: preferences.language,
             printers,
             custom_profiles,
             custom_profiles_path,
             custom_printer_draft: CustomPrinterProfile::default(),
             show_custom_printer: false,
+            custom_resins,
+            custom_resins_path,
+            custom_resin_draft,
+            custom_resin_original: None,
+            show_custom_resin: false,
+            show_calibration: false,
+            calibration_config: crate::calibration::CalibrationConfig::default(),
+            calibration_exposures: "1.5, 2.0, 2.5, 3.0, 3.5".into(),
+            calibration_output: None,
+            show_network: false,
+            network_printer_id: "compatible-printer".into(),
+            network_printer_name: "HTTP JSON v1 printer".into(),
+            network_address: "127.0.0.1".into(),
+            network_port: 8080,
+            network_discovery_port: 30000,
+            network_status: String::new(),
             rotate_flyout_open: false,
             out_of_bounds: Vec::new(),
             resins,
@@ -195,15 +289,22 @@ impl LumisliceApp {
             selected_vendor: 0,
             print_profile,
             scene: Scene::default(),
-            slice_scope: SliceScope::default(),
+            slice_scope: if preferences.slice_active_only {
+                SliceScope::Active
+            } else {
+                SliceScope::All
+            },
             transform_edit_active: false,
             transform_mode: viewport::GizmoMode::default(),
             gizmo_state: viewport::GizmoState::default(),
-            panels: layout::EditorPanels::default(),
-            wall_thickness: 2.0,
-            drain: true,
-            drain_diameter: 5.0,
-            support_level: SupportLevel::Medium,
+            panels: preferences.panels,
+            wall_thickness: preferences.wall_thickness,
+            drain: preferences.drain,
+            drain_diameter: preferences.drain_diameter,
+            support_level: preferences
+                .support_level
+                .parse()
+                .unwrap_or(SupportLevel::Medium),
             manual_supports: false,
             selected_support: None,
             job: None,
@@ -217,10 +318,9 @@ impl LumisliceApp {
             mini_view: None,
             mini_texture: None,
             mini_texture_number: None,
-            overhangs_enabled: true,
-            auto_orient_on_import: crate::recent::config_dir()
-                .map_or(true, |dir| crate::recent::load_auto_orient_on_import(&dir)),
-            overhang_angle_degrees: 45.0,
+            overhangs_enabled: preferences.overhangs_enabled,
+            auto_orient_on_import: preferences.auto_orient_on_import,
+            overhang_angle_degrees: preferences.overhang_angle_degrees,
             overhang_highlights: Arc::new(HighlightMap::new()),
             highlight_revision: 0,
             highlight_dirty: false,
@@ -234,7 +334,7 @@ impl LumisliceApp {
             busy: None,
             slice_progress: None,
             worker_rx: None,
-            status: Text::Ready.get(Language::default()).to_owned(),
+            status: Text::Ready.get(preferences.language).to_owned(),
             status_is_error: false,
             project_path: None,
             saved_revision: 0,
@@ -245,6 +345,8 @@ impl LumisliceApp {
             close_prompt: false,
             allow_close: false,
             last_title: std::cell::RefCell::new(String::new()),
+            preferences_dir,
+            last_saved_preferences: preferences,
         };
         if let Some(path) = initial_model {
             app.load_path(path)?;
@@ -254,6 +356,44 @@ impl LumisliceApp {
 
     fn t(&self, text: Text) -> &'static str {
         text.get(self.language)
+    }
+
+    fn preference_snapshot(&self) -> crate::recent::Preferences {
+        crate::recent::Preferences {
+            auto_orient_on_import: self.auto_orient_on_import,
+            language: self.language,
+            panels: self.panels,
+            printer_id: Some(self.printer().id.clone()),
+            resin_id: self
+                .selected_resin
+                .map(|index| self.resins[index].id.clone()),
+            print_settings: Some(self.print_profile.settings().clone()),
+            wall_thickness: self.wall_thickness,
+            drain: self.drain,
+            drain_diameter: self.drain_diameter,
+            support_level: match self.support_level {
+                SupportLevel::Light => "light",
+                SupportLevel::Medium => "medium",
+                SupportLevel::Heavy => "heavy",
+            }
+            .into(),
+            overhangs_enabled: self.overhangs_enabled,
+            overhang_angle_degrees: self.overhang_angle_degrees,
+            slice_active_only: self.slice_scope == SliceScope::Active,
+        }
+    }
+
+    fn persist_preferences(&mut self) {
+        let snapshot = self.preference_snapshot();
+        if snapshot == self.last_saved_preferences {
+            return;
+        }
+        self.last_saved_preferences = snapshot.clone();
+        if let Some(dir) = &self.preferences_dir {
+            if let Err(error) = crate::recent::save_preferences(dir, &snapshot) {
+                crate::logging::log(&format!("preference save failed: {error}"));
+            }
+        }
     }
 
     fn printer(&self) -> &Printer {
@@ -284,11 +424,16 @@ impl LumisliceApp {
     }
 
     fn reset_print_settings(&mut self) {
+        let before = self.print_profile.settings().clone();
         self.print_profile = ProjectPrintProfile::new(
             self.printer(),
             self.selected_resin.map(|index| &self.resins[index]),
         );
-        self.invalidate_job_for_settings();
+        if settings_change_requires_new_layers(&before, self.print_profile.settings()) {
+            self.invalidate_job();
+        } else {
+            self.invalidate_job_for_settings();
+        }
     }
 
     fn invalidate_job_for_settings(&mut self) {
@@ -1178,6 +1323,45 @@ impl LumisliceApp {
                 );
                 self.status_is_error = false;
             }
+            WorkerResult::CalibrationExported { files, path } => {
+                self.status = format!(
+                    "{}: {files} · {}",
+                    self.t(Text::CalibrationDone),
+                    display_path(&path)
+                );
+                self.status_is_error = false;
+            }
+            WorkerResult::NetworkDiscovered { printers } => {
+                if let Some(printer) = printers.first() {
+                    self.network_printer_id = printer.descriptor.id.clone();
+                    self.network_printer_name = printer.descriptor.name.clone();
+                    self.network_address = printer.address.clone();
+                    self.network_port = printer.port;
+                    self.network_status = printer.descriptor.name.clone();
+                } else {
+                    self.network_status = self.t(Text::NetworkNoPrinters).to_owned();
+                }
+            }
+            WorkerResult::NetworkStatus { status } => {
+                self.network_status = format!(
+                    "{} · {} · {}/{}",
+                    status.state,
+                    status.job.unwrap_or_default(),
+                    status.current_layer.unwrap_or(0),
+                    status.total_layers.unwrap_or(0)
+                );
+                if let Some(progress) = status.progress_percent {
+                    self.network_status.push_str(&format!(" · {progress:.1}%"));
+                }
+            }
+            WorkerResult::NetworkUploaded { receipt } => {
+                self.network_status = format!(
+                    "{}: {} {}",
+                    self.t(Text::NetworkUploadDone),
+                    receipt.id.unwrap_or_default(),
+                    receipt.state.unwrap_or_default()
+                );
+            }
             WorkerResult::Failed { error } => self.set_error(error),
             WorkerResult::SliceProgress { .. } => unreachable!(),
         }
@@ -1343,18 +1527,8 @@ impl LumisliceApp {
                     );
                     ui.separator();
                     let auto_orient = self.t(Text::AutoOrientOnImport);
-                    if ui
-                        .checkbox(&mut self.auto_orient_on_import, auto_orient)
-                        .on_hover_text(self.t(Text::AutoOrientOnImportHint))
-                        .changed()
-                    {
-                        if let Some(dir) = crate::recent::config_dir() {
-                            let _ = crate::recent::save_auto_orient_on_import(
-                                &dir,
-                                self.auto_orient_on_import,
-                            );
-                        }
-                    }
+                    ui.checkbox(&mut self.auto_orient_on_import, auto_orient)
+                        .on_hover_text(self.t(Text::AutoOrientOnImportHint));
                     ui.separator();
                     ui.menu_button(self.t(Text::Language), |ui| {
                         let previous_language = self.language;
@@ -2007,6 +2181,20 @@ impl LumisliceApp {
             };
             self.show_custom_printer = true;
         }
+        ui.horizontal(|ui| {
+            if theme::secondary_button(ui, self.t(Text::Calibration), self.busy.is_none(), None)
+                .on_hover_text(self.t(Text::CalibrationHint))
+                .clicked()
+            {
+                self.show_calibration = true;
+            }
+            if theme::secondary_button(ui, self.t(Text::NetworkPrinting), self.busy.is_none(), None)
+                .on_hover_text(self.t(Text::NetworkPrintingHint))
+                .clicked()
+            {
+                self.show_network = true;
+            }
+        });
     }
 
     fn save_custom_printer(&mut self) {
@@ -2126,6 +2314,104 @@ impl LumisliceApp {
         }
     }
 
+    fn save_custom_resin(&mut self) {
+        let mut profile = self.custom_resin_draft.clone();
+        profile.id = profile.id.trim().to_owned();
+        profile.machine_count = 1;
+        if profile.id.is_empty() {
+            self.set_error("Custom resin name must not be empty".into());
+            return;
+        }
+        let is_custom = self
+            .custom_resins
+            .iter()
+            .any(|resin| resin.id == profile.id);
+        let is_original = self.custom_resin_original.as_deref() == Some(profile.id.as_str());
+        if self.resins.iter().any(|resin| resin.id == profile.id) && !is_custom && !is_original {
+            self.set_error("A built-in resin already uses this name".into());
+            return;
+        }
+        let mut customs = self.custom_resins.clone();
+        if let Some(original) = &self.custom_resin_original {
+            customs.retain(|resin| &resin.id != original);
+        }
+        if let Err(error) = crate::custom_resin::upsert(&mut customs, profile.clone()) {
+            self.set_error(error);
+            return;
+        }
+        let Some(path) = &self.custom_resins_path else {
+            self.set_error("The user configuration directory is unavailable".into());
+            return;
+        };
+        if let Err(error) = crate::custom_resin::save(path, &customs) {
+            self.set_error(error);
+            return;
+        }
+        let built_in_count = self.resins.len() - self.custom_resins.len();
+        self.resins.truncate(built_in_count);
+        self.resins.extend(customs.iter().cloned());
+        self.custom_resins = customs;
+        self.selected_resin = self.resins.iter().position(|resin| resin.id == profile.id);
+        self.custom_resin_original = None;
+        self.show_custom_resin = false;
+        self.reset_print_settings();
+        self.status = self.t(Text::CustomResinSaved).to_owned();
+        self.status_is_error = false;
+    }
+
+    fn custom_resin_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.show_custom_resin {
+            return;
+        }
+        let mut open = self.show_custom_resin;
+        let mut draft = self.custom_resin_draft.clone();
+        let mut save = false;
+        egui::Window::new(self.t(Text::CustomResin))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ui, |ui| {
+                layout::property_grid(ui, "custom-resin-grid", |ui| {
+                    ui.label(self.t(Text::Resin));
+                    layout::property_cell(ui, |ui| {
+                        ui.text_edit_singleline(&mut draft.id);
+                    });
+                    ui.end_row();
+                    for (label, value) in [
+                        (self.t(Text::Exposure), &mut draft.exposure_s),
+                        (self.t(Text::BottomExposure), &mut draft.bottom_exposure_s),
+                        (self.t(Text::LiftHeight), &mut draft.lift_height_mm),
+                        (self.t(Text::LiftSpeed), &mut draft.lift_speed_mm_min),
+                        (self.t(Text::RetractSpeed), &mut draft.retract_speed_mm_min),
+                        (self.t(Text::ResinDensity), &mut draft.resin_density_g_ml),
+                    ] {
+                        ui.label(label);
+                        layout::property_cell(ui, |ui| {
+                            ui.add(egui::DragValue::new(value).speed(0.1).range(0.0..=10000.0));
+                        });
+                        ui.end_row();
+                    }
+                    ui.label(self.t(Text::ResinCostPerKg));
+                    layout::property_cell(ui, |ui| {
+                        ui.add(
+                            egui::DragValue::new(&mut draft.resin_cost_per_kg)
+                                .speed(1.0)
+                                .range(0.0..=1_000_000.0),
+                        );
+                    });
+                    ui.end_row();
+                });
+                if theme::primary_button(ui, self.t(Text::SaveCustomResin), true, None).clicked() {
+                    save = true;
+                }
+            });
+        self.show_custom_resin = open;
+        self.custom_resin_draft = draft;
+        if save {
+            self.save_custom_resin();
+        }
+    }
+
     fn printer_controls(&mut self, ui: &mut egui::Ui) {
         let all_vendors = self.t(Text::AllVendors);
         let vendor_name = if self.selected_vendor == 0 {
@@ -2205,6 +2491,28 @@ impl LumisliceApp {
             });
             ui.end_row();
         });
+        if theme::secondary_button(ui, self.t(Text::CustomResin), self.busy.is_none(), None)
+            .on_hover_text(self.t(Text::CustomResinHint))
+            .clicked()
+        {
+            if let Some(profile) = self.selected_resin.map(|index| self.resins[index].clone()) {
+                if self
+                    .custom_resins
+                    .iter()
+                    .any(|custom| custom.id == profile.id)
+                {
+                    self.custom_resin_original = Some(profile.id.clone());
+                    self.custom_resin_draft = profile;
+                } else {
+                    self.custom_resin_original = None;
+                    self.custom_resin_draft = crate::custom_resin::profile_from_settings(
+                        "Custom resin".into(),
+                        self.print_profile.settings(),
+                    );
+                }
+            }
+            self.show_custom_resin = true;
+        }
         if previous_vendor != self.selected_vendor {
             let visible = self.visible_printers();
             if !visible.contains(&self.selected_printer) {
@@ -2334,6 +2642,72 @@ impl LumisliceApp {
                 );
                 float_print_field(
                     ui,
+                    self.t(Text::RestBeforeLift),
+                    &mut settings.rest_before_lift_s,
+                    0.0..=crate::print_settings::MAX_LIGHT_OFF_DELAY_S,
+                    0.1,
+                    2,
+                    self.t(Text::RestBeforeLift),
+                );
+                float_print_field(
+                    ui,
+                    self.t(Text::RestAfterLift),
+                    &mut settings.rest_after_lift_s,
+                    0.0..=crate::print_settings::MAX_LIGHT_OFF_DELAY_S,
+                    0.1,
+                    2,
+                    self.t(Text::RestAfterLift),
+                );
+                float_print_field(
+                    ui,
+                    self.t(Text::LiftHeight2),
+                    &mut settings.lift_height_2_mm,
+                    0.0..=crate::print_settings::MAX_LIFT_HEIGHT_MM,
+                    0.1,
+                    2,
+                    self.t(Text::LiftHeight2),
+                );
+                float_print_field(
+                    ui,
+                    self.t(Text::LiftSpeed2),
+                    &mut settings.lift_speed_2_mm_min,
+                    0.0..=crate::print_settings::MAX_SPEED_MM_MIN,
+                    1.0,
+                    1,
+                    self.t(Text::LiftSpeed2),
+                );
+                float_print_field(
+                    ui,
+                    self.t(Text::RetractHeight2),
+                    &mut settings.retract_height_2_mm,
+                    0.0..=crate::print_settings::MAX_LIFT_HEIGHT_MM,
+                    0.1,
+                    2,
+                    self.t(Text::RetractHeight2),
+                );
+                float_print_field(
+                    ui,
+                    self.t(Text::RetractSpeed2),
+                    &mut settings.retract_speed_2_mm_min,
+                    0.0..=crate::print_settings::MAX_SPEED_MM_MIN,
+                    1.0,
+                    1,
+                    self.t(Text::RetractSpeed2),
+                );
+                ui.label(self.t(Text::LightPwm));
+                layout::property_value(
+                    ui,
+                    egui::DragValue::new(&mut settings.light_pwm).range(1..=255),
+                );
+                ui.end_row();
+                ui.label(self.t(Text::BottomLightPwm));
+                layout::property_value(
+                    ui,
+                    egui::DragValue::new(&mut settings.bottom_light_pwm).range(1..=255),
+                );
+                ui.end_row();
+                float_print_field(
+                    ui,
                     self.t(Text::ResinBottlePrice),
                     &mut settings.resin_bottle_price,
                     0.0..=1_000_000.0,
@@ -2368,6 +2742,7 @@ impl LumisliceApp {
                 });
                 ui.end_row();
             });
+            advanced_layer_controls(ui, settings, self.language);
             if theme::secondary_button(ui, self.t(Text::ResetPrintSettings), true, None)
                 .on_hover_text(self.t(Text::ResetPrintSettingsHint))
                 .clicked()
@@ -2378,8 +2753,16 @@ impl LumisliceApp {
         if reset {
             self.reset_print_settings();
         } else if before != edited {
+            let mut edited = edited;
+            edited.variable_layers.sort_by_key(|entry| entry.from_layer);
+            edited.layer_edits.sort_by_key(|edit| edit.layer);
+            let requires_new_layers = settings_change_requires_new_layers(&before, &edited);
             *self.print_profile.settings_mut() = edited;
-            self.invalidate_job_for_settings();
+            if requires_new_layers {
+                self.invalidate_job();
+            } else {
+                self.invalidate_job_for_settings();
+            }
         }
         ui.separator();
     }
@@ -3102,6 +3485,281 @@ impl LumisliceApp {
             .collect()
     }
 
+    fn start_calibration(&mut self, ctx: &egui::Context) {
+        let Some(output) = self.calibration_output.clone() else {
+            self.set_error(self.t(Text::CalibrationOutput).into());
+            return;
+        };
+        let exposures = self
+            .calibration_exposures
+            .split(',')
+            .map(|value| {
+                value
+                    .trim()
+                    .parse::<f32>()
+                    .map_err(|_| self.t(Text::CalibrationExposures).to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>();
+        let exposures = match exposures {
+            Ok(exposures) => exposures,
+            Err(error) => {
+                self.set_error(error);
+                return;
+            }
+        };
+        let mut config = self.calibration_config.clone();
+        config.exposures_s = exposures;
+        let printer = self.printer().clone();
+        let settings = self.print_profile.settings().clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::calibration::write(&output, &printer, &settings, &config)
+                .map(|paths| WorkerResult::CalibrationExported {
+                    files: paths.len(),
+                    path: output,
+                })
+                .unwrap_or_else(|error| WorkerResult::Failed { error });
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.worker_rx = Some(receiver);
+        self.busy = Some(Operation::Calibration);
+        self.status = self.t(Text::Working).to_owned();
+        self.status_is_error = false;
+    }
+
+    fn calibration_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.show_calibration {
+            return;
+        }
+        let mut open = self.show_calibration;
+        let ctx = ui.ctx().clone();
+        let mut generate = false;
+        egui::Window::new(self.t(Text::Calibration))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ui, |ui| {
+                layout::property_grid(ui, "calibration-grid", |ui| {
+                    for (label, value) in [
+                        ("X, mm", &mut self.calibration_config.width_mm),
+                        ("Y, mm", &mut self.calibration_config.depth_mm),
+                        ("Z, mm", &mut self.calibration_config.height_mm),
+                    ] {
+                        ui.label(label);
+                        layout::property_cell(ui, |ui| {
+                            ui.add(egui::DragValue::new(value).range(0.1..=100.0).speed(0.5));
+                        });
+                        ui.end_row();
+                    }
+                    ui.label(self.t(Text::CalibrationExposures));
+                    layout::property_cell(ui, |ui| {
+                        ui.text_edit_singleline(&mut self.calibration_exposures);
+                    });
+                    ui.end_row();
+                    ui.label(self.t(Text::CalibrationOutput));
+                    layout::property_cell(ui, |ui| {
+                        let label = self
+                            .calibration_output
+                            .as_deref()
+                            .map(display_path)
+                            .unwrap_or_else(|| "-".into());
+                        if ui.button(label).clicked() {
+                            self.calibration_output = rfd::FileDialog::new().pick_folder();
+                        }
+                    });
+                    ui.end_row();
+                });
+                if theme::primary_button(
+                    ui,
+                    self.t(Text::GenerateCalibration),
+                    self.busy.is_none() && self.calibration_output.is_some(),
+                    None,
+                )
+                .clicked()
+                {
+                    generate = true;
+                }
+            });
+        self.show_calibration = open;
+        if generate {
+            self.start_calibration(&ctx);
+        }
+    }
+
+    fn network_descriptor(&self) -> crate::network::NetworkPrinterDescriptor {
+        crate::network::NetworkPrinterDescriptor::http_json_v1(
+            self.network_printer_id.clone(),
+            self.network_printer_name.clone(),
+        )
+    }
+
+    fn start_network_discovery(&mut self, ctx: &egui::Context) {
+        let address = self.network_address.clone();
+        let port = self.network_discovery_port;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::network::discover(&address, port, Duration::from_millis(800))
+                .map(|printers| WorkerResult::NetworkDiscovered { printers })
+                .unwrap_or_else(|error| WorkerResult::Failed {
+                    error: error.to_string(),
+                });
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.worker_rx = Some(receiver);
+        self.busy = Some(Operation::Network);
+    }
+
+    fn start_network_status(&mut self, ctx: &egui::Context) {
+        let descriptor = self.network_descriptor();
+        let address = self.network_address.clone();
+        let port = self.network_port;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::network::connect(descriptor, address, port)
+                .and_then(|printer| printer.status())
+                .map(|status| WorkerResult::NetworkStatus { status })
+                .unwrap_or_else(|error| WorkerResult::Failed {
+                    error: error.to_string(),
+                });
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.worker_rx = Some(receiver);
+        self.busy = Some(Operation::Network);
+    }
+
+    fn start_network_upload(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.job.clone() else {
+            return;
+        };
+        let descriptor = self.network_descriptor();
+        let address = self.network_address.clone();
+        let port = self.network_port;
+        let machine = self.printer().clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let client = crate::network::connect(descriptor, address, port)?;
+                let unique = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|error| std::io::Error::other(error.to_string()))?
+                    .as_nanos();
+                let path = std::env::temp_dir().join(format!(
+                    "lumislice-network-{}-{unique}.{}",
+                    std::process::id(),
+                    engine::OutputFormat::native(&machine).extension()
+                ));
+                engine::export_native(&job, &machine, &path)
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
+                let result = crate::network::upload_file(client.as_ref(), &path);
+                let _ = std::fs::remove_file(path);
+                result.map(|receipt| WorkerResult::NetworkUploaded { receipt })
+            })()
+            .unwrap_or_else(|error: crate::network::NetworkError| {
+                WorkerResult::Failed {
+                    error: error.to_string(),
+                }
+            });
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.worker_rx = Some(receiver);
+        self.busy = Some(Operation::Network);
+    }
+
+    fn network_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.show_network {
+            return;
+        }
+        let mut open = self.show_network;
+        let ctx = ui.ctx().clone();
+        let mut action = None;
+        egui::Window::new(self.t(Text::NetworkPrinting))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.label(RichText::new(self.t(Text::NetworkPrintingHint)).color(theme::MUTED));
+                layout::property_grid(ui, "network-grid", |ui| {
+                    ui.label(self.t(Text::NetworkPrinterId));
+                    layout::property_cell(ui, |ui| {
+                        ui.text_edit_singleline(&mut self.network_printer_id);
+                    });
+                    ui.end_row();
+                    ui.label(self.t(Text::PrinterName));
+                    layout::property_cell(ui, |ui| {
+                        ui.text_edit_singleline(&mut self.network_printer_name);
+                    });
+                    ui.end_row();
+                    ui.label(self.t(Text::NetworkHost));
+                    layout::property_cell(ui, |ui| {
+                        ui.text_edit_singleline(&mut self.network_address);
+                    });
+                    ui.end_row();
+                    ui.label(self.t(Text::NetworkPort));
+                    layout::property_cell(ui, |ui| {
+                        ui.add(egui::DragValue::new(&mut self.network_port).range(1..=65535));
+                        ui.add(
+                            egui::DragValue::new(&mut self.network_discovery_port)
+                                .range(1..=65535)
+                                .prefix("UDP "),
+                        );
+                    });
+                    ui.end_row();
+                    ui.label(self.t(Text::NetworkProtocol));
+                    layout::property_cell(ui, |ui| {
+                        ui.label("HTTP JSON v1");
+                    });
+                    ui.end_row();
+                });
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            self.busy.is_none(),
+                            egui::Button::new(self.t(Text::Discover)),
+                        )
+                        .clicked()
+                    {
+                        action = Some(0);
+                    }
+                    if ui
+                        .add_enabled(
+                            self.busy.is_none(),
+                            egui::Button::new(self.t(Text::Monitor)),
+                        )
+                        .clicked()
+                    {
+                        action = Some(1);
+                    }
+                    if ui
+                        .add_enabled(
+                            self.busy.is_none() && self.job.is_some(),
+                            egui::Button::new(self.t(Text::Upload)),
+                        )
+                        .clicked()
+                    {
+                        action = Some(2);
+                    }
+                });
+                if !self.network_status.is_empty() {
+                    ui.label(RichText::new(&self.network_status).color(theme::TEXT));
+                }
+            });
+        self.show_network = open;
+        match action {
+            Some(0) => self.start_network_discovery(&ctx),
+            Some(1) => self.start_network_status(&ctx),
+            Some(2) => self.start_network_upload(&ctx),
+            _ => {}
+        }
+    }
+
     fn about(&mut self, ui: &mut egui::Ui) {
         if !self.show_about {
             return;
@@ -3279,7 +3937,11 @@ impl eframe::App for LumisliceApp {
             self.viewport_toolbar(ui, viewport_rect);
         });
         self.custom_printer_dialog(ui);
+        self.custom_resin_dialog(ui);
+        self.calibration_dialog(ui);
+        self.network_dialog(ui);
         self.about(ui);
+        self.persist_preferences();
     }
 }
 
@@ -3415,6 +4077,111 @@ fn vector_fields(
         }
     });
     changed
+}
+
+fn settings_change_requires_new_layers(before: &PrintSettings, after: &PrintSettings) -> bool {
+    before.layer_height_mm != after.layer_height_mm
+        || before.variable_layers != after.variable_layers
+        || before.anti_alias_level != after.anti_alias_level
+        || before.blur_level != after.blur_level
+}
+
+fn advanced_layer_controls(ui: &mut egui::Ui, settings: &mut PrintSettings, language: Language) {
+    ui.separator();
+    ui.label(RichText::new(Text::VariableLayers.get(language)).color(theme::TEXT));
+    let mut remove = None;
+    for (index, entry) in settings.variable_layers.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(Text::FromLayer.get(language));
+            ui.add(egui::DragValue::new(&mut entry.from_layer).range(1..=1_000_000));
+            ui.add(
+                egui::DragValue::new(&mut entry.layer_height_mm)
+                    .range(
+                        crate::print_settings::MIN_LAYER_HEIGHT_MM
+                            ..=crate::print_settings::MAX_LAYER_HEIGHT_MM,
+                    )
+                    .speed(0.005)
+                    .fixed_decimals(3),
+            );
+            if ui.small_button("-").clicked() {
+                remove = Some(index);
+            }
+        });
+    }
+    if let Some(index) = remove {
+        settings.variable_layers.remove(index);
+    }
+    if ui.button(Text::AddVariableLayer.get(language)).clicked() {
+        let from_layer = settings
+            .variable_layers
+            .last()
+            .map_or(1, |entry| entry.from_layer.saturating_add(1));
+        settings.variable_layers.push(VariableLayerHeight {
+            from_layer,
+            layer_height_mm: settings.layer_height_mm,
+        });
+    }
+    ui.label(RichText::new(Text::LayerEdits.get(language)).color(theme::TEXT));
+    let mut remove = None;
+    for (index, edit) in settings.layer_edits.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(Text::LayerNumber.get(language));
+            ui.add(egui::DragValue::new(&mut edit.layer).range(1..=1_000_000));
+            let mut exposure_enabled = edit.exposure_s.is_some();
+            if ui
+                .checkbox(&mut exposure_enabled, Text::Exposure.get(language))
+                .changed()
+            {
+                edit.exposure_s = exposure_enabled.then_some(settings.exposure_s);
+            }
+            if exposure_enabled {
+                let mut exposure = edit.exposure_s.unwrap_or(settings.exposure_s);
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut exposure)
+                            .range(f32::EPSILON..=crate::print_settings::MAX_EXPOSURE_S)
+                            .speed(0.1),
+                    )
+                    .changed()
+                {
+                    edit.exposure_s = Some(exposure);
+                }
+            }
+            let mut pwm_enabled = edit.light_pwm.is_some();
+            if ui
+                .checkbox(&mut pwm_enabled, Text::LightPwm.get(language))
+                .changed()
+            {
+                edit.light_pwm = pwm_enabled.then_some(settings.light_pwm);
+            }
+            if pwm_enabled {
+                let mut pwm = edit.light_pwm.unwrap_or(settings.light_pwm);
+                if ui
+                    .add(egui::DragValue::new(&mut pwm).range(1..=255))
+                    .changed()
+                {
+                    edit.light_pwm = Some(pwm);
+                }
+            }
+            if ui.small_button("-").clicked() {
+                remove = Some(index);
+            }
+        });
+    }
+    if let Some(index) = remove {
+        settings.layer_edits.remove(index);
+    }
+    if ui.button(Text::AddLayerEdit.get(language)).clicked() {
+        let layer = settings
+            .layer_edits
+            .last()
+            .map_or(1, |edit| edit.layer.saturating_add(1));
+        settings.layer_edits.push(LayerEdit {
+            layer,
+            exposure_s: Some(settings.exposure_s),
+            light_pwm: None,
+        });
+    }
 }
 
 fn float_print_field(

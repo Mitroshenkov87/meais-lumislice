@@ -38,27 +38,76 @@ pub fn config_dir() -> Option<PathBuf> {
 
 const PREFERENCES_FILE: &str = "preferences.toml";
 
-#[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
-struct Preferences {
-    auto_orient_on_import: Option<bool>,
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Preferences {
+    pub auto_orient_on_import: bool,
+    pub language: crate::i18n::Language,
+    pub panels: crate::layout::EditorPanels,
+    pub printer_id: Option<String>,
+    pub resin_id: Option<String>,
+    pub print_settings: Option<crate::print_settings::PrintSettings>,
+    pub wall_thickness: f32,
+    pub drain: bool,
+    pub drain_diameter: f32,
+    pub support_level: String,
+    pub overhangs_enabled: bool,
+    pub overhang_angle_degrees: f32,
+    pub slice_active_only: bool,
 }
 
-/// Whether newly opened models are auto-oriented; on unless turned off.
-pub fn load_auto_orient_on_import(config_dir: &Path) -> bool {
-    std::fs::read_to_string(config_dir.join(PREFERENCES_FILE))
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            auto_orient_on_import: true,
+            language: crate::i18n::Language::default(),
+            panels: crate::layout::EditorPanels::default(),
+            printer_id: None,
+            resin_id: None,
+            print_settings: None,
+            wall_thickness: 2.0,
+            drain: true,
+            drain_diameter: 5.0,
+            support_level: "medium".into(),
+            overhangs_enabled: true,
+            overhang_angle_degrees: 45.0,
+            slice_active_only: false,
+        }
+    }
+}
+
+pub fn load_preferences(config_dir: &Path) -> Preferences {
+    let mut preferences = std::fs::read_to_string(config_dir.join(PREFERENCES_FILE))
         .ok()
         .and_then(|text| toml::from_str::<Preferences>(&text).ok())
-        .and_then(|preferences| preferences.auto_orient_on_import)
-        .unwrap_or(true)
+        .unwrap_or_default();
+    if preferences
+        .print_settings
+        .as_ref()
+        .is_some_and(|settings| settings.validate().is_err())
+    {
+        preferences.print_settings = None;
+    }
+    preferences
+}
+
+pub fn save_preferences(config_dir: &Path, preferences: &Preferences) -> Result<(), String> {
+    std::fs::create_dir_all(config_dir).map_err(|error| error.to_string())?;
+    let text = toml::to_string_pretty(preferences).map_err(|error| error.to_string())?;
+    let path = config_dir.join(PREFERENCES_FILE);
+    let temporary = config_dir.join("preferences.toml.tmp");
+    std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
+    std::fs::rename(temporary, path).map_err(|error| error.to_string())
+}
+
+pub fn load_auto_orient_on_import(config_dir: &Path) -> bool {
+    load_preferences(config_dir).auto_orient_on_import
 }
 
 pub fn save_auto_orient_on_import(config_dir: &Path, enabled: bool) -> Result<(), String> {
-    std::fs::create_dir_all(config_dir).map_err(|error| error.to_string())?;
-    let preferences = Preferences {
-        auto_orient_on_import: Some(enabled),
-    };
-    let text = toml::to_string(&preferences).map_err(|error| error.to_string())?;
-    std::fs::write(config_dir.join(PREFERENCES_FILE), text).map_err(|error| error.to_string())
+    let mut preferences = load_preferences(config_dir);
+    preferences.auto_orient_on_import = enabled;
+    save_preferences(config_dir, &preferences)
 }
 
 impl RecentFiles {
@@ -120,6 +169,59 @@ mod tests {
         save_auto_orient_on_import(&dir, true).unwrap();
         assert!(load_auto_orient_on_import(&dir));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn language_panels_and_print_preferences_round_trip_without_losing_auto_orient() {
+        let dir = std::env::temp_dir().join(format!(
+            "lumislice-full-prefs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let printer = lumislice_core::PrinterDatabase::built_in()
+            .unwrap()
+            .get("elegoo-mars-3-pro")
+            .unwrap()
+            .clone();
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.exposure_s = 4.25;
+        settings
+            .variable_layers
+            .push(crate::print_settings::VariableLayerHeight {
+                from_layer: 5,
+                layer_height_mm: 0.1,
+            });
+        let preferences = Preferences {
+            auto_orient_on_import: false,
+            language: crate::i18n::Language::English,
+            panels: crate::layout::EditorPanels {
+                right_open: false,
+                advanced_open: true,
+                exact_values_open: true,
+            },
+            printer_id: Some(printer.id.clone()),
+            resin_id: Some("Custom resin".into()),
+            print_settings: Some(settings),
+            wall_thickness: 2.4,
+            drain: false,
+            drain_diameter: 4.5,
+            support_level: "light".into(),
+            overhangs_enabled: false,
+            overhang_angle_degrees: 55.0,
+            slice_active_only: true,
+        };
+        save_preferences(&dir, &preferences).unwrap();
+        assert_eq!(load_preferences(&dir), preferences);
+        save_auto_orient_on_import(&dir, true).unwrap();
+        let restored = load_preferences(&dir);
+        assert!(restored.auto_orient_on_import);
+        assert_eq!(restored.language, crate::i18n::Language::English);
+        assert!(restored.panels.advanced_open);
+        assert_eq!(restored.print_settings.unwrap().exposure_s, 4.25);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

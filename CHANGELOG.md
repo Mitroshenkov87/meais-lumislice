@@ -2,6 +2,18 @@
 
 All notable changes to Lumislice are recorded here.
 
+## Unreleased
+
+### Print and workflow parity
+
+- Added persistent custom resin profiles and an editor for exposure, motion, density, and material cost.
+- Language, panel layout, printer/resin selection, print settings, hollowing, supports, and analysis preferences now persist across restarts.
+- Anti-aliasing level now controls a real subpixel sampling grid and produces matching grayscale output in the GUI and both headless front ends. CBDDLP remains limited to binary layers and reports unsupported advanced motion instead of dropping it.
+- Added variable layer heights, per-layer exposure/PWM edits, light PWM, rest delays, and two-stage motion. These settings reach sliced layers, print estimates, CTB v4/v5, and Anycubic archive output.
+- Added exposure calibration job generation with per-exposure native files and a JSON manifest.
+- Added an explicit HTTP JSON v1 printer interface with discovery, upload, and monitoring, available only for declared compatible printers. Local protocol mocks cover the network behavior; physical-printer validation is not claimed.
+- Extracted a shared headless workflow crate. The standalone CLI and GUI headless mode now use the same STL/OBJ/3MF/project import, scene preparation, slicing, settings, and export pipeline, with advanced CLI options and output-format controls.
+
 ## 10.11 — 2026-12-10
 
 First stable release.

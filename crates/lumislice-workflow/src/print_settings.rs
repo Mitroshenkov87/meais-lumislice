@@ -10,8 +10,28 @@ pub const MAX_SPEED_MM_MIN: f32 = 10_000.0;
 pub const MAX_LIGHT_OFF_DELAY_S: f32 = 600.0;
 pub const MAX_ANTI_ALIAS_LEVEL: u32 = 16;
 pub const MAX_BLUR_LEVEL: u32 = 16;
+pub const MAX_LAYER_EDITS: usize = 100_000;
 pub const DEFAULT_RESIN_BOTTLE_VOLUME_ML: f32 = 1000.0;
 pub const DEFAULT_RESIN_CURRENCY: &str = "USD";
+
+const fn default_light_pwm() -> u16 {
+    255
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VariableLayerHeight {
+    pub from_layer: u32,
+    pub layer_height_mm: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LayerEdit {
+    pub layer: u32,
+    pub exposure_s: Option<f32>,
+    pub light_pwm: Option<u16>,
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +50,26 @@ pub struct PrintSettings {
     pub light_off_delay_s: f32,
     pub anti_alias_level: u32,
     pub blur_level: u32,
+    #[serde(default)]
+    pub variable_layers: Vec<VariableLayerHeight>,
+    #[serde(default)]
+    pub layer_edits: Vec<LayerEdit>,
+    #[serde(default = "default_light_pwm")]
+    pub light_pwm: u16,
+    #[serde(default = "default_light_pwm")]
+    pub bottom_light_pwm: u16,
+    #[serde(default)]
+    pub rest_before_lift_s: f32,
+    #[serde(default)]
+    pub rest_after_lift_s: f32,
+    #[serde(default)]
+    pub lift_height_2_mm: f32,
+    #[serde(default)]
+    pub lift_speed_2_mm_min: f32,
+    #[serde(default)]
+    pub retract_height_2_mm: f32,
+    #[serde(default)]
+    pub retract_speed_2_mm_min: f32,
     pub resin_density_g_ml: f32,
     pub resin_bottle_price: f32,
     pub resin_bottle_volume_ml: f32,
@@ -88,6 +128,16 @@ impl PrintSettings {
             light_off_delay_s: defaults.default_light_off_delay_s.unwrap_or(0.5),
             anti_alias_level: 1,
             blur_level: 0,
+            variable_layers: Vec::new(),
+            layer_edits: Vec::new(),
+            light_pwm: default_light_pwm(),
+            bottom_light_pwm: default_light_pwm(),
+            rest_before_lift_s: 0.0,
+            rest_after_lift_s: 0.0,
+            lift_height_2_mm: 0.0,
+            lift_speed_2_mm_min: 0.0,
+            retract_height_2_mm: 0.0,
+            retract_speed_2_mm_min: 0.0,
             resin_density_g_ml,
             resin_bottle_price: resin_cost_per_kg * resin_density_g_ml,
             resin_bottle_volume_ml: DEFAULT_RESIN_BOTTLE_VOLUME_ML,
@@ -110,6 +160,13 @@ impl PrintSettings {
             lift_speed_mm_min: self.lift_speed_mm_min,
             retract_speed_mm_min: self.retract_speed_mm_min,
             light_off_delay_s: self.light_off_delay_s,
+            rest_before_lift_s: self.rest_before_lift_s,
+            rest_after_lift_s: self.rest_after_lift_s,
+            lift_height_2_mm: self.lift_height_2_mm,
+            lift_speed_2_mm_min: self.lift_speed_2_mm_min,
+            retract_height_2_mm: self.retract_height_2_mm,
+            retract_speed_2_mm_min: self.retract_speed_2_mm_min,
+            light_pwm: self.light_pwm,
         }
     }
 
@@ -120,32 +177,65 @@ impl PrintSettings {
             lift_speed_mm_min: self.bottom_lift_speed_mm_min,
             retract_speed_mm_min: self.bottom_retract_speed_mm_min,
             light_off_delay_s: self.light_off_delay_s,
+            light_pwm: self.bottom_light_pwm,
+            ..self.normal_params()
         }
+    }
+
+    pub fn layer_height_for(&self, one_based_index: u32) -> f32 {
+        self.variable_layers
+            .iter()
+            .filter(|entry| entry.from_layer <= one_based_index)
+            .max_by_key(|entry| entry.from_layer)
+            .map_or(self.layer_height_mm, |entry| entry.layer_height_mm)
     }
 
     pub fn params_for_layer(&self, one_based_index: u32) -> LayerParams {
         let bottom = self.bottom_params();
         let normal = self.normal_params();
-        if one_based_index <= self.bottom_layers {
-            return bottom;
+        let mut params = if one_based_index <= self.bottom_layers {
+            bottom
+        } else {
+            let transition_index = one_based_index - self.bottom_layers;
+            if transition_index > self.transition_layers {
+                normal
+            } else {
+                let fraction = transition_index as f32 / (self.transition_layers + 1) as f32;
+                LayerParams {
+                    exposure_s: bottom.exposure_s
+                        + (normal.exposure_s - bottom.exposure_s) * fraction,
+                    ..normal
+                }
+            }
+        };
+        if let Some(edit) = self
+            .layer_edits
+            .iter()
+            .find(|edit| edit.layer == one_based_index)
+        {
+            if let Some(exposure_s) = edit.exposure_s {
+                params.exposure_s = exposure_s;
+            }
+            if let Some(light_pwm) = edit.light_pwm {
+                params.light_pwm = light_pwm;
+            }
         }
-        let transition_index = one_based_index - self.bottom_layers;
-        if transition_index > self.transition_layers {
-            return normal;
-        }
-        let fraction = transition_index as f32 / (self.transition_layers + 1) as f32;
-        LayerParams {
-            exposure_s: bottom.exposure_s + (normal.exposure_s - bottom.exposure_s) * fraction,
-            ..normal
-        }
+        params
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_with_layer_height_limit(MAX_LAYER_HEIGHT_MM)
+    }
+
+    pub fn validate_with_layer_height_limit(&self, maximum_mm: f32) -> Result<(), String> {
+        if !maximum_mm.is_finite() || maximum_mm < MAX_LAYER_HEIGHT_MM {
+            return Err("layer height validation limit is invalid".into());
+        }
         validate_float(
             "layer height",
             self.layer_height_mm,
             MIN_LAYER_HEIGHT_MM,
-            MAX_LAYER_HEIGHT_MM,
+            maximum_mm,
         )?;
         validate_float("exposure", self.exposure_s, f32::EPSILON, MAX_EXPOSURE_S)?;
         validate_float(
@@ -189,6 +279,64 @@ impl PrintSettings {
         }
         if self.blur_level > MAX_BLUR_LEVEL {
             return Err(format!("blur level must be at most {MAX_BLUR_LEVEL}"));
+        }
+        let mut previous_from_layer = 0;
+        for entry in &self.variable_layers {
+            if entry.from_layer == 0 || entry.from_layer <= previous_from_layer {
+                return Err(
+                    "variable layer starts must be unique, sorted, and greater than zero".into(),
+                );
+            }
+            previous_from_layer = entry.from_layer;
+            validate_float(
+                "variable layer height",
+                entry.layer_height_mm,
+                MIN_LAYER_HEIGHT_MM,
+                maximum_mm,
+            )?;
+        }
+        if self.layer_edits.len() > MAX_LAYER_EDITS {
+            return Err(format!(
+                "layer edits must contain at most {MAX_LAYER_EDITS} entries"
+            ));
+        }
+        let mut edited_layers = std::collections::HashSet::new();
+        for edit in &self.layer_edits {
+            if edit.layer == 0 || !edited_layers.insert(edit.layer) {
+                return Err("layer edit numbers must be unique and greater than zero".into());
+            }
+            if let Some(exposure_s) = edit.exposure_s {
+                validate_float(
+                    "layer edit exposure",
+                    exposure_s,
+                    f32::EPSILON,
+                    MAX_EXPOSURE_S,
+                )?;
+            }
+            if edit.light_pwm.is_some_and(|pwm| !(1..=255).contains(&pwm)) {
+                return Err("layer edit light PWM must be between 1 and 255".into());
+            }
+        }
+        for (name, value) in [
+            ("rest before lift", self.rest_before_lift_s),
+            ("rest after lift", self.rest_after_lift_s),
+        ] {
+            validate_float(name, value, 0.0, MAX_LIGHT_OFF_DELAY_S)?;
+        }
+        for (name, value) in [
+            ("second lift height", self.lift_height_2_mm),
+            ("second retract height", self.retract_height_2_mm),
+        ] {
+            validate_float(name, value, 0.0, MAX_LIFT_HEIGHT_MM)?;
+        }
+        for (name, value) in [
+            ("second lift speed", self.lift_speed_2_mm_min),
+            ("second retract speed", self.retract_speed_2_mm_min),
+        ] {
+            validate_float(name, value, 0.0, MAX_SPEED_MM_MIN)?;
+        }
+        if !(1..=255).contains(&self.light_pwm) || !(1..=255).contains(&self.bottom_light_pwm) {
+            return Err("light PWM must be between 1 and 255".into());
         }
         validate_float("resin density", self.resin_density_g_ml, f32::EPSILON, 10.0)?;
         validate_float(
@@ -349,6 +497,64 @@ mod tests {
         assert!((settings.params_for_layer(3).exposure_s - 20.666_666).abs() < 0.0001);
         assert!((settings.params_for_layer(4).exposure_s - 11.333_333).abs() < 0.0001);
         assert_eq!(settings.params_for_layer(5).exposure_s, 2.0);
+    }
+
+    #[test]
+    fn advanced_layer_settings_apply_and_old_project_defaults_remain_compatible() {
+        let (printer, resin) = profiles();
+        let mut settings = PrintSettings::from_profiles(&printer, Some(&resin));
+        settings.variable_layers = vec![
+            VariableLayerHeight {
+                from_layer: 3,
+                layer_height_mm: 0.1,
+            },
+            VariableLayerHeight {
+                from_layer: 8,
+                layer_height_mm: 0.025,
+            },
+        ];
+        settings.layer_edits = vec![LayerEdit {
+            layer: 3,
+            exposure_s: Some(7.0),
+            light_pwm: Some(100),
+        }];
+        settings.light_pwm = 210;
+        settings.rest_before_lift_s = 0.3;
+        settings.rest_after_lift_s = 0.4;
+        settings.lift_height_2_mm = 2.0;
+        settings.lift_speed_2_mm_min = 50.0;
+        assert_eq!(settings.layer_height_for(1), settings.layer_height_mm);
+        assert_eq!(settings.layer_height_for(3), 0.1);
+        assert_eq!(settings.layer_height_for(8), 0.025);
+        let edited = settings.params_for_layer(3);
+        assert_eq!(edited.exposure_s, 7.0);
+        assert_eq!(edited.light_pwm, 100);
+        assert_eq!(edited.rest_before_lift_s, 0.3);
+        assert_eq!(edited.lift_height_2_mm, 2.0);
+        assert!(settings.validate().is_ok());
+
+        let mut json = serde_json::to_value(&settings).unwrap();
+        let object = json.as_object_mut().unwrap();
+        for field in [
+            "variable_layers",
+            "layer_edits",
+            "light_pwm",
+            "bottom_light_pwm",
+            "rest_before_lift_s",
+            "rest_after_lift_s",
+            "lift_height_2_mm",
+            "lift_speed_2_mm_min",
+            "retract_height_2_mm",
+            "retract_speed_2_mm_min",
+        ] {
+            object.remove(field);
+        }
+        let old: PrintSettings = serde_json::from_value(json).unwrap();
+        assert!(old.variable_layers.is_empty());
+        assert!(old.layer_edits.is_empty());
+        assert_eq!(old.light_pwm, 255);
+        assert_eq!(old.bottom_light_pwm, 255);
+        assert!(old.validate().is_ok());
     }
 
     #[test]

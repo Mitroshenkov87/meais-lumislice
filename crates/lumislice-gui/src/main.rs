@@ -1,28 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-mod analysis;
-mod app;
-mod branding;
-mod custom_printer;
-mod engine;
-mod headless;
-mod i18n;
-mod icons;
-mod layer_preview;
-mod layout;
-mod logging;
-mod mesh_io;
-mod mini_view;
-mod orient;
-mod print_settings;
-mod project;
-mod recent;
-mod scene;
-mod startup;
-mod theme;
-mod tools;
-mod viewport;
 
 use eframe::egui;
+use lumislice_gui::{app, branding, headless, logging, startup, theme};
 
 fn main() -> eframe::Result {
     logging::init();

@@ -366,15 +366,15 @@ fn write_layer_data_ex<W: Write>(
     let params = &layer.params;
     w.write_f32::<LittleEndian>(params.lift_height_mm)?;
     w.write_f32::<LittleEndian>(params.lift_speed_mm_min)?;
-    w.write_f32::<LittleEndian>(0.0)?; // lift height 2
-    w.write_f32::<LittleEndian>(0.0)?; // lift speed 2
+    w.write_f32::<LittleEndian>(params.lift_height_2_mm)?;
+    w.write_f32::<LittleEndian>(params.lift_speed_2_mm_min)?;
     w.write_f32::<LittleEndian>(params.retract_speed_mm_min)?;
-    w.write_f32::<LittleEndian>(0.0)?; // retract height 2
-    w.write_f32::<LittleEndian>(0.0)?; // retract speed 2
-    w.write_f32::<LittleEndian>(0.0)?; // rest before lift
-    w.write_f32::<LittleEndian>(0.0)?; // rest after lift
+    w.write_f32::<LittleEndian>(params.retract_height_2_mm)?;
+    w.write_f32::<LittleEndian>(params.retract_speed_2_mm_min)?;
+    w.write_f32::<LittleEndian>(params.rest_before_lift_s)?;
+    w.write_f32::<LittleEndian>(params.rest_after_lift_s)?;
     w.write_f32::<LittleEndian>(params.light_off_delay_s)?; // rest after retract
-    w.write_f32::<LittleEndian>(255.0)?; // light PWM
+    w.write_f32::<LittleEndian>(f32::from(params.light_pwm))?;
     Ok(())
 }
 
@@ -529,8 +529,8 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
     buf.write_u32::<LittleEndian>(print_params_off)?; // 0x54
     buf.write_u32::<LittleEndian>(PRINT_PARAMS_LEN)?; // 0x58
     buf.write_u32::<LittleEndian>(1)?; // 0x5C image group count (CTB = 1)
-    buf.write_u16::<LittleEndian>(255)?; // 0x60 light PWM
-    buf.write_u16::<LittleEndian>(255)?; // 0x62 bottom light PWM
+    buf.write_u16::<LittleEndian>(job.normal.light_pwm)?; // 0x60 light PWM
+    buf.write_u16::<LittleEndian>(job.bottom.light_pwm)?; // 0x62 bottom light PWM
     buf.write_u32::<LittleEndian>(0)?; // 0x64 encryption key (0 = unencrypted)
     buf.write_u32::<LittleEndian>(slicer_info_off)?; // 0x68
     buf.write_u32::<LittleEndian>(SLICER_INFO_LEN)?; // 0x6C
@@ -559,13 +559,13 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
 
     // 4. SlicerInfo block (0x4C packed bytes).
     debug_assert_eq!(buf.len() as u32, slicer_info_off);
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x00 bottom lift height 2
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x04 bottom lift speed 2
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x08 lift height 2
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x0C lift speed 2
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x10 retract height 2
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x14 retract speed 2
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x18 rest time after lift
+    buf.write_f32::<LittleEndian>(job.bottom.lift_height_2_mm)?; // 0x00 bottom lift height 2
+    buf.write_f32::<LittleEndian>(job.bottom.lift_speed_2_mm_min)?; // 0x04 bottom lift speed 2
+    buf.write_f32::<LittleEndian>(job.normal.lift_height_2_mm)?; // 0x08 lift height 2
+    buf.write_f32::<LittleEndian>(job.normal.lift_speed_2_mm_min)?; // 0x0C lift speed 2
+    buf.write_f32::<LittleEndian>(job.normal.retract_height_2_mm)?; // 0x10 retract height 2
+    buf.write_f32::<LittleEndian>(job.normal.retract_speed_2_mm_min)?; // 0x14 retract speed 2
+    buf.write_f32::<LittleEndian>(job.normal.rest_after_lift_s)?; // 0x18 rest time after lift
     buf.write_u32::<LittleEndian>(machine_name_off)?; // 0x1C
     buf.write_u32::<LittleEndian>(machine_name_size)?; // 0x20
     buf.write_u8(if job.anti_alias_level == 1 {
@@ -593,15 +593,15 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
     // 6. PrintParametersV4 (21 fields plus 380 reserved bytes).
     debug_assert_eq!(buf.len() as u32, print_params_v4_off);
     buf.write_f32::<LittleEndian>(job.bottom.retract_speed_mm_min)?; // 0x00
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x04 bottom retract speed 2
+    buf.write_f32::<LittleEndian>(job.bottom.retract_speed_2_mm_min)?; // 0x04 bottom retract speed 2
     buf.write_u32::<LittleEndian>(0)?; // 0x08 padding
     buf.write_f32::<LittleEndian>(4.0)?; // 0x0C observed constant 4
     buf.write_u32::<LittleEndian>(0)?; // 0x10 padding
     buf.write_f32::<LittleEndian>(4.0)?; // 0x14 observed constant 4
     buf.write_f32::<LittleEndian>(job.normal.light_off_delay_s)?; // 0x18 rest time after retract
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x1C rest time after lift
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x20 rest time before lift
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x24 bottom retract height 2
+    buf.write_f32::<LittleEndian>(job.normal.rest_after_lift_s)?; // 0x1C rest time after lift
+    buf.write_f32::<LittleEndian>(job.normal.rest_before_lift_s)?; // 0x20 rest time before lift
+    buf.write_f32::<LittleEndian>(job.bottom.retract_height_2_mm)?; // 0x24 bottom retract height 2
     buf.write_f32::<LittleEndian>(0.0)?; // 0x28 unknown
     buf.write_u32::<LittleEndian>(0)?; // 0x2C unknown
     buf.write_u32::<LittleEndian>(3)?; // 0x30 unknown 3 (inferred from observed output)
@@ -658,6 +658,7 @@ mod tests {
             lift_speed_mm_min: 60.0,
             retract_speed_mm_min: 150.0,
             light_off_delay_s: 0.5,
+            ..LayerParams::default()
         };
         let mut img = LayerImage::new(64, 64);
         for y in 20..40 {
