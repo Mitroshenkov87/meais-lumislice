@@ -2,6 +2,10 @@ use lumislice_core::{Error, Result};
 use lumislice_slice::{Mesh, Tri};
 use manifold_rust::{linalg::Vec3, manifold::Manifold, types::Error as ManifoldError};
 
+mod infill;
+
+pub use infill::{hollow_with_options, HollowingOptions};
+
 pub const DEFAULT_WALL_THICKNESS_MM: f32 = 2.0;
 pub const DEFAULT_DRAIN_HOLE_DIAMETER_MM: f32 = 5.0;
 pub const DEFAULT_INFILL_DENSITY_PERCENT: f32 = 30.0;
@@ -23,10 +27,47 @@ impl DrainHole {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DirectedDrainHole {
+    pub center: [f32; 3],
+    pub direction: [f32; 3],
+    pub length_mm: f32,
+}
+
+impl DirectedDrainHole {
+    pub fn new(center: [f32; 3], direction: [f32; 3], length_mm: f32) -> Self {
+        Self {
+            center,
+            direction,
+            length_mm,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cavity {
+    pub triangle_indices: Vec<usize>,
+    pub lowest_point: [f32; 3],
+    pub volume_ml: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SuctionAnalysis {
+    pub sealed_cavities: Vec<Cavity>,
+}
+
+impl SuctionAnalysis {
+    pub fn has_suction_risk(&self) -> bool {
+        !self.sealed_cavities.is_empty()
+    }
+}
+
 #[derive(Debug)]
 struct SurfaceComponent {
     signed_volume: f64,
     lowest: [f32; 3],
+    triangle_indices: Vec<usize>,
+    closed: bool,
 }
 
 fn surface_components(mesh: &Mesh) -> Vec<SurfaceComponent> {
@@ -66,7 +107,9 @@ fn surface_components(mesh: &Mesh) -> Vec<SurfaceComponent> {
         visited[start] = true;
         let mut signed_volume = 0.0;
         let mut lowest = [f32::INFINITY; 3];
+        let mut triangle_indices = Vec::new();
         while let Some(triangle_index) = queue.pop_front() {
+            triangle_indices.push(triangle_index);
             let triangle = triangles[triangle_index];
             let [a, b, c] = triangle.map(|index| vertices[index as usize].map(f64::from));
             signed_volume += (a[0] * (b[1] * c[2] - b[2] * c[1])
@@ -86,18 +129,33 @@ fn surface_components(mesh: &Mesh) -> Vec<SurfaceComponent> {
                 }
             }
         }
+        let mut edges = std::collections::BTreeMap::<[u32; 2], usize>::new();
+        for &triangle_index in &triangle_indices {
+            let triangle = triangles[triangle_index];
+            for corner in 0..3 {
+                let a = triangle[corner];
+                let b = triangle[(corner + 1) % 3];
+                *edges
+                    .entry(if a < b { [a, b] } else { [b, a] })
+                    .or_default() += 1;
+            }
+        }
+        let closed = edges.values().all(|count| *count == 2);
         components.push(SurfaceComponent {
             signed_volume,
             lowest,
+            triangle_indices,
+            closed,
         });
     }
     components
 }
 
 fn enclosed_cavities(mesh: &Mesh) -> Vec<SurfaceComponent> {
+    let closed_input = to_manifold(mesh).is_ok();
     surface_components(mesh)
         .into_iter()
-        .filter(|component| component.signed_volume < -1e-8)
+        .filter(|component| (closed_input || component.closed) && component.signed_volume < -1e-8)
         .collect()
 }
 
@@ -105,7 +163,20 @@ pub fn has_enclosed_cavity(mesh: &Mesh) -> bool {
     !enclosed_cavities(mesh).is_empty()
 }
 
-fn automatic_drain_holes(mesh: &Mesh, diameter_mm: f32) -> Vec<DrainHole> {
+pub fn analyze_suction(mesh: &Mesh) -> SuctionAnalysis {
+    SuctionAnalysis {
+        sealed_cavities: enclosed_cavities(mesh)
+            .into_iter()
+            .map(|cavity| Cavity {
+                triangle_indices: cavity.triangle_indices,
+                lowest_point: cavity.lowest,
+                volume_ml: -cavity.signed_volume / 1000.0,
+            })
+            .collect(),
+    }
+}
+
+pub(crate) fn automatic_drain_holes(mesh: &Mesh, diameter_mm: f32) -> Vec<DrainHole> {
     let (mesh_lo, _) = mesh.bounds();
     enclosed_cavities(mesh)
         .iter()
@@ -133,42 +204,38 @@ pub fn hollow(mesh: &Mesh, wall_thickness_mm: f32) -> Result<Mesh> {
 }
 
 pub fn drain_holes(mesh: &Mesh, diameter_mm: f32, holes: &[DrainHole]) -> Result<Mesh> {
-    if !diameter_mm.is_finite() || diameter_mm <= 0.0 {
-        return Err(Error::Invalid(
-            "drain-hole diameter must be a finite number greater than zero".into(),
-        ));
-    }
-    let mut result = to_manifold(mesh)?;
     let holes = if holes.is_empty() {
         automatic_drain_holes(mesh, diameter_mm)
     } else {
         holes.to_vec()
     };
+    let directed: Vec<_> = holes
+        .iter()
+        .map(|hole| {
+            DirectedDrainHole::new(
+                [
+                    hole.center_xy[0],
+                    hole.center_xy[1],
+                    (hole.z_min + hole.z_max) * 0.5,
+                ],
+                [0.0, 0.0, 1.0],
+                hole.z_max - hole.z_min,
+            )
+        })
+        .collect();
+    drain_holes_directed(mesh, diameter_mm, &directed)
+}
+
+pub fn drain_holes_directed(
+    mesh: &Mesh,
+    diameter_mm: f32,
+    holes: &[DirectedDrainHole],
+) -> Result<Mesh> {
+    validate_drain_diameter(diameter_mm)?;
+    let mut result = to_manifold(mesh)?;
     let original_volume = result.volume();
-    for hole in &holes {
-        if !hole.center_xy.iter().all(|value| value.is_finite())
-            || !hole.z_min.is_finite()
-            || !hole.z_max.is_finite()
-            || hole.z_max <= hole.z_min
-        {
-            return Err(Error::Invalid(
-                "drain-hole Z bounds must be finite and increasing".into(),
-            ));
-        }
-        let height = hole.z_max - hole.z_min;
-        let center_z = (hole.z_min + hole.z_max) * 0.5;
-        let cylinder = Manifold::cylinder_centered(
-            f64::from(height),
-            f64::from(diameter_mm) * 0.5,
-            f64::from(diameter_mm) * 0.5,
-            64,
-            true,
-        )
-        .translate(Vec3::new(
-            f64::from(hole.center_xy[0]),
-            f64::from(hole.center_xy[1]),
-            f64::from(center_z),
-        ));
+    for hole in holes {
+        let cylinder = directed_drain_cylinder(hole, diameter_mm)?;
         result = result.difference(&cylinder);
         check_manifold(&result, "drain-hole subtraction")?;
     }
@@ -180,11 +247,64 @@ pub fn drain_holes(mesh: &Mesh, diameter_mm: f32, holes: &[DrainHole]) -> Result
     let drained = from_manifold(&result, "drain holes")?;
     if has_enclosed_cavity(&drained) {
         return Err(Error::Invalid(
-            "drain holes left an enclosed cavity; enlarge the hole or move it to the cavity bottom"
+            "drain holes left an enclosed cavity; enlarge the hole or move it through the cavity wall"
                 .into(),
         ));
     }
     Ok(drained)
+}
+
+fn validate_drain_diameter(diameter_mm: f32) -> Result<()> {
+    if !diameter_mm.is_finite() || diameter_mm <= 0.0 {
+        return Err(Error::Invalid(
+            "drain-hole diameter must be a finite number greater than zero".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn directed_drain_cylinder(
+    hole: &DirectedDrainHole,
+    diameter_mm: f32,
+) -> Result<Manifold> {
+    validate_drain_diameter(diameter_mm)?;
+    if !hole.center.iter().all(|value| value.is_finite())
+        || !hole.direction.iter().all(|value| value.is_finite())
+        || !hole.length_mm.is_finite()
+        || hole.length_mm <= 0.0
+    {
+        return Err(Error::Invalid(
+            "drain center, direction and positive length must be finite".into(),
+        ));
+    }
+    let length_squared = hole
+        .direction
+        .iter()
+        .map(|value| value * value)
+        .sum::<f32>();
+    if length_squared <= f32::EPSILON {
+        return Err(Error::Invalid(
+            "drain direction must not be the zero vector".into(),
+        ));
+    }
+    let direction = hole
+        .direction
+        .map(|value| f64::from(value) / f64::from(length_squared.sqrt()));
+    let yaw = direction[1].atan2(direction[0]).to_degrees();
+    let pitch = direction[2].clamp(-1.0, 1.0).acos().to_degrees();
+    Ok(Manifold::cylinder_centered(
+        f64::from(hole.length_mm),
+        f64::from(diameter_mm) * 0.5,
+        f64::from(diameter_mm) * 0.5,
+        64,
+        true,
+    )
+    .rotate(0.0, pitch, yaw)
+    .translate(Vec3::new(
+        f64::from(hole.center[0]),
+        f64::from(hole.center[1]),
+        f64::from(hole.center[2]),
+    )))
 }
 
 pub fn to_manifold(mesh: &Mesh) -> Result<Manifold> {

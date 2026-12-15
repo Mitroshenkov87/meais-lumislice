@@ -72,14 +72,35 @@ pub fn hollow_model(
     drain: bool,
     drain_diameter_mm: f32,
 ) -> Result<Mesh, String> {
-    let hollow =
-        lumislice_mesh_ops::hollow(mesh, wall_thickness_mm).map_err(|error| error.to_string())?;
-    if drain {
-        lumislice_mesh_ops::drain_holes(&hollow, drain_diameter_mm, &[])
-            .map_err(|error| error.to_string())
-    } else {
-        Ok(hollow)
-    }
+    hollow_model_with_infill(mesh, wall_thickness_mm, 0.0, drain, drain_diameter_mm)
+}
+
+pub fn hollow_model_with_infill(
+    mesh: &Mesh,
+    wall_thickness_mm: f32,
+    infill_density_percent: f32,
+    drain: bool,
+    drain_diameter_mm: f32,
+) -> Result<Mesh, String> {
+    lumislice_mesh_ops::hollow_with_options(
+        mesh,
+        lumislice_mesh_ops::HollowingOptions {
+            wall_thickness_mm,
+            infill_density_percent,
+            drain,
+            drain_hole_diameter_mm: drain_diameter_mm,
+        },
+    )
+    .map_err(|error| error.to_string())
+}
+
+pub fn drain_model(
+    mesh: &Mesh,
+    diameter_mm: f32,
+    hole: lumislice_mesh_ops::DirectedDrainHole,
+) -> Result<Mesh, String> {
+    lumislice_mesh_ops::drain_holes_directed(mesh, diameter_mm, &[hole])
+        .map_err(|error| error.to_string())
 }
 
 pub fn automatic_supports(
@@ -89,6 +110,21 @@ pub fn automatic_supports(
 ) -> Result<Vec<lumislice_supports::ContactPoint>, String> {
     lumislice_supports::auto_support_points(mesh, level, layer_height_mm)
         .map_err(|error| error.to_string())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SliceOptions {
+    pub support_structure: lumislice_supports::SupportStructure,
+    pub crosslinks: bool,
+}
+
+impl Default for SliceOptions {
+    fn default() -> Self {
+        Self {
+            support_structure: lumislice_supports::SupportStructure::Pillars,
+            crosslinks: false,
+        }
+    }
 }
 
 pub fn slice_models(
@@ -103,6 +139,22 @@ pub fn slice_models_with_progress(
     models: &[SceneModel],
     machine: &MachineProfile,
     settings: &crate::print_settings::PrintSettings,
+    progress: impl FnMut(u32, u32),
+) -> Result<PrintJob, String> {
+    slice_models_with_options_and_progress(
+        models,
+        machine,
+        settings,
+        SliceOptions::default(),
+        progress,
+    )
+}
+
+pub fn slice_models_with_options_and_progress(
+    models: &[SceneModel],
+    machine: &MachineProfile,
+    settings: &crate::print_settings::PrintSettings,
+    options: SliceOptions,
     mut progress: impl FnMut(u32, u32),
 ) -> Result<PrintJob, String> {
     settings.validate()?;
@@ -124,9 +176,24 @@ pub fn slice_models_with_progress(
             })
             .collect();
         has_supports |= !supports.is_empty();
-        let world_mesh =
+        let world_mesh = if options.support_structure
+            == lumislice_supports::SupportStructure::Pillars
+            && !options.crosslinks
+        {
             lumislice_supports::add_support_points_on_platform(&world_mesh, &supports, 0.0)
-                .map_err(|error| error.to_string())?;
+        } else {
+            lumislice_supports::add_advanced_supports_on_platform(
+                &world_mesh,
+                &supports,
+                0.0,
+                lumislice_supports::AdvancedSupportOptions {
+                    structure: options.support_structure,
+                    crosslinks: options.crosslinks,
+                    ..lumislice_supports::AdvancedSupportOptions::default()
+                },
+            )
+        }
+        .map_err(|error| error.to_string())?;
         triangles.extend(world_mesh.tris);
     }
     let model_mesh = Mesh {
@@ -138,7 +205,9 @@ pub fn slice_models_with_progress(
     if (0..3).any(|axis| {
         lo[axis] < -BOUNDS_EPSILON_MM || hi[axis] > build_volume[axis] + BOUNDS_EPSILON_MM
     }) {
-        return Err("A model exceeds the selected printer's build volume".into());
+        return Err(format!(
+            "A model exceeds the selected printer's build volume: bounds {lo:?} to {hi:?}"
+        ));
     }
     let layer_count = (hi[2] / settings.layer_height_mm).ceil();
     if !layer_count.is_finite() || layer_count <= 0.0 || layer_count > u32::MAX as f32 {
@@ -722,6 +791,38 @@ mod tests {
         let estimate = lumislice_core::PrintEstimate::from_job(&supported);
         assert_eq!(estimate.support_volume_ml, supported.support_volume_ml);
         assert!(estimate.support_volume_ml < estimate.resin_volume_ml);
+    }
+
+    #[test]
+    fn advanced_supports_from_editable_contacts_reach_the_layers() {
+        let printer = small_printer();
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.layer_height_mm = 0.25;
+        let mut scene = Scene::default();
+        let id = scene.add_model(
+            "Floating cube".into(),
+            None,
+            cube(),
+            [printer.display_mm_x, printer.display_mm_y],
+        );
+        let mut transform = scene.selected_model().unwrap().transform;
+        transform.position[2] = 5.0;
+        scene.set_transform(id, transform).unwrap();
+        scene.add_support(id, [2.0, 2.0, 0.0], SupportLevel::Medium);
+        scene.add_support(id, [8.0, 8.0, 0.0], SupportLevel::Medium);
+        let job = slice_models_with_options_and_progress(
+            scene.models(),
+            &printer.machine_profile(),
+            &settings,
+            SliceOptions {
+                support_structure: lumislice_supports::SupportStructure::Tree,
+                crosslinks: true,
+            },
+            |_, _| {},
+        )
+        .unwrap();
+        assert!(job.layers[2].image.nonzero() > 0);
+        assert!(job.support_volume_ml > 0.0);
     }
 
     #[test]
