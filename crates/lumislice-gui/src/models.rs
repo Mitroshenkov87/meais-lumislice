@@ -35,17 +35,55 @@ pub struct ModelSpec {
 }
 
 pub const CATALOG: [ModelSpec; 7] = [
-    ModelSpec { id: ModelId::BiRefNet, name: "MIT BiRefNet (mock)", optional: false, size: 2 * 1024 * 1024 },
-    ModelSpec { id: ModelId::TripoSg, name: "TripoSG Q8_0 (mock)", optional: false, size: 2 * 1024 * 1024 },
-    ModelSpec { id: ModelId::ZImage, name: "Z-Image-Turbo Q4_K (mock)", optional: false, size: 2 * 1024 * 1024 },
-    ModelSpec { id: ModelId::Qwen, name: "Qwen3-4B Q4_K_M (mock)", optional: false, size: 2 * 1024 * 1024 },
-    ModelSpec { id: ModelId::Vae, name: "Z-Image VAE (mock)", optional: false, size: 2 * 1024 * 1024 },
-    ModelSpec { id: ModelId::CudaPack, name: "Lux3D CUDA runtime (mock)", optional: true, size: 1024 * 1024 },
-    ModelSpec { id: ModelId::SdCudaPack, name: "stable-diffusion.cpp CUDA (mock)", optional: true, size: 1024 * 1024 },
+    ModelSpec {
+        id: ModelId::BiRefNet,
+        name: "MIT BiRefNet (mock)",
+        optional: false,
+        size: 2 * 1024 * 1024,
+    },
+    ModelSpec {
+        id: ModelId::TripoSg,
+        name: "TripoSG Q8_0 (mock)",
+        optional: false,
+        size: 2 * 1024 * 1024,
+    },
+    ModelSpec {
+        id: ModelId::ZImage,
+        name: "Z-Image-Turbo Q4_K (mock)",
+        optional: false,
+        size: 2 * 1024 * 1024,
+    },
+    ModelSpec {
+        id: ModelId::Qwen,
+        name: "Qwen3-4B Q4_K_M (mock)",
+        optional: false,
+        size: 2 * 1024 * 1024,
+    },
+    ModelSpec {
+        id: ModelId::Vae,
+        name: "Z-Image VAE (mock)",
+        optional: false,
+        size: 2 * 1024 * 1024,
+    },
+    ModelSpec {
+        id: ModelId::CudaPack,
+        name: "Lux3D CUDA runtime (mock)",
+        optional: true,
+        size: 1024 * 1024,
+    },
+    ModelSpec {
+        id: ModelId::SdCudaPack,
+        name: "stable-diffusion.cpp CUDA (mock)",
+        optional: true,
+        size: 1024 * 1024,
+    },
 ];
 
 pub fn spec(id: ModelId) -> &'static ModelSpec {
-    CATALOG.iter().find(|spec| spec.id == id).expect("catalog entry")
+    CATALOG
+        .iter()
+        .find(|spec| spec.id == id)
+        .expect("catalog entry")
 }
 
 fn mock_file(spec: &ModelSpec) -> StoreFile {
@@ -114,7 +152,11 @@ impl Default for ModelStatus {
 
 #[derive(Clone, Debug)]
 enum ModelEventKind {
-    Progress { received: u64, speed_bps: f64, eta_seconds: Option<f64> },
+    Progress {
+        received: u64,
+        speed_bps: f64,
+        eta_seconds: Option<f64>,
+    },
     Verifying,
     Ready,
     Failed(String),
@@ -138,7 +180,10 @@ impl ModelReducer {
     fn new() -> Self {
         Self {
             operation: 0,
-            statuses: CATALOG.iter().map(|spec| (spec.id, ModelStatus::default())).collect(),
+            statuses: CATALOG
+                .iter()
+                .map(|spec| (spec.id, ModelStatus::default()))
+                .collect(),
         }
     }
 
@@ -147,7 +192,10 @@ impl ModelReducer {
         for id in ids {
             let status = self.statuses.get_mut(id).expect("catalog status");
             if status.state != ModelState::Ready {
-                *status = ModelStatus { state: ModelState::Queued, ..ModelStatus::default() };
+                *status = ModelStatus {
+                    state: ModelState::Queued,
+                    ..ModelStatus::default()
+                };
             }
         }
         self.operation
@@ -159,7 +207,11 @@ impl ModelReducer {
         }
         let status = self.statuses.get_mut(&event.id).expect("catalog status");
         match event.kind {
-            ModelEventKind::Progress { received, speed_bps, eta_seconds } => {
+            ModelEventKind::Progress {
+                received,
+                speed_bps,
+                eta_seconds,
+            } => {
                 if !matches!(status.state, ModelState::Queued | ModelState::Downloading) {
                     return false;
                 }
@@ -243,7 +295,10 @@ impl ModelManager {
             if let Ok(saved) = serde_json::from_str::<PersistentModels>(&text) {
                 if saved.schema == 1 {
                     for (id, mut status) in saved.statuses {
-                        if matches!(status.state, ModelState::Queued | ModelState::Downloading | ModelState::Verifying) {
+                        if matches!(
+                            status.state,
+                            ModelState::Queued | ModelState::Downloading | ModelState::Verifying
+                        ) {
                             status.state = ModelState::Cancelled;
                             status.error = Some("interrupted by application restart".into());
                         }
@@ -256,23 +311,35 @@ impl ModelManager {
             let file = mock_file(&model);
             match store.verify_or_reuse(&file) {
                 Ok(BlobStatus::Ready | BlobStatus::Verified) => {
-                    reducer.statuses.insert(model.id, ModelStatus {
-                        state: ModelState::Ready,
-                        received: model.size,
-                        ..ModelStatus::default()
-                    });
+                    reducer.statuses.insert(
+                        model.id,
+                        ModelStatus {
+                            state: ModelState::Ready,
+                            received: model.size,
+                            ..ModelStatus::default()
+                        },
+                    );
                 }
                 Ok(BlobStatus::Corrupt) => {
-                    reducer.statuses.insert(model.id, ModelStatus {
-                        state: ModelState::Corrupt,
-                        error: Some("size or SHA-256 mismatch".into()),
-                        ..ModelStatus::default()
-                    });
+                    reducer.statuses.insert(
+                        model.id,
+                        ModelStatus {
+                            state: ModelState::Corrupt,
+                            error: Some("size or SHA-256 mismatch".into()),
+                            ..ModelStatus::default()
+                        },
+                    );
                 }
                 Ok(BlobStatus::Missing) | Err(_) => {}
             }
         }
-        let mut manager = Self { store, state_path, reducer, worker: None, last_error: None };
+        let mut manager = Self {
+            store,
+            state_path,
+            reducer,
+            worker: None,
+            last_error: None,
+        };
         manager.persist();
         manager
     }
@@ -282,7 +349,8 @@ impl ModelManager {
     }
 
     pub fn all_ready(&self, ids: &[ModelId]) -> bool {
-        ids.iter().all(|id| self.status(*id).state == ModelState::Ready)
+        ids.iter()
+            .all(|id| self.status(*id).state == ModelState::Ready)
     }
 
     pub fn active_operation(&self) -> Option<u64> {
@@ -290,7 +358,8 @@ impl ModelManager {
     }
 
     pub fn model_path(&self, id: ModelId) -> Option<PathBuf> {
-        (self.status(id).state == ModelState::Ready).then(|| self.store.blob_path(&mock_file(spec(id)).sha256))
+        (self.status(id).state == ModelState::Ready)
+            .then(|| self.store.blob_path(&mock_file(spec(id)).sha256))
     }
 
     pub fn revision(id: ModelId) -> String {
@@ -298,7 +367,11 @@ impl ModelManager {
     }
 
     pub fn ensure(&mut self, ids: &[ModelId]) {
-        let missing: Vec<_> = ids.iter().copied().filter(|id| self.status(*id).state != ModelState::Ready).collect();
+        let missing: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| self.status(*id).state != ModelState::Ready)
+            .collect();
         if !missing.is_empty() && self.worker.is_none() {
             self.download(&missing);
         }
@@ -306,7 +379,11 @@ impl ModelManager {
 
     pub fn download(&mut self, ids: &[ModelId]) {
         self.stop_worker();
-        let ids: Vec<_> = ids.iter().copied().filter(|id| self.status(*id).state != ModelState::Ready).collect();
+        let ids: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|id| self.status(*id).state != ModelState::Ready)
+            .collect();
         if ids.is_empty() {
             return;
         }
@@ -314,12 +391,20 @@ impl ModelManager {
         let (cancel_tx, cancel_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
         let store = self.store.clone();
-        let delay = std::env::var("LUMISLICE_MOCK_DOWNLOAD_DELAY_MS").ok().and_then(|value| value.parse().ok()).unwrap_or(35);
+        let delay = std::env::var("LUMISLICE_MOCK_DOWNLOAD_DELAY_MS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(35);
         let thread = thread::Builder::new()
             .name("lumislice-model-download".into())
             .spawn(move || run_download(operation, ids, store, cancel_rx, event_tx, delay))
             .expect("model download thread");
-        self.worker = Some(ModelWorker { operation, cancel: cancel_tx, events: event_rx, thread: Some(thread) });
+        self.worker = Some(ModelWorker {
+            operation,
+            cancel: cancel_tx,
+            events: event_rx,
+            thread: Some(thread),
+        });
         self.persist();
     }
 
@@ -330,7 +415,10 @@ impl ModelManager {
     }
 
     pub fn retry(&mut self, id: ModelId) {
-        if matches!(self.status(id).state, ModelState::Failed | ModelState::Cancelled | ModelState::Corrupt | ModelState::Missing) {
+        if matches!(
+            self.status(id).state,
+            ModelState::Failed | ModelState::Cancelled | ModelState::Corrupt | ModelState::Missing
+        ) {
             self.download(&[id]);
         }
     }
@@ -338,10 +426,22 @@ impl ModelManager {
     pub fn verify(&mut self, id: ModelId) {
         let result = self.store.verify_or_reuse(&mock_file(spec(id)));
         let status = match result {
-            Ok(BlobStatus::Ready | BlobStatus::Verified) => ModelStatus { state: ModelState::Ready, received: spec(id).size, ..ModelStatus::default() },
-            Ok(BlobStatus::Corrupt) => ModelStatus { state: ModelState::Corrupt, error: Some("size or SHA-256 mismatch".into()), ..ModelStatus::default() },
+            Ok(BlobStatus::Ready | BlobStatus::Verified) => ModelStatus {
+                state: ModelState::Ready,
+                received: spec(id).size,
+                ..ModelStatus::default()
+            },
+            Ok(BlobStatus::Corrupt) => ModelStatus {
+                state: ModelState::Corrupt,
+                error: Some("size or SHA-256 mismatch".into()),
+                ..ModelStatus::default()
+            },
             Ok(BlobStatus::Missing) => ModelStatus::default(),
-            Err(error) => ModelStatus { state: ModelState::Failed, error: Some(error.to_string()), ..ModelStatus::default() },
+            Err(error) => ModelStatus {
+                state: ModelState::Failed,
+                error: Some(error.to_string()),
+                ..ModelStatus::default()
+            },
         };
         self.reducer.statuses.insert(id, status);
         self.persist();
@@ -397,13 +497,17 @@ impl ModelManager {
     }
 
     fn persist(&mut self) {
-        let document = PersistentModels { schema: 1, statuses: self.reducer.statuses.clone() };
+        let document = PersistentModels {
+            schema: 1,
+            statuses: self.reducer.statuses.clone(),
+        };
         let result = (|| -> Result<(), String> {
             if let Some(parent) = self.state_path.parent() {
                 fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
             let bytes = serde_json::to_vec(&document).map_err(|error| error.to_string())?;
-            lumislice_mdl::util::atomic_write(&self.state_path, &bytes).map_err(|error| error.to_string())?;
+            lumislice_mdl::util::atomic_write(&self.state_path, &bytes)
+                .map_err(|error| error.to_string())?;
             Ok(())
         })();
         self.last_error = result.err();
@@ -412,8 +516,11 @@ impl ModelManager {
     pub fn current_download(&self, ids: &[ModelId]) -> Option<(ModelId, ModelStatus)> {
         ids.iter().copied().find_map(|id| {
             let status = self.status(id);
-            matches!(status.state, ModelState::Queued | ModelState::Downloading | ModelState::Verifying)
-                .then(|| (id, status.clone()))
+            matches!(
+                status.state,
+                ModelState::Queued | ModelState::Downloading | ModelState::Verifying
+            )
+            .then(|| (id, status.clone()))
         })
     }
 
@@ -427,46 +534,118 @@ impl ModelManager {
             .show(ctx, |ui| {
                 ui.label(RichText::new(Text::ModelManagerHint.get(language)).color(theme::MUTED));
                 ui.add_space(6.0);
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    for model in CATALOG {
-                        let status = self.status(model.id).clone();
-                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(model.name).color(theme::TEXT).strong());
-                                if model.optional {
-                                    ui.label(RichText::new(Text::OptionalPack.get(language)).color(theme::GOLD));
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for model in CATALOG {
+                            let status = self.status(model.id).clone();
+                            egui::Frame::group(ui.style()).show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new(model.name).color(theme::TEXT).strong());
+                                    if model.optional {
+                                        ui.label(
+                                            RichText::new(Text::OptionalPack.get(language))
+                                                .color(theme::GOLD),
+                                        );
+                                    }
+                                    ui.label(
+                                        RichText::new(model_state_text(status.state, language))
+                                            .color(theme::MUTED),
+                                    );
+                                });
+                                if matches!(
+                                    status.state,
+                                    ModelState::Downloading
+                                        | ModelState::Queued
+                                        | ModelState::Verifying
+                                ) {
+                                    let fraction = status.received as f32 / model.size as f32;
+                                    ui.add(egui::ProgressBar::new(fraction).show_percentage());
+                                    ui.label(format!(
+                                        "{} / {} · {} · {}",
+                                        format_bytes(status.received),
+                                        format_bytes(model.size),
+                                        format_speed(status.speed_bps, language),
+                                        format_eta(status.eta_seconds, language)
+                                    ));
                                 }
-                                ui.label(RichText::new(model_state_text(status.state, language)).color(theme::MUTED));
+                                if let Some(error) = &status.error {
+                                    ui.label(
+                                        RichText::new(error)
+                                            .color(egui::Color32::LIGHT_RED)
+                                            .small(),
+                                    );
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    if theme::secondary_button(
+                                        ui,
+                                        Text::Verify.get(language),
+                                        self.worker.is_none(),
+                                        None,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.verify(model.id);
+                                    }
+                                    if matches!(status.state, ModelState::Corrupt)
+                                        && theme::secondary_button(
+                                            ui,
+                                            Text::Repair.get(language),
+                                            self.worker.is_none(),
+                                            None,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.repair(model.id);
+                                    }
+                                    if matches!(
+                                        status.state,
+                                        ModelState::Failed | ModelState::Cancelled
+                                    ) && theme::secondary_button(
+                                        ui,
+                                        Text::Retry.get(language),
+                                        self.worker.is_none(),
+                                        None,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.retry(model.id);
+                                    }
+                                    if matches!(
+                                        status.state,
+                                        ModelState::Missing | ModelState::Corrupt
+                                    ) && theme::secondary_button(
+                                        ui,
+                                        Text::Download.get(language),
+                                        self.worker.is_none(),
+                                        None,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.download(&[model.id]);
+                                    }
+                                    if self.worker.is_some()
+                                        && matches!(
+                                            status.state,
+                                            ModelState::Queued
+                                                | ModelState::Downloading
+                                                | ModelState::Verifying
+                                        )
+                                        && theme::secondary_button(
+                                            ui,
+                                            Text::Cancel.get(language),
+                                            true,
+                                            None,
+                                        )
+                                        .clicked()
+                                    {
+                                        self.cancel();
+                                    }
+                                });
                             });
-                            if matches!(status.state, ModelState::Downloading | ModelState::Queued | ModelState::Verifying) {
-                                let fraction = status.received as f32 / model.size as f32;
-                                ui.add(egui::ProgressBar::new(fraction).show_percentage());
-                                ui.label(format!("{} / {} · {} · {}", format_bytes(status.received), format_bytes(model.size), format_speed(status.speed_bps, language), format_eta(status.eta_seconds, language)));
-                            }
-                            if let Some(error) = &status.error {
-                                ui.label(RichText::new(error).color(egui::Color32::LIGHT_RED).small());
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                if theme::secondary_button(ui, Text::Verify.get(language), self.worker.is_none(), None).clicked() {
-                                    self.verify(model.id);
-                                }
-                                if matches!(status.state, ModelState::Corrupt) && theme::secondary_button(ui, Text::Repair.get(language), self.worker.is_none(), None).clicked() {
-                                    self.repair(model.id);
-                                }
-                                if matches!(status.state, ModelState::Failed | ModelState::Cancelled) && theme::secondary_button(ui, Text::Retry.get(language), self.worker.is_none(), None).clicked() {
-                                    self.retry(model.id);
-                                }
-                                if matches!(status.state, ModelState::Missing | ModelState::Corrupt) && theme::secondary_button(ui, Text::Download.get(language), self.worker.is_none(), None).clicked() {
-                                    self.download(&[model.id]);
-                                }
-                                if self.worker.is_some() && matches!(status.state, ModelState::Queued | ModelState::Downloading | ModelState::Verifying) && theme::secondary_button(ui, Text::Cancel.get(language), true, None).clicked() {
-                                    self.cancel();
-                                }
-                            });
-                        });
-                        ui.add_space(4.0);
-                    }
-                });
+                            ui.add_space(4.0);
+                        }
+                    });
                 if let Some(error) = &self.last_error {
                     ui.label(RichText::new(error).color(egui::Color32::LIGHT_RED));
                 }
@@ -489,11 +668,18 @@ fn run_download(
         let partial = store.partial_path(&file.sha256);
         if let Some(parent) = partial.parent() {
             if let Err(error) = fs::create_dir_all(parent) {
-                send_model(&events, operation, id, ModelEventKind::Failed(error.to_string()));
+                send_model(
+                    &events,
+                    operation,
+                    id,
+                    ModelEventKind::Failed(error.to_string()),
+                );
                 continue;
             }
         }
-        let mut received = fs::metadata(&partial).map(|metadata| metadata.len()).unwrap_or(0);
+        let mut received = fs::metadata(&partial)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
         if received > model.size {
             let _ = fs::remove_file(&partial);
             received = 0;
@@ -501,8 +687,15 @@ fn run_download(
         let started = Instant::now();
         let initial = received;
         let result = (|| -> Result<(), String> {
-            let mut output = fs::OpenOptions::new().create(true).write(true).truncate(false).open(&partial).map_err(|error| error.to_string())?;
-            output.seek(std::io::SeekFrom::Start(received)).map_err(|error| error.to_string())?;
+            let mut output = fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .open(&partial)
+                .map_err(|error| error.to_string())?;
+            output
+                .seek(std::io::SeekFrom::Start(received))
+                .map_err(|error| error.to_string())?;
             while received < model.size {
                 if cancel.try_recv().is_ok() {
                     send_model(&events, operation, id, ModelEventKind::Cancelled);
@@ -510,13 +703,24 @@ fn run_download(
                 }
                 let count = (model.size - received).min(CHUNK_SIZE as u64) as usize;
                 let chunk = mock_chunk(id, received, count);
-                output.write_all(&chunk).map_err(|error| error.to_string())?;
+                output
+                    .write_all(&chunk)
+                    .map_err(|error| error.to_string())?;
                 output.flush().map_err(|error| error.to_string())?;
                 received += count as u64;
                 let elapsed = started.elapsed().as_secs_f64().max(0.001);
                 let speed = (received - initial) as f64 / elapsed;
                 let eta = (speed > 0.0).then(|| (model.size - received) as f64 / speed);
-                send_model(&events, operation, id, ModelEventKind::Progress { received, speed_bps: speed, eta_seconds: eta });
+                send_model(
+                    &events,
+                    operation,
+                    id,
+                    ModelEventKind::Progress {
+                        received,
+                        speed_bps: speed,
+                        eta_seconds: eta,
+                    },
+                );
                 if cancel.recv_timeout(Duration::from_millis(delay_ms)).is_ok() {
                     send_model(&events, operation, id, ModelEventKind::Cancelled);
                     return Err(String::new());
@@ -530,7 +734,12 @@ fn run_download(
         send_model(&events, operation, id, ModelEventKind::Verifying);
         match store.publish_verified(&file) {
             Ok(()) => send_model(&events, operation, id, ModelEventKind::Ready),
-            Err(error) => send_model(&events, operation, id, ModelEventKind::Failed(error.to_string())),
+            Err(error) => send_model(
+                &events,
+                operation,
+                id,
+                ModelEventKind::Failed(error.to_string()),
+            ),
         }
         if cancel.try_recv().is_ok() {
             break 'models;
@@ -539,13 +748,19 @@ fn run_download(
 }
 
 fn send_model(events: &Sender<ModelEvent>, operation: u64, id: ModelId, kind: ModelEventKind) {
-    let _ = events.send(ModelEvent { operation, id, kind });
+    let _ = events.send(ModelEvent {
+        operation,
+        id,
+        kind,
+    });
 }
 
 pub fn model_state_text(state: ModelState, language: Language) -> &'static str {
     let text = match state {
         ModelState::Missing => Text::ModelMissing,
-        ModelState::Queued | ModelState::Downloading | ModelState::Verifying => Text::ModelDownloading,
+        ModelState::Queued | ModelState::Downloading | ModelState::Verifying => {
+            Text::ModelDownloading
+        }
         ModelState::Ready => Text::ModelReady,
         ModelState::Corrupt => Text::ModelCorrupt,
         ModelState::Failed => Text::ModelFailed,
@@ -565,11 +780,17 @@ pub fn format_bytes(bytes: u64) -> String {
 }
 
 fn format_speed(speed: f64, language: Language) -> String {
-    format!("{}: {}/s", Text::DownloadSpeed.get(language), format_bytes(speed.max(0.0) as u64))
+    format!(
+        "{}: {}/s",
+        Text::DownloadSpeed.get(language),
+        format_bytes(speed.max(0.0) as u64)
+    )
 }
 
 fn format_eta(eta: Option<f64>, language: Language) -> String {
-    let value = eta.map(|eta| format!("{:.0} s", eta.max(0.0))).unwrap_or_else(|| "—".into());
+    let value = eta
+        .map(|eta| format!("{:.0} s", eta.max(0.0)))
+        .unwrap_or_else(|| "—".into());
     format!("{}: {value}", Text::EstimatedTime.get(language))
 }
 
@@ -581,23 +802,78 @@ mod tests {
     fn reducer_covers_download_verify_ready_failure_cancel_retry_and_stale_events() {
         let mut reducer = ModelReducer::new();
         let operation = reducer.start(&[ModelId::TripoSg]);
-        assert_eq!(reducer.statuses[&ModelId::TripoSg].state, ModelState::Queued);
-        assert!(reducer.apply(ModelEvent { operation, id: ModelId::TripoSg, kind: ModelEventKind::Progress { received: 100, speed_bps: 10.0, eta_seconds: Some(5.0) } }));
-        assert_eq!(reducer.statuses[&ModelId::TripoSg].state, ModelState::Downloading);
-        reducer.apply(ModelEvent { operation, id: ModelId::TripoSg, kind: ModelEventKind::Verifying });
-        assert_eq!(reducer.statuses[&ModelId::TripoSg].state, ModelState::Verifying);
-        reducer.apply(ModelEvent { operation, id: ModelId::TripoSg, kind: ModelEventKind::Ready });
+        assert_eq!(
+            reducer.statuses[&ModelId::TripoSg].state,
+            ModelState::Queued
+        );
+        assert!(reducer.apply(ModelEvent {
+            operation,
+            id: ModelId::TripoSg,
+            kind: ModelEventKind::Progress {
+                received: 100,
+                speed_bps: 10.0,
+                eta_seconds: Some(5.0)
+            }
+        }));
+        assert_eq!(
+            reducer.statuses[&ModelId::TripoSg].state,
+            ModelState::Downloading
+        );
+        reducer.apply(ModelEvent {
+            operation,
+            id: ModelId::TripoSg,
+            kind: ModelEventKind::Verifying,
+        });
+        assert_eq!(
+            reducer.statuses[&ModelId::TripoSg].state,
+            ModelState::Verifying
+        );
+        reducer.apply(ModelEvent {
+            operation,
+            id: ModelId::TripoSg,
+            kind: ModelEventKind::Ready,
+        });
         assert_eq!(reducer.statuses[&ModelId::TripoSg].state, ModelState::Ready);
 
         let second = reducer.start(&[ModelId::BiRefNet]);
-        assert!(!reducer.apply(ModelEvent { operation, id: ModelId::BiRefNet, kind: ModelEventKind::Ready }));
-        assert!(!reducer.apply(ModelEvent { operation: second + 1, id: ModelId::BiRefNet, kind: ModelEventKind::Ready }));
-        reducer.apply(ModelEvent { operation: second, id: ModelId::BiRefNet, kind: ModelEventKind::Failed("network".into()) });
-        assert_eq!(reducer.statuses[&ModelId::BiRefNet].state, ModelState::Failed);
+        assert!(!reducer.apply(ModelEvent {
+            operation,
+            id: ModelId::BiRefNet,
+            kind: ModelEventKind::Ready
+        }));
+        assert!(!reducer.apply(ModelEvent {
+            operation: second + 1,
+            id: ModelId::BiRefNet,
+            kind: ModelEventKind::Ready
+        }));
+        reducer.apply(ModelEvent {
+            operation: second,
+            id: ModelId::BiRefNet,
+            kind: ModelEventKind::Failed("network".into()),
+        });
+        assert_eq!(
+            reducer.statuses[&ModelId::BiRefNet].state,
+            ModelState::Failed
+        );
         let retry = reducer.start(&[ModelId::BiRefNet]);
-        reducer.apply(ModelEvent { operation: retry, id: ModelId::BiRefNet, kind: ModelEventKind::Cancelled });
-        assert_eq!(reducer.statuses[&ModelId::BiRefNet].state, ModelState::Cancelled);
-        assert!(!reducer.apply(ModelEvent { operation: retry, id: ModelId::BiRefNet, kind: ModelEventKind::Progress { received: 1, speed_bps: 1.0, eta_seconds: None } }));
+        reducer.apply(ModelEvent {
+            operation: retry,
+            id: ModelId::BiRefNet,
+            kind: ModelEventKind::Cancelled,
+        });
+        assert_eq!(
+            reducer.statuses[&ModelId::BiRefNet].state,
+            ModelState::Cancelled
+        );
+        assert!(!reducer.apply(ModelEvent {
+            operation: retry,
+            id: ModelId::BiRefNet,
+            kind: ModelEventKind::Progress {
+                received: 1,
+                speed_bps: 1.0,
+                eta_seconds: None
+            }
+        }));
     }
 
     #[test]
@@ -607,7 +883,9 @@ mod tests {
         manager.download(&[ModelId::TripoSg]);
         for _ in 0..500 {
             manager.poll();
-            if manager.status(ModelId::TripoSg).state == ModelState::Ready { break; }
+            if manager.status(ModelId::TripoSg).state == ModelState::Ready {
+                break;
+            }
             thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(manager.status(ModelId::TripoSg).state, ModelState::Ready);
@@ -619,7 +897,9 @@ mod tests {
         manager.repair(ModelId::TripoSg);
         for _ in 0..500 {
             manager.poll();
-            if manager.status(ModelId::TripoSg).state == ModelState::Ready { break; }
+            if manager.status(ModelId::TripoSg).state == ModelState::Ready {
+                break;
+            }
             thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(manager.status(ModelId::TripoSg).state, ModelState::Ready);
@@ -628,7 +908,10 @@ mod tests {
         thread::sleep(Duration::from_millis(50));
         manager.cancel();
         manager.shutdown();
-        assert_eq!(manager.status(ModelId::BiRefNet).state, ModelState::Cancelled);
+        assert_eq!(
+            manager.status(ModelId::BiRefNet).state,
+            ModelState::Cancelled
+        );
         assert!(manager.worker.is_none());
     }
 
@@ -636,7 +919,14 @@ mod tests {
     fn restart_marks_unfinished_jobs_cancelled_and_reuses_verified_blobs() {
         let temp = tempfile::tempdir().unwrap();
         let mut manager = ModelManager::new(temp.path());
-        manager.reducer.statuses.insert(ModelId::Vae, ModelStatus { state: ModelState::Downloading, received: 12, ..ModelStatus::default() });
+        manager.reducer.statuses.insert(
+            ModelId::Vae,
+            ModelStatus {
+                state: ModelState::Downloading,
+                received: 12,
+                ..ModelStatus::default()
+            },
+        );
         manager.persist();
         drop(manager);
         let restored = ModelManager::new(temp.path());
@@ -648,6 +938,9 @@ mod tests {
         let file = mock_file(spec(ModelId::Qwen));
         assert_eq!(file.size, spec(ModelId::Qwen).size);
         assert_eq!(file.sha256.len(), 64);
-        assert_eq!(mock_chunk(ModelId::Qwen, 0, 32), mock_chunk(ModelId::Qwen, 0, 32));
+        assert_eq!(
+            mock_chunk(ModelId::Qwen, 0, 32),
+            mock_chunk(ModelId::Qwen, 0, 32)
+        );
     }
 }

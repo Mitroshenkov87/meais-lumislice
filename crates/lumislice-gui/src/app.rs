@@ -4097,7 +4097,9 @@ mod tests {
         let original = scene.add_model(
             "Existing".into(),
             None,
-            Arc::new(Mesh { tris: vec![[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]] }),
+            Arc::new(Mesh {
+                tris: vec![[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]],
+            }),
             [100.0, 100.0],
         );
         let generated = crate::generation::CompletedGeneration {
