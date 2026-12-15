@@ -1,6 +1,6 @@
 use crate::scene::{ModelId, Scene, SceneModel};
 use lumislice_core::{Layer, MachineProfile, PrintJob, Printer};
-use lumislice_fileformats::{anycubic, cbddlp, ctb, ctb_encrypted};
+use lumislice_fileformats::output;
 use lumislice_slice::{rasterize, slice_at_z, Mesh};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -22,49 +22,7 @@ pub fn load_model_into_scene(
     Ok(scene.add_model(name, Some(path), Arc::new(mesh), plate))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OutputFormat {
-    Ctb,
-    CtbEncrypted,
-    Cbddlp,
-    Anycubic(&'static str),
-    Unsupported(String),
-}
-
-impl OutputFormat {
-    pub fn native(printer: &Printer) -> Self {
-        match printer.file_format.as_str() {
-            "ctb" => {
-                if printer.encryption_required == Some(true) || printer.format_version >= Some(5) {
-                    Self::CtbEncrypted
-                } else {
-                    Self::Ctb
-                }
-            }
-            "cbddlp" => Self::Cbddlp,
-            "pm4u" => Self::Anycubic("pm4u"),
-            "pm7" => Self::Anycubic("pm7"),
-            "pm7m" => Self::Anycubic("pm7m"),
-            "pwsz" => Self::Anycubic("pwsz"),
-            "pp1" => Self::Anycubic("pp1"),
-            "pp1m" => Self::Anycubic("pp1m"),
-            format => Self::Unsupported(format.to_owned()),
-        }
-    }
-
-    pub fn extension(&self) -> &str {
-        match self {
-            Self::Ctb | Self::CtbEncrypted => "ctb",
-            Self::Cbddlp => "cbddlp",
-            Self::Anycubic(extension) => extension,
-            Self::Unsupported(extension) => extension,
-        }
-    }
-
-    pub fn is_supported(&self) -> bool {
-        !matches!(self, Self::Unsupported(_))
-    }
-}
+pub use lumislice_fileformats::output::OutputFormat;
 
 pub fn hollow_model(
     mesh: &Mesh,
@@ -453,20 +411,7 @@ pub fn native_export_path(mut path: PathBuf, printer: &Printer) -> PathBuf {
 }
 
 pub fn export_native(job: &PrintJob, printer: &Printer, path: &Path) -> Result<usize, String> {
-    let format = OutputFormat::native(printer);
-    let bytes = match format {
-        OutputFormat::Ctb => ctb::write(job),
-        OutputFormat::CtbEncrypted => ctb_encrypted::write(
-            job,
-            &ctb_encrypted::EncryptionMaterial::uvtools_compatible(),
-        ),
-        OutputFormat::Cbddlp => cbddlp::write(job),
-        OutputFormat::Anycubic(extension) => anycubic::write(job, extension),
-        OutputFormat::Unsupported(extension) => {
-            return Err(format!("The native .{extension} writer is not implemented"))
-        }
-    }
-    .map_err(|error| error.to_string())?;
+    let bytes = output::write_native(job, printer).map_err(|error| error.to_string())?;
     std::fs::write(path, &bytes).map_err(|error| error.to_string())?;
     Ok(bytes.len())
 }
@@ -589,9 +534,9 @@ mod tests {
             std::env::temp_dir().join(format!("lumislice-gui-settings-{}.ctb", std::process::id()));
         export_native(&job, &printer, &output).unwrap();
         let bytes = std::fs::read(&output).unwrap();
-        let decoded = ctb_encrypted::read(
+        let decoded = lumislice_fileformats::ctb_encrypted::read(
             &bytes,
-            &ctb_encrypted::EncryptionMaterial::uvtools_compatible(),
+            &lumislice_fileformats::ctb_encrypted::EncryptionMaterial::uvtools_compatible(),
         )
         .unwrap();
         std::fs::remove_file(output).unwrap();

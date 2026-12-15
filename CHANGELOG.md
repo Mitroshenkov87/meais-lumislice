@@ -2,6 +2,15 @@
 
 All notable changes to Lumislice are recorded here.
 
+## Unreleased
+
+### File formats and inspection
+
+- Import GLB 2.0 meshes with embedded buffers, indexed or unindexed triangles, interleaved accessors, and hierarchical node transforms. 3MF import now applies build-item and nested component transforms, including mirrored winding, and loads only objects referenced by the build.
+- Open CTB v4, encrypted CTB v5, CBDDLP, PM4U, PM7, PM7M, PWSZ, PP1, and PP1M printer files in the desktop layer viewer or inspect them headlessly with `--inspect <file>`.
+- CBDDLP exports now contain real 116×116 and 290×290 RGB565 previews generated from the sliced layers.
+- Centralized native output-format selection and writing. All 198 built-in printer profiles are covered by automated writer/reader validation or an explicit unsupported-writer error before model loading and slicing.
+
 ## 10.11 — 2026-12-10
 
 First stable release.
