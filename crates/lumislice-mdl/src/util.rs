@@ -33,7 +33,9 @@ pub fn valid_sha256(value: &str) -> bool {
 
 pub fn normalized_sha256(value: &str) -> Result<String> {
     if !valid_sha256(value) {
-        return Err(Error::Manifest("sha256 must be 64 hexadecimal characters".into()));
+        return Err(Error::Manifest(
+            "sha256 must be 64 hexadecimal characters".into(),
+        ));
     }
     Ok(value.to_ascii_lowercase())
 }
@@ -41,17 +43,22 @@ pub fn normalized_sha256(value: &str) -> Result<String> {
 pub fn valid_id(value: &str) -> bool {
     let mut bytes = value.bytes();
     matches!(bytes.next(), Some(b'a'..=b'z' | b'0'..=b'9'))
-        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b'.' == b || b'_' == b || b'-' == b)
+        && bytes.all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || b'.' == b || b'_' == b || b'-' == b
+        })
 }
 
 pub fn valid_app_id(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
-        && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
 pub fn safe_relative_path(value: &str) -> Result<PathBuf> {
-    if value.is_empty() || value.contains('\\') || value.starts_with('/') || value.starts_with("//") {
+    if value.is_empty() || value.contains('\\') || value.starts_with('/') || value.starts_with("//")
+    {
         return Err(Error::UnsafePath(value.into()));
     }
     let mut result = PathBuf::new();
@@ -73,7 +80,11 @@ pub fn safe_relative_path(value: &str) -> Result<PathBuf> {
 pub fn temporary_path(path: &Path, purpose: &str) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let serial = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    path.with_file_name(format!(".{name}.{}.{}.{purpose}.tmp", std::process::id(), serial))
+    path.with_file_name(format!(
+        ".{name}.{}.{}.{purpose}.tmp",
+        std::process::id(),
+        serial
+    ))
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -86,7 +97,8 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
             .write(true)
             .open(&temporary)
             .map_err(|e| Error::io(&temporary, e))?;
-        file.write_all(bytes).map_err(|e| Error::io(&temporary, e))?;
+        file.write_all(bytes)
+            .map_err(|e| Error::io(&temporary, e))?;
         file.sync_all().map_err(|e| Error::io(&temporary, e))?;
         drop(file);
         replace_file(&temporary, path)?;
@@ -117,7 +129,11 @@ pub fn replace_file(source: &Path, destination: &Path) -> Result<()> {
             MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         };
         let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-        let destination_wide: Vec<u16> = destination.as_os_str().encode_wide().chain(Some(0)).collect();
+        let destination_wide: Vec<u16> = destination
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
         // SAFETY: both strings are NUL terminated and remain alive for the call.
         let ok = unsafe {
             MoveFileExW(
@@ -204,6 +220,7 @@ impl FileLock {
         fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
         let file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(path)
@@ -213,7 +230,12 @@ impl FileLock {
         let start = Instant::now();
         loop {
             match try_lock(&file) {
-                Ok(()) => return Ok(Self { file, path: path.into() }),
+                Ok(()) => {
+                    return Ok(Self {
+                        file,
+                        path: path.into(),
+                    })
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     if start.elapsed() >= timeout {
                         return Err(Error::LockTimeout(path.into()));
@@ -245,7 +267,10 @@ fn try_lock(file: &File) -> std::io::Result<()> {
         Ok(())
     } else {
         let error = std::io::Error::last_os_error();
-        if matches!(error.raw_os_error(), Some(libc::EACCES | libc::EAGAIN)) {
+        if matches!(
+            error.raw_os_error(),
+            Some(libc::EACCES) | Some(libc::EAGAIN)
+        ) {
             Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
         } else {
             Err(error)
@@ -258,13 +283,19 @@ fn unlock(file: &File) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     // SAFETY: the descriptor is valid for the duration of this call.
     let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
-    if result == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 #[cfg(windows)]
 fn try_lock(file: &File) -> std::io::Result<()> {
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY};
+    use windows_sys::Win32::Storage::FileSystem::{
+        LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
+    };
     let mut overlapped = std::mem::zeroed();
     // SAFETY: locking byte zero of a live file handle; the overlapped structure is initialized.
     let result = unsafe {
@@ -277,7 +308,16 @@ fn try_lock(file: &File) -> std::io::Result<()> {
             &mut overlapped,
         )
     };
-    if result != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    if result != 0 {
+        Ok(())
+    } else {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(33) {
+            Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+        } else {
+            Err(error)
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -287,5 +327,9 @@ fn unlock(file: &File) -> std::io::Result<()> {
     let mut overlapped = std::mem::zeroed();
     // SAFETY: unlocking byte zero of the same live file handle.
     let result = unsafe { UnlockFileEx(file.as_raw_handle() as _, 0, 1, 0, &mut overlapped) };
-    if result != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    if result != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }

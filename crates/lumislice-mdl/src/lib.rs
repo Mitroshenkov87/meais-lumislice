@@ -3,6 +3,7 @@
 //! The crate keeps model bytes in a content-addressed store, verifies signed
 //! catalog metadata, and exposes deterministic per-application model views.
 
+mod catalog;
 pub mod download;
 pub mod error;
 pub mod manifest;
@@ -13,6 +14,7 @@ pub mod trust;
 pub mod util;
 pub mod view;
 
+pub use catalog::{bundled_manifest, BUNDLED_MANIFEST_JSON};
 pub use error::{Error, Result};
 pub use manifest::{AppManifest, Descriptor, Model, ModelFile, VramTier};
 pub use paths::SuitePaths;

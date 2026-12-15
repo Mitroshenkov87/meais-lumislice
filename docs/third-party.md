@@ -90,3 +90,9 @@ Sources: <https://crates.io/crates/serde_json>, <https://crates.io/crates/zip>, 
 ## Existing workspace dependencies
 
 The workspace also uses `byteorder`, `thiserror`, `aes`, `sha2`, `serde`, and `toml`, together with their transitive dependencies. Their package metadata lists MIT OR Apache-2.0, MIT, Apache-2.0, Unlicense OR MIT, and Unicode-3.0 license terms. The complete dependency tree is checked in every dependency update.
+
+## Native model downloads
+
+`lumislice-mdl` uses `base64` 0.22 (MIT OR Apache-2.0), `ed25519-dalek` 2.2 (BSD-3-Clause), `hex` 0.4 (MIT OR Apache-2.0), `ureq` 2.12 (MIT OR Apache-2.0), `url` 2.5 (MIT OR Apache-2.0), `libc` (MIT OR Apache-2.0), and `windows-sys` (MIT OR Apache-2.0). Exact URL/IDNA versions are recorded in `Cargo.lock`.
+
+The resolved download/TLS/signature dependency tree was checked with `cargo tree -p lumislice-mdl --format "{p} {l}"`. Its additional license terms are Apache-2.0 WITH LLVM-exception, 0BSD, ISC, Zlib, Unicode-3.0, CDLA-Permissive-2.0, and Unlicense, alongside MIT, Apache-2.0, and BSD-3-Clause. All are permissive; the tree contains no GPL or AGPL package.

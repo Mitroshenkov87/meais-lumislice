@@ -67,28 +67,39 @@ impl LegacyMirror {
                 let repo = required(&self.repo, "huggingface repo")?;
                 let revision = required(&self.revision, "huggingface revision")?;
                 let filename = self.filename.as_deref().unwrap_or(path);
-                Ok(format!("https://huggingface.co/{repo}/resolve/{revision}/{filename}"))
+                Ok(format!(
+                    "https://huggingface.co/{repo}/resolve/{revision}/{filename}"
+                ))
             }
             "kaggle" => {
                 let owner = required(&self.owner, "kaggle owner")?;
                 let dataset = required(&self.dataset, "kaggle dataset")?;
                 let filename = self.filename.as_deref().unwrap_or(path);
-                Ok(format!("https://www.kaggle.com/api/v1/datasets/download/{owner}/{dataset}/{filename}"))
+                Ok(format!(
+                    "https://www.kaggle.com/api/v1/datasets/download/{owner}/{dataset}/{filename}"
+                ))
             }
             "modelscope" => {
                 let repo = required(&self.repo, "modelscope repo")?;
                 let revision = self.revision.as_deref().unwrap_or("master");
                 let filename = self.filename.as_deref().unwrap_or(path);
-                Ok(format!("https://modelscope.cn/models/{repo}/resolve/{revision}/{filename}"))
+                Ok(format!(
+                    "https://modelscope.cn/models/{repo}/resolve/{revision}/{filename}"
+                ))
             }
             "url" => Err(Error::Manifest("url mirror needs a url".into())),
-            other => Err(Error::Manifest(format!("unsupported mirror source {other}"))),
+            other => Err(Error::Manifest(format!(
+                "unsupported mirror source {other}"
+            ))),
         }
     }
 }
 
 fn required<'a>(value: &'a Option<String>, name: &str) -> Result<&'a str> {
-    value.as_deref().filter(|v| !v.is_empty()).ok_or_else(|| Error::Manifest(format!("{name} is required")))
+    value
+        .as_deref()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| Error::Manifest(format!("{name} is required")))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -108,7 +119,10 @@ pub struct ModelFile {
 
 impl ModelFile {
     pub fn urls(&self) -> Result<Vec<String>> {
-        self.mirrors.iter().map(|mirror| mirror.url_for(&self.path)).collect()
+        self.mirrors
+            .iter()
+            .map(|mirror| mirror.url_for(&self.path))
+            .collect()
     }
 
     fn validate(&mut self) -> Result<()> {
@@ -119,7 +133,10 @@ impl ModelFile {
         }
         for url in self.urls()? {
             if url.trim().is_empty() {
-                return Err(Error::Manifest(format!("{} has an empty mirror URL", self.path)));
+                return Err(Error::Manifest(format!(
+                    "{} has an empty mirror URL",
+                    self.path
+                )));
             }
         }
         Ok(())
@@ -163,7 +180,9 @@ pub struct Model {
     pub extra: BTreeMap<String, Value>,
 }
 
-fn default_version() -> String { "1".into() }
+fn default_version() -> String {
+    "1".into()
+}
 
 impl Model {
     fn validate(&mut self, app: &str) -> Result<()> {
@@ -186,7 +205,9 @@ impl Model {
         Ok(())
     }
 
-    pub fn available(&self) -> bool { self.status != "unavailable" }
+    pub fn available(&self) -> bool {
+        self.status != "unavailable"
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -206,25 +227,33 @@ impl AppManifest {
     }
 
     pub fn from_slice(bytes: &[u8], descriptors: &BTreeMap<String, Descriptor>) -> Result<Self> {
-        let value: Value = serde_json::from_slice(bytes).map_err(|e| Error::Manifest(e.to_string()))?;
+        let value: Value =
+            serde_json::from_slice(bytes).map_err(|e| Error::Manifest(e.to_string()))?;
         match value.get("schema") {
             Some(Value::Number(number)) if number.as_u64() == Some(1) => parse_schema1(value),
-            Some(Value::String(schema)) if schema == "voxprint-app-models/1" => parse_app_models(value, descriptors),
-            _ => Err(Error::Manifest("schema must be 1 or voxprint-app-models/1".into())),
+            Some(Value::String(schema)) if schema == "voxprint-app-models/1" => {
+                parse_app_models(value, descriptors)
+            }
+            _ => Err(Error::Manifest(
+                "schema must be 1 or voxprint-app-models/1".into(),
+            )),
         }
     }
 
     pub fn models_for_tier(&self, tier: VramTier, requested: Option<&[String]>) -> Vec<&Model> {
-        self.models.iter().filter(|model| {
-            let named = requested.is_some_and(|ids| ids.iter().any(|id| id == &model.id));
-            if requested.is_some() && !named {
-                return false;
-            }
-            if !named && (model.optional || model.on_demand || !model.available()) {
-                return false;
-            }
-            named || model.vram_tier == VramTier::Any || model.vram_tier == tier
-        }).collect()
+        self.models
+            .iter()
+            .filter(|model| {
+                let named = requested.is_some_and(|ids| ids.iter().any(|id| id == &model.id));
+                if requested.is_some() && !named {
+                    return false;
+                }
+                if !named && (model.optional || model.on_demand || !model.available()) {
+                    return false;
+                }
+                named || model.vram_tier == VramTier::Any || model.vram_tier == tier
+            })
+            .collect()
     }
 }
 
@@ -242,12 +271,20 @@ fn parse_schema1(value: Value) -> Result<AppManifest> {
     if raw.schema != 1 {
         return Err(Error::Manifest("schema must be 1".into()));
     }
-    let mut manifest = AppManifest { app: raw.app, models: raw.models, runtimes: raw.runtimes };
+    let mut manifest = AppManifest {
+        app: raw.app,
+        models: raw.models,
+        runtimes: raw.runtimes,
+    };
     let mut seen = BTreeSet::new();
     for model in &mut manifest.models {
         model.validate(&manifest.app)?;
         if !seen.insert((model.id.clone(), model.vram_tier, model.share_key.clone())) {
-            return Err(Error::Manifest(format!("duplicate model {} for tier {}", model.id, model.vram_tier.as_str())));
+            return Err(Error::Manifest(format!(
+                "duplicate model {} for tier {}",
+                model.id,
+                model.vram_tier.as_str()
+            )));
         }
     }
     Ok(manifest)
@@ -353,14 +390,24 @@ struct HookOutput {
     sha256: Option<String>,
 }
 
-fn parse_app_models(value: Value, descriptors: &BTreeMap<String, Descriptor>) -> Result<AppManifest> {
-    let raw: StrictApp = serde_json::from_value(value).map_err(|e| Error::Manifest(format!("strict voxprint-app-models/1: {e}")))?;
+fn parse_app_models(
+    value: Value,
+    descriptors: &BTreeMap<String, Descriptor>,
+) -> Result<AppManifest> {
+    let raw: StrictApp = serde_json::from_value(value)
+        .map_err(|e| Error::Manifest(format!("strict voxprint-app-models/1: {e}")))?;
     if raw.schema != "voxprint-app-models/1" || !valid_app_id(&raw.app_id) || raw.tiers.is_empty() {
-        return Err(Error::Manifest("invalid strict app id, schema, or empty tiers".into()));
+        return Err(Error::Manifest(
+            "invalid strict app id, schema, or empty tiers".into(),
+        ));
     }
-    if let Some(hook) = &raw.post_install { validate_hook(hook)?; }
+    if let Some(hook) = &raw.post_install {
+        validate_hook(hook)?;
+    }
     for hook in &raw.hooks {
-        if !valid_id(&hook.id) { return Err(Error::Manifest("invalid hook model id".into())); }
+        if !valid_id(&hook.id) {
+            return Err(Error::Manifest("invalid hook model id".into()));
+        }
         validate_hook(&hook.post_install)?;
     }
     let mut models = Vec::new();
@@ -373,15 +420,34 @@ fn parse_app_models(value: Value, descriptors: &BTreeMap<String, Descriptor>) ->
         };
         for entry in entries {
             let selection = match entry {
-                TierEntry::Id(id) => Selection { id, files: vec![], file_groups: vec![], label: String::new(), purpose: String::new(), group: String::new() },
+                TierEntry::Id(id) => Selection {
+                    id,
+                    files: vec![],
+                    file_groups: vec![],
+                    label: String::new(),
+                    purpose: String::new(),
+                    group: String::new(),
+                },
                 TierEntry::Selection(selection) => selection,
             };
-            models.push(model_from_descriptor(&selection, tier, false, None, descriptors, &raw.app_id)?);
+            models.push(model_from_descriptor(
+                &selection,
+                tier,
+                false,
+                None,
+                descriptors,
+                &raw.app_id,
+            )?);
         }
     }
     for optional in raw.optional {
-        if optional.min_vram_gib.is_some_and(|v| !v.is_finite() || v < 0.0) {
-            return Err(Error::Manifest("optional min_vram_gib must be non-negative".into()));
+        if optional
+            .min_vram_gib
+            .is_some_and(|v| !v.is_finite() || v < 0.0)
+        {
+            return Err(Error::Manifest(
+                "optional min_vram_gib must be non-negative".into(),
+            ));
         }
         let selection = Selection {
             id: optional.id,
@@ -391,7 +457,14 @@ fn parse_app_models(value: Value, descriptors: &BTreeMap<String, Descriptor>) ->
             purpose: optional.purpose,
             group: optional.group,
         };
-        models.push(model_from_descriptor(&selection, VramTier::Any, true, optional.min_vram_gib, descriptors, &raw.app_id)?);
+        models.push(model_from_descriptor(
+            &selection,
+            VramTier::Any,
+            true,
+            optional.min_vram_gib,
+            descriptors,
+            &raw.app_id,
+        )?);
     }
     for row in raw.unavailable {
         if !valid_id(&row.id) || row.reason.is_empty() {
@@ -419,24 +492,39 @@ fn parse_app_models(value: Value, descriptors: &BTreeMap<String, Descriptor>) ->
             });
         }
     }
-    Ok(AppManifest { app: raw.app_id, models, runtimes: raw.runtimes })
+    Ok(AppManifest {
+        app: raw.app_id,
+        models,
+        runtimes: raw.runtimes,
+    })
 }
 
 fn validate_hook(hook: &Hook) -> Result<()> {
     match hook {
         Hook::Argv(hook) => {
             if hook.argv.is_empty() || hook.timeout_s <= 0.0 || !hook.timeout_s.is_finite() {
-                return Err(Error::Manifest("post_install argv and positive timeout_s are required".into()));
+                return Err(Error::Manifest(
+                    "post_install argv and positive timeout_s are required".into(),
+                ));
             }
-            for path in &hook.produces { safe_relative_path(path)?; }
+            for path in &hook.produces {
+                safe_relative_path(path)?;
+            }
         }
         Hook::Cli(hook) => {
-            if hook.cli.is_empty() || hook.args.iter().any(|arg| arg.contains('\0')) || hook.timeout_s.is_some_and(|v| v <= 0.0 || !v.is_finite()) {
-                return Err(Error::Manifest("post_install cli and positive timeout are required".into()));
+            if hook.cli.is_empty()
+                || hook.args.iter().any(|arg| arg.contains('\0'))
+                || hook.timeout_s.is_some_and(|v| v <= 0.0 || !v.is_finite())
+            {
+                return Err(Error::Manifest(
+                    "post_install cli and positive timeout are required".into(),
+                ));
             }
             for output in &hook.outputs {
                 safe_relative_path(&output.path)?;
-                if let Some(sha) = &output.sha256 { normalized_sha256(sha)?; }
+                if let Some(sha) = &output.sha256 {
+                    normalized_sha256(sha)?;
+                }
             }
         }
     }
@@ -452,27 +540,54 @@ fn model_from_descriptor(
     app: &str,
 ) -> Result<Model> {
     if !valid_id(&selection.id) {
-        return Err(Error::Manifest(format!("invalid model id {}", selection.id)));
+        return Err(Error::Manifest(format!(
+            "invalid model id {}",
+            selection.id
+        )));
     }
-    let descriptor = descriptors.get(&selection.id).ok_or_else(|| Error::Manifest(format!("model {} is not available in the verified index", selection.id)))?;
-    let selected_groups: BTreeSet<&str> = selection.file_groups.iter().map(String::as_str).collect();
+    let descriptor = descriptors.get(&selection.id).ok_or_else(|| {
+        Error::Manifest(format!(
+            "model {} is not available in the verified index",
+            selection.id
+        ))
+    })?;
+    let selected_groups: BTreeSet<&str> =
+        selection.file_groups.iter().map(String::as_str).collect();
     for group in &selected_groups {
-        if !descriptor.file_groups.iter().any(|g| g.name.as_deref() == Some(*group)) {
-            return Err(Error::Manifest(format!("model {} has no file group {group}", descriptor.id)));
+        if !descriptor
+            .file_groups
+            .iter()
+            .any(|g| g.name.as_deref() == Some(*group))
+        {
+            return Err(Error::Manifest(format!(
+                "model {} has no file group {group}",
+                descriptor.id
+            )));
         }
     }
     let mut files = Vec::new();
     for file in &descriptor.files {
-        let glob_match = selection.files.is_empty() || selection.files.iter().any(|pattern| wildcard_match(pattern, &file.path));
+        let glob_match = selection.files.is_empty()
+            || selection
+                .files
+                .iter()
+                .any(|pattern| wildcard_match(pattern, &file.path));
         let group_match = descriptor.file_groups.iter().any(|group| {
-            group.name.as_deref().is_some_and(|name| selected_groups.contains(name)) && group.paths.contains(&file.path)
+            group
+                .name
+                .as_deref()
+                .is_some_and(|name| selected_groups.contains(name))
+                && group.paths.contains(&file.path)
         });
         if glob_match || group_match {
             files.push(file.as_model_file(&descriptor.mirrors)?);
         }
     }
     if files.is_empty() {
-        return Err(Error::Manifest(format!("file selection for {} matched nothing", descriptor.id)));
+        return Err(Error::Manifest(format!(
+            "file selection for {} matched nothing",
+            descriptor.id
+        )));
     }
     let mut model = Model {
         id: descriptor.id.clone(),
@@ -489,7 +604,11 @@ fn model_from_descriptor(
         name: BTreeMap::new(),
         status: String::new(),
         reason: String::new(),
-        share_key: descriptor.mirrors.first().map(|m| format!("{}@{}", m.reference, m.revision)).unwrap_or_default(),
+        share_key: descriptor
+            .mirrors
+            .first()
+            .map(|m| format!("{}@{}", m.reference, m.revision))
+            .unwrap_or_default(),
         post_install: descriptor.post_install.clone(),
         extra: BTreeMap::new(),
     };
@@ -517,7 +636,9 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
             return false;
         }
     }
-    while pi < p.len() && p[pi] == b'*' { pi += 1; }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
     pi == p.len()
 }
 
@@ -553,21 +674,34 @@ pub struct Descriptor {
 
 impl Descriptor {
     pub fn from_slice(bytes: &[u8]) -> Result<Self> {
-        let mut descriptor: Self = serde_json::from_slice(bytes).map_err(|e| Error::Descriptor(e.to_string()))?;
+        let mut descriptor: Self =
+            serde_json::from_slice(bytes).map_err(|e| Error::Descriptor(e.to_string()))?;
         descriptor.validate()?;
         Ok(descriptor)
     }
 
     fn validate(&mut self) -> Result<()> {
-        if self.schema != "voxprint-model/1" || !valid_id(&self.id) || self.display_name.is_empty() || self.app_ids.is_empty() || self.files.is_empty() || self.mirrors.is_empty() {
-            return Err(Error::Descriptor("required descriptor fields are missing or invalid".into()));
+        if self.schema != "voxprint-model/1"
+            || !valid_id(&self.id)
+            || self.display_name.is_empty()
+            || self.app_ids.is_empty()
+            || self.files.is_empty()
+            || self.mirrors.is_empty()
+        {
+            return Err(Error::Descriptor(
+                "required descriptor fields are missing or invalid".into(),
+            ));
         }
         let mut paths = BTreeSet::new();
         for file in &mut self.files {
             safe_relative_path(&file.path).map_err(|e| Error::Descriptor(e.to_string()))?;
-            file.sha256 = normalized_sha256(&file.sha256).map_err(|e| Error::Descriptor(e.to_string()))?;
+            file.sha256 =
+                normalized_sha256(&file.sha256).map_err(|e| Error::Descriptor(e.to_string()))?;
             if !paths.insert(file.path.clone()) {
-                return Err(Error::Descriptor(format!("duplicate file path {}", file.path)));
+                return Err(Error::Descriptor(format!(
+                    "duplicate file path {}",
+                    file.path
+                )));
             }
             if file.sources.is_empty() {
                 file.sources = self.mirrors.clone();
@@ -576,17 +710,28 @@ impl Descriptor {
         let mut groups = BTreeSet::new();
         for group in &self.file_groups {
             if group.paths.is_empty() || group.paths.iter().any(|path| !paths.contains(path)) {
-                return Err(Error::Descriptor("file group paths must name descriptor files".into()));
+                return Err(Error::Descriptor(
+                    "file group paths must name descriptor files".into(),
+                ));
             }
             if let Some(name) = &group.name {
                 if !valid_id(name) || !groups.insert(name.clone()) {
-                    return Err(Error::Descriptor(format!("invalid or duplicate file group {name}")));
+                    return Err(Error::Descriptor(format!(
+                        "invalid or duplicate file group {name}"
+                    )));
                 }
             }
-            for path in &group.paths { safe_relative_path(path).map_err(|e| Error::Descriptor(e.to_string()))?; }
+            for path in &group.paths {
+                safe_relative_path(path).map_err(|e| Error::Descriptor(e.to_string()))?;
+            }
         }
-        if self.tier.min_vram_gib < 0.0 || self.tier.recommended_vram_gib < 0.0 || self.tier.gpu_min_cc < 0.0 {
-            return Err(Error::Descriptor("VRAM and compute requirements must be non-negative".into()));
+        if self.tier.min_vram_gib < 0.0
+            || self.tier.recommended_vram_gib < 0.0
+            || self.tier.gpu_min_cc < 0.0
+        {
+            return Err(Error::Descriptor(
+                "VRAM and compute requirements must be non-negative".into(),
+            ));
         }
         Ok(())
     }
@@ -608,7 +753,11 @@ pub struct DescriptorFile {
 
 impl DescriptorFile {
     fn as_model_file(&self, mirrors: &[Source]) -> Result<ModelFile> {
-        let sources = if self.sources.is_empty() { mirrors } else { &self.sources };
+        let sources = if self.sources.is_empty() {
+            mirrors
+        } else {
+            &self.sources
+        };
         Ok(ModelFile {
             path: self.path.clone(),
             size: self.size,
@@ -623,7 +772,10 @@ impl DescriptorFile {
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum MirrorPolicy { Race, StrictPriority }
+pub enum MirrorPolicy {
+    Race,
+    StrictPriority,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -651,13 +803,16 @@ pub struct Source {
 impl Source {
     fn as_legacy(&self) -> LegacyMirror {
         LegacyMirror {
-            source: Some(match self.kind {
-                SourceKind::Hf => "huggingface",
-                SourceKind::Kaggle => "kaggle",
-                SourceKind::Gdrive => "url",
-                SourceKind::Modelscope => "modelscope",
-                SourceKind::Url => "url",
-            }.into()),
+            source: Some(
+                match self.kind {
+                    SourceKind::Hf => "huggingface",
+                    SourceKind::Kaggle => "kaggle",
+                    SourceKind::Gdrive => "url",
+                    SourceKind::Modelscope => "modelscope",
+                    SourceKind::Url => "url",
+                }
+                .into(),
+            ),
             url: (self.kind == SourceKind::Url).then(|| self.reference.clone()),
             repo: (self.kind != SourceKind::Url).then(|| self.reference.clone()),
             filename: None,
@@ -671,7 +826,13 @@ impl Source {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum SourceKind { Hf, Kaggle, Gdrive, Modelscope, Url }
+pub enum SourceKind {
+    Hf,
+    Kaggle,
+    Gdrive,
+    Modelscope,
+    Url,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

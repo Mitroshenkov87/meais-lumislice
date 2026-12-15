@@ -24,19 +24,42 @@ impl SuitePaths {
     }
 
     pub fn with_models(home: impl Into<PathBuf>, models: impl Into<PathBuf>) -> Self {
-        Self { home: home.into(), models: models.into() }
+        Self {
+            home: home.into(),
+            models: models.into(),
+        }
     }
 
-    pub fn home(&self) -> &Path { &self.home }
-    pub fn models_dir(&self) -> &Path { &self.models }
-    pub fn state_dir(&self) -> PathBuf { self.home.join("state") }
-    pub fn shared_dir(&self) -> PathBuf { self.home.join("shared") }
-    pub fn shared_manifest(&self) -> PathBuf { self.shared_dir().join("manifest.json") }
-    pub fn queue_file(&self) -> PathBuf { self.state_dir().join("mdl-queue.json") }
-    pub fn status_file(&self) -> PathBuf { self.state_dir().join("mdl-status.json") }
-    pub fn worker_lock(&self) -> PathBuf { self.state_dir().join("mdl-worker.lock") }
-    pub fn queue_lock(&self) -> PathBuf { self.state_dir().join("mdl-queue.lock") }
-    pub fn descriptor_cache_dir(&self) -> PathBuf { self.state_dir().join("mdl-descriptors") }
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+    pub fn models_dir(&self) -> &Path {
+        &self.models
+    }
+    pub fn state_dir(&self) -> PathBuf {
+        self.home.join("state")
+    }
+    pub fn shared_dir(&self) -> PathBuf {
+        self.home.join("shared")
+    }
+    pub fn shared_manifest(&self) -> PathBuf {
+        self.shared_dir().join("manifest.json")
+    }
+    pub fn queue_file(&self) -> PathBuf {
+        self.state_dir().join("mdl-queue.json")
+    }
+    pub fn status_file(&self) -> PathBuf {
+        self.state_dir().join("mdl-status.json")
+    }
+    pub fn worker_lock(&self) -> PathBuf {
+        self.state_dir().join("mdl-worker.lock")
+    }
+    pub fn queue_lock(&self) -> PathBuf {
+        self.state_dir().join("mdl-queue.lock")
+    }
+    pub fn descriptor_cache_dir(&self) -> PathBuf {
+        self.state_dir().join("mdl-descriptors")
+    }
 }
 
 pub fn discover_home() -> Result<PathBuf> {
@@ -53,11 +76,19 @@ pub fn discover_home() -> Result<PathBuf> {
 }
 
 pub fn final_home() -> PathBuf {
-    data_base().join(if cfg!(windows) { "VOXPrint AI Suite" } else { "voxprint-ai-suite" })
+    data_base().join(if cfg!(windows) {
+        "VOXPrint AI Suite"
+    } else {
+        "voxprint-ai-suite"
+    })
 }
 
 pub fn legacy_home() -> PathBuf {
-    data_base().join(if cfg!(windows) { "Voxprint" } else { "voxprint" })
+    data_base().join(if cfg!(windows) {
+        "Voxprint"
+    } else {
+        "voxprint"
+    })
 }
 
 fn data_base() -> PathBuf {
@@ -66,7 +97,10 @@ fn data_base() -> PathBuf {
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join("AppData").join("Local"));
     }
-    if let Some(path) = env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
+    if let Some(path) = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
         return path;
     }
     home_dir().join(".local").join("share")
@@ -85,7 +119,11 @@ pub fn models_dir(home: &Path) -> PathBuf {
     let state = home.join("state");
     if let Ok(bytes) = fs::read(state.join("suite.json")) {
         if let Ok(document) = serde_json::from_slice::<Value>(&bytes) {
-            if let Some(path) = document.get("models_dir").and_then(Value::as_str).and_then(|s| absolute_override(s.into())) {
+            if let Some(path) = document
+                .get("models_dir")
+                .and_then(Value::as_str)
+                .and_then(|s| absolute_override(s.into()))
+            {
                 return path;
             }
         }
@@ -117,7 +155,12 @@ fn absolute_override(value: std::ffi::OsString) -> Option<PathBuf> {
 }
 
 fn migrate_legacy_home(source: &Path, destination: &Path) -> Result<()> {
-    if source == destination || !source.is_dir() || source.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+    if source == destination
+        || !source.is_dir()
+        || source
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+    {
         return Ok(());
     }
     if fs::symlink_metadata(destination).is_ok() {
@@ -127,7 +170,10 @@ fn migrate_legacy_home(source: &Path, destination: &Path) -> Result<()> {
     fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
     match fs::rename(source, destination) {
         Ok(()) => crate::util::sync_directory(parent),
-        Err(error) if error.raw_os_error() == Some(18) || error.kind() == std::io::ErrorKind::CrossesDevices => {
+        Err(error)
+            if error.raw_os_error() == Some(18)
+                || error.kind() == std::io::ErrorKind::CrossesDevices =>
+        {
             copy_home_and_retire(source, destination)
         }
         Err(error) => Err(Error::io(destination, error)),
@@ -135,15 +181,31 @@ fn migrate_legacy_home(source: &Path, destination: &Path) -> Result<()> {
 }
 
 fn copy_home_and_retire(source: &Path, destination: &Path) -> Result<()> {
-    let staging = destination.with_file_name(format!(".{}.migrating", destination.file_name().unwrap_or_default().to_string_lossy()));
+    let staging = destination.with_file_name(format!(
+        ".{}.migrating",
+        destination
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+    ));
     if fs::symlink_metadata(&staging).is_ok() {
-        return Err(Error::io(&staging, std::io::Error::new(std::io::ErrorKind::AlreadyExists, "home migration staging path exists")));
+        return Err(Error::io(
+            &staging,
+            std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "home migration staging path exists",
+            ),
+        ));
     }
     copy_tree(source, &staging)?;
     let marker = serde_json::json!({"schema": 1, "from": source, "to": destination});
     crate::util::atomic_json(&staging.join(".voxprint-home-migration.json"), &marker)?;
     fs::rename(&staging, destination).map_err(|e| Error::io(destination, e))?;
-    let retired = source.with_file_name(format!("{}.migrated-{}", source.file_name().unwrap_or_default().to_string_lossy(), crate::util::unix_timestamp() / 86_400));
+    let retired = source.with_file_name(format!(
+        "{}.migrated-{}",
+        source.file_name().unwrap_or_default().to_string_lossy(),
+        crate::util::unix_timestamp() / 86_400
+    ));
     fs::rename(source, retired).map_err(|e| Error::io(source, e))?;
     Ok(())
 }
@@ -159,7 +221,13 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
             #[cfg(unix)]
             std::os::unix::fs::symlink(link, &target).map_err(|e| Error::io(&target, e))?;
             #[cfg(windows)]
-            return Err(Error::io(&target, std::io::Error::new(std::io::ErrorKind::Unsupported, "cannot migrate a symbolic link safely")));
+            return Err(Error::io(
+                &target,
+                std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "cannot migrate a symbolic link safely",
+                ),
+            ));
         } else if kind.is_dir() {
             copy_tree(&entry.path(), &target)?;
         } else if kind.is_file() {

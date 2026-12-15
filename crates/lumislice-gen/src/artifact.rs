@@ -1,11 +1,10 @@
-use image::ImageReader;
 use lumislice_gen_protocol::{
     final_path, Artifact, ArtifactKind, DoneEvent, ErrorCode, ProtocolError, RunRequest,
 };
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, Cursor, Read};
-use std::path::{Path, PathBuf};
+use std::io::{self, BufReader, Read};
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ArtifactLimits {
@@ -50,7 +49,10 @@ where
             .open(partial_path)
             .map_err(|error| internal_io("open partial output", error))?;
         writer(&mut file).map_err(|message| {
-            ProtocolError::new(ErrorCode::ArtifactInvalid, format!("artifact write failed: {message}"))
+            ProtocolError::new(
+                ErrorCode::ArtifactInvalid,
+                format!("artifact write failed: {message}"),
+            )
         })?;
         file.sync_all()
             .map_err(|error| internal_io("flush partial output", error))?;
@@ -143,8 +145,8 @@ pub fn inspect_artifact(
     kind: ArtifactKind,
     limits: ArtifactLimits,
 ) -> Result<Artifact, ProtocolError> {
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|error| internal_io("inspect artifact", error))?;
+    let metadata =
+        fs::symlink_metadata(path).map_err(|error| internal_io("inspect artifact", error))?;
     if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
         return Err(ProtocolError::new(
             ErrorCode::ArtifactInvalid,
@@ -173,28 +175,7 @@ pub fn inspect_artifact(
             }
         }
         ArtifactKind::Png => {
-            let reader = ImageReader::open(path)
-                .map_err(|error| artifact_invalid(format!("invalid image: {error}")))?
-                .with_guessed_format()
-                .map_err(|error| artifact_invalid(format!("invalid image format: {error}")))?;
-            if reader.format() != Some(image::ImageFormat::Png) {
-                return Err(artifact_invalid("expected a PNG artifact"));
-            }
-            let (width, height) = reader
-                .into_dimensions()
-                .map_err(|error| artifact_invalid(format!("invalid PNG dimensions: {error}")))?;
-            let pixels = u64::from(width)
-                .checked_mul(u64::from(height))
-                .ok_or_else(|| artifact_invalid("PNG dimensions overflow"))?;
-            if width == 0 || height == 0 || pixels > limits.max_decoded_pixels {
-                return Err(artifact_invalid("PNG dimensions are outside their limit"));
-            }
-            let bytes = fs::read(path).map_err(|error| internal_io("read PNG", error))?;
-            let image = image::load_from_memory(&bytes)
-                .map_err(|error| artifact_invalid(format!("cannot decode PNG: {error}")))?;
-            if u64::from(image.width()) * u64::from(image.height()) != pixels {
-                return Err(artifact_invalid("PNG dimensions changed while decoding"));
-            }
+            decode_png(path, limits.max_decoded_pixels)?;
         }
     }
 
@@ -205,6 +186,41 @@ pub fn inspect_artifact(
         bytes,
         sha256,
     })
+}
+
+pub fn decode_png(path: &Path, max_pixels: u64) -> Result<(u32, u32), ProtocolError> {
+    let file =
+        File::open(path).map_err(|error| artifact_invalid(format!("cannot open PNG: {error}")))?;
+    let mut decoder = png::Decoder::new(BufReader::new(file));
+    let allocation_limit = max_pixels
+        .checked_mul(8)
+        .and_then(|bytes| bytes.checked_add(64 * 1024))
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .unwrap_or(usize::MAX);
+    decoder.set_limits(png::Limits {
+        bytes: allocation_limit,
+    });
+    let mut reader = decoder
+        .read_info()
+        .map_err(|error| artifact_invalid(format!("invalid PNG: {error}")))?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    let pixels = u64::from(width)
+        .checked_mul(u64::from(height))
+        .ok_or_else(|| artifact_invalid("PNG dimensions overflow"))?;
+    if width == 0 || height == 0 || pixels > max_pixels {
+        return Err(artifact_invalid("PNG dimensions are outside their limit"));
+    }
+    let buffer_size = reader
+        .output_buffer_size()
+        .ok_or_else(|| artifact_invalid("PNG decoded size overflow"))?;
+    if buffer_size > allocation_limit {
+        return Err(artifact_invalid("PNG decoded allocation exceeds its limit"));
+    }
+    let mut buffer = vec![0_u8; buffer_size];
+    reader
+        .next_frame(&mut buffer)
+        .map_err(|error| artifact_invalid(format!("cannot decode PNG: {error}")))?;
+    Ok((width, height))
 }
 
 fn hash_file(path: &Path) -> Result<(u64, String), ProtocolError> {
@@ -270,20 +286,21 @@ fn atomic_replace(partial: &Path, final_path: &Path) -> Result<(), ProtocolError
     }
 }
 
-#[allow(dead_code)]
-fn _assert_cursor_is_used(_: Cursor<Vec<u8>>, _: PathBuf) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir() -> PathBuf {
         let path = std::env::temp_dir().join(format!(
             "lumislice-artifact-{}-{}",
             std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         fs::create_dir(&path).unwrap();
         path
@@ -307,7 +324,12 @@ mod tests {
         assert!(!partial.exists());
         assert_eq!(artifact.bytes, 134);
         assert_eq!(artifact.sha256.len(), 64);
-        inspect_artifact(Path::new(&artifact.path), ArtifactKind::Stl, ArtifactLimits::default()).unwrap();
+        inspect_artifact(
+            Path::new(&artifact.path),
+            ArtifactKind::Stl,
+            ArtifactLimits::default(),
+        )
+        .unwrap();
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -319,7 +341,10 @@ mod tests {
             partial.to_str().unwrap(),
             ArtifactKind::Stl,
             ArtifactLimits::default(),
-            |file| file.write_all(b"not an stl").map_err(|error| error.to_string()),
+            |file| {
+                file.write_all(b"not an stl")
+                    .map_err(|error| error.to_string())
+            },
         )
         .unwrap_err();
         assert_eq!(error.code, ErrorCode::ArtifactInvalid);

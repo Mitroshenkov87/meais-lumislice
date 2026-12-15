@@ -4,9 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-
-[lints]
-workspace = true
+autotests = false
 
 [features]
 default = ["mock"]
@@ -17,10 +15,19 @@ lux3d-cuda = ["lux3d"]
 
 [dependencies]
 lumislice-gen-protocol.path = "../lumislice-gen-protocol"
-image = { workspace = true, features = ["jpeg"] }
+png.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 stl_io.workspace = true
+
+[[test]]
+name = "process"
+path = "tests/process.rs"
+
+[[test]]
+name = "fixture_sidecar"
+path = "tests/fixture_sidecar.rs"
+harness = false
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -33,3 +40,6 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_JobObjects",
     "Win32_System_Threading",
 ] }
+
+[lints]
+workspace = true

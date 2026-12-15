@@ -301,12 +301,7 @@ impl Params {
             ));
         }
         bounded("params.num_tokens", self.num_tokens, 1, 1_048_576)?;
-        bounded(
-            "params.dense_octree_depth",
-            self.dense_octree_depth,
-            1,
-            16,
-        )?;
+        bounded("params.dense_octree_depth", self.dense_octree_depth, 1, 16)?;
         bounded(
             "params.hierarchical_octree_depth",
             self.hierarchical_octree_depth,
@@ -667,7 +662,11 @@ fn is_windows_absolute(path: &str) -> bool {
         || path.starts_with("//")
 }
 
-pub fn validate_partial_output(path: &str, extension: &str, name: &str) -> Result<(), ProtocolError> {
+pub fn validate_partial_output(
+    path: &str,
+    extension: &str,
+    name: &str,
+) -> Result<(), ProtocolError> {
     validate_absolute_path(path, name)?;
     let suffix = format!(".{extension}.partial");
     if !path.ends_with(&suffix) {
@@ -751,7 +750,7 @@ pub enum EventDisposition {
 #[derive(Debug, Clone)]
 pub struct JobEventReducer {
     job_id: String,
-    next_seq: u64,
+    last_seq: u64,
     terminal_seen: bool,
 }
 
@@ -759,7 +758,7 @@ impl JobEventReducer {
     pub fn new(job_id: impl Into<String>) -> Self {
         Self {
             job_id: job_id.into(),
-            next_seq: 1,
+            last_seq: 0,
             terminal_seen: false,
         }
     }
@@ -777,17 +776,14 @@ impl JobEventReducer {
                 "event received after the terminal event",
             ));
         }
-        if event.seq() != Some(self.next_seq) {
+        let seq = event.seq().unwrap_or(0);
+        if seq <= self.last_seq {
             return Err(ProtocolError::invalid(format!(
-                "non-monotonic seq: expected {}, got {}",
-                self.next_seq,
-                event.seq().unwrap_or(0)
+                "non-monotonic seq: expected greater than {}, got {seq}",
+                self.last_seq
             )));
         }
-        self.next_seq = self
-            .next_seq
-            .checked_add(1)
-            .ok_or_else(|| ProtocolError::invalid("seq overflow"))?;
+        self.last_seq = seq;
         self.terminal_seen = event.is_terminal();
         Ok(EventDisposition::Accepted)
     }
@@ -824,7 +820,10 @@ mod tests {
     #[test]
     fn request_round_trip_and_operation_validation() {
         let encoded = encode_line(&Request::Run(run())).unwrap();
-        assert_eq!(decode_request(encoded.trim_end().as_bytes()).unwrap(), Request::Run(run()));
+        assert_eq!(
+            decode_request(encoded.trim_end().as_bytes()).unwrap(),
+            Request::Run(run())
+        );
 
         let mut segment = run();
         segment.op = Operation::Segment;
@@ -838,7 +837,10 @@ mod tests {
         };
         segment.validate().unwrap();
         segment.output.mesh = Some("/tmp/unexpected.stl.partial".into());
-        assert_eq!(segment.validate().unwrap_err().code, ErrorCode::InvalidRequest);
+        assert_eq!(
+            segment.validate().unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
     }
 
     #[test]
@@ -846,7 +848,10 @@ mod tests {
         let unknown = br#"{"protocol":1,"type":"cancel","job_id":"a","extra":true}"#;
         assert!(decode_request(unknown).is_err());
         let version = br#"{"protocol":2,"type":"cancel","job_id":"a"}"#;
-        assert_eq!(decode_request(version).unwrap_err().code, ErrorCode::UnsupportedProtocol);
+        assert_eq!(
+            decode_request(version).unwrap_err().code,
+            ErrorCode::UnsupportedProtocol
+        );
     }
 
     #[test]
@@ -876,7 +881,12 @@ mod tests {
 
     #[test]
     fn line_limit_is_exact() {
-        assert_eq!(decode_request(&vec![b' '; MAX_LINE_BYTES + 1]).unwrap_err().code, ErrorCode::InvalidRequest);
+        assert_eq!(
+            decode_request(&vec![b' '; MAX_LINE_BYTES + 1])
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidRequest
+        );
         assert!(decode_event(b"{\"protocol\":1,\"type\":\"ready\",\"backend\":\"mock\",\"operations\":[\"segment\"]}\n").is_err());
     }
 
@@ -895,13 +905,17 @@ mod tests {
     #[test]
     fn reducer_ignores_stale_ids_and_enforces_sequence_and_terminal() {
         let mut reducer = JobEventReducer::new("new");
-        assert_eq!(reducer.accept(&progress("old", 1)).unwrap(), EventDisposition::StaleJob);
-        assert!(reducer.accept(&progress("new", 2)).is_err());
-        reducer.accept(&progress("new", 1)).unwrap();
+        assert_eq!(
+            reducer.accept(&progress("old", 1)).unwrap(),
+            EventDisposition::StaleJob
+        );
+        reducer.accept(&progress("new", 2)).unwrap();
+        assert!(reducer.accept(&progress("new", 1)).is_err());
+        reducer.accept(&progress("new", 3)).unwrap();
         let done = Event::Done(DoneEvent {
             protocol: 1,
             job_id: "new".into(),
-            seq: 2,
+            seq: 5,
             artifacts: vec![Artifact {
                 kind: ArtifactKind::Stl,
                 path: "/tmp/model.stl".into(),

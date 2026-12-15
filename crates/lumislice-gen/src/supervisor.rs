@@ -7,7 +7,7 @@ use lumislice_gen_protocol::{
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -184,9 +184,9 @@ impl Sidecar {
             .env_remove("HUGGINGFACE_TOKEN");
         command.envs(config.env.iter().cloned());
         let mut process = ProcessCleanup::configure(&mut command)?;
-        let mut child = command.spawn().map_err(|error| {
-            SupervisorError::crashed(format!("cannot spawn sidecar: {error}"))
-        })?;
+        let mut child = command
+            .spawn()
+            .map_err(|error| SupervisorError::crashed(format!("cannot spawn sidecar: {error}")))?;
         #[cfg(unix)]
         process.set_pid(child.id());
         if let Err(error) = process.attach(&child) {
@@ -199,12 +199,14 @@ impl Sidecar {
         }
 
         let stdin = child.stdin.take();
-        let stdout = child.stdout.take().ok_or_else(|| {
-            SupervisorError::crashed("sidecar stdout was not piped")
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            SupervisorError::crashed("sidecar stderr was not piped")
-        })?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| SupervisorError::crashed("sidecar stdout was not piped"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| SupervisorError::crashed("sidecar stderr was not piped"))?;
         let (sender, receiver) = mpsc::sync_channel(config.channel_bound);
         thread::Builder::new()
             .name("lumislice-gen-stdout".into())
@@ -250,9 +252,10 @@ impl Sidecar {
             ));
         }
         let line = encode_line(request)?;
-        let stdin = self.stdin.as_mut().ok_or_else(|| {
-            SupervisorError::crashed("sidecar stdin is closed")
-        })?;
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| SupervisorError::crashed("sidecar stdin is closed"))?;
         stdin
             .write_all(line.as_bytes())
             .and_then(|()| stdin.flush())
@@ -283,7 +286,9 @@ impl Sidecar {
                 }
                 IoMessage::Oversized => {
                     self.kill();
-                    return Err(SupervisorError::crashed("sidecar emitted an oversized line"));
+                    return Err(SupervisorError::crashed(
+                        "sidecar emitted an oversized line",
+                    ));
                 }
                 IoMessage::ReadFailed(error) => {
                     self.kill();
@@ -344,12 +349,7 @@ impl Sidecar {
         if let Some(terminal) = &self.terminal {
             return Ok(terminal.clone());
         }
-        if self
-            .active_run
-            .as_ref()
-            .map(|run| run.job_id.as_str())
-            != Some(job_id)
-        {
+        if self.active_run.as_ref().map(|run| run.job_id.as_str()) != Some(job_id) {
             return Err(SupervisorError::new(
                 ErrorCode::InvalidRequest,
                 "cancellation job_id is not active",
@@ -370,7 +370,26 @@ impl Sidecar {
                     "cancellation grace expired; sidecar process tree was killed",
                 ));
             }
-            match self.receive(remaining.min(self.config.heartbeat))? {
+            let message = match self
+                .receiver
+                .recv_timeout(remaining.min(self.config.heartbeat))
+            {
+                Ok(message) => message,
+                Err(RecvTimeoutError::Timeout) => {
+                    self.kill();
+                    return Err(SupervisorError::new(
+                        ErrorCode::Cancelled,
+                        "cancellation grace expired; sidecar process tree was killed",
+                    ));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.kill();
+                    return Err(SupervisorError::crashed(
+                        "sidecar reader disconnected during cancellation",
+                    ));
+                }
+            };
+            match message {
                 IoMessage::Line(line) => {
                     let event = decode_event(&line).map_err(|error| {
                         SupervisorError::crashed(format!("invalid sidecar event: {error}"))
@@ -409,11 +428,6 @@ impl Sidecar {
         })?;
         let deadline = Instant::now() + self.config.heartbeat;
         loop {
-            if let Some(status) = self.child.try_wait().map_err(|error| {
-                SupervisorError::crashed(format!("cannot query sidecar exit: {error}"))
-            })? {
-                return self.validate_exit(status, &terminal);
-            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 self.kill();
@@ -456,7 +470,11 @@ impl Sidecar {
         }
     }
 
-    fn validate_exit(&self, status: ExitStatus, terminal: &Event) -> Result<ExitStatus, SupervisorError> {
+    fn validate_exit(
+        &self,
+        status: ExitStatus,
+        terminal: &Event,
+    ) -> Result<ExitStatus, SupervisorError> {
         let expected = match terminal {
             Event::Done(_) => 0,
             Event::Error(error) if error.code == ErrorCode::Cancelled => 3,
@@ -482,12 +500,14 @@ impl Sidecar {
             }
             if Instant::now() >= deadline {
                 self.kill();
-                return Err(SupervisorError::crashed(
-                    "sidecar did not exit after EOF",
-                ));
+                return Err(SupervisorError::crashed("sidecar did not exit after EOF"));
             }
             thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    pub fn close_stdin(&mut self) {
+        self.stdin.take();
     }
 
     pub fn kill(&mut self) {
@@ -498,7 +518,10 @@ impl Sidecar {
     }
 
     pub fn stderr(&self) -> String {
-        let log = self.stderr.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let log = self
+            .stderr
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut text = String::from_utf8_lossy(&log.bytes).into_owned();
         if log.truncated {
             text.push_str("\n[stderr truncated]");
@@ -675,7 +698,8 @@ mod windows_job {
         }
 
         pub fn assign(&self, child: &Child) -> io::Result<()> {
-            let result = unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) };
+            let result =
+                unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) };
             if result == 0 {
                 Err(io::Error::last_os_error())
             } else {
@@ -698,6 +722,3 @@ mod windows_job {
         }
     }
 }
-
-#[allow(dead_code)]
-fn _path_is_used(_: &Path) {}

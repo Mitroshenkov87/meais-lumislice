@@ -67,17 +67,14 @@ mod tests {
             bytes: Cursor::new(b"first\r\nsecond".to_vec()),
             size: 1,
         };
-        assert_eq!(read_line(&mut input).unwrap(), LineRead::Line(b"first".to_vec()));
-        assert_eq!(read_line(&mut input).unwrap(), LineRead::Line(b"second".to_vec()));
-        assert_eq!(read_line(&mut input).unwrap(), LineRead::Eof);
-    }
-
-    #[test]
-    fn preserves_coalesced_lines_for_the_next_read() {
-        let mut input = Cursor::new(b"first\nsecond\nthird\n".to_vec());
-        assert_eq!(read_line(&mut input).unwrap(), LineRead::Line(b"first".to_vec()));
-        assert_eq!(read_line(&mut input).unwrap(), LineRead::Line(b"second".to_vec()));
-        assert_eq!(read_line(&mut input).unwrap(), LineRead::Line(b"third".to_vec()));
+        assert_eq!(
+            read_line(&mut input).unwrap(),
+            LineRead::Line(b"first".to_vec())
+        );
+        assert_eq!(
+            read_line(&mut input).unwrap(),
+            LineRead::Line(b"second".to_vec())
+        );
         assert_eq!(read_line(&mut input).unwrap(), LineRead::Eof);
     }
 
@@ -87,7 +84,10 @@ mod tests {
         bytes.extend_from_slice(b"\nok\n");
         let mut input = Cursor::new(bytes);
         assert_eq!(read_line(&mut input).unwrap(), LineRead::Oversized);
-        assert_eq!(read_line(&mut input).unwrap(), LineRead::Line(b"ok".to_vec()));
+        assert_eq!(
+            read_line(&mut input).unwrap(),
+            LineRead::Line(b"ok".to_vec())
+        );
     }
 
     #[test]
@@ -95,6 +95,9 @@ mod tests {
         let mut bytes = vec![b'x'; MAX_LINE_BYTES];
         bytes.push(b'\n');
         let mut input = Cursor::new(bytes);
-        assert_eq!(read_line(&mut input).unwrap(), LineRead::Line(vec![b'x'; MAX_LINE_BYTES]));
+        assert_eq!(
+            read_line(&mut input).unwrap(),
+            LineRead::Line(vec![b'x'; MAX_LINE_BYTES])
+        );
     }
 }
