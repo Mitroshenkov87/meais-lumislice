@@ -9,6 +9,21 @@ All notable changes to Lumislice are recorded here.
 - Add deterministic mesh analysis and repair reports, tolerant welding, bounded-hole filling, manifold validation, auto-orientation, target world-Z height scaling, and drain verification.
 - Add deterministic CPU BVH wall-thickness sampling with percentiles and world-space violation markers; expose analysis and preparation controls in Russian and English, including **Создание полости**.
 - Export prepared models as STL, OBJ, or 3MF, and cover prepared-model slicing to CTB v5 and PM4U.
+### Generation and model foundation
+
+- Add the versioned JSON-lines generation protocol, process supervision, and deterministic mock sidecar with validated artifacts, progress, errors, cancellation, and crash handling.
+- Add the native `lumislice-mdl` foundation for signed model catalogs, verified shared blobs, resumable downloads, model views, and compatible queue/state files.
+
+### Models and supports
+
+- Reduce automatic support density with connected overhang patches, explicit profile spacing, island coverage, and model-intersection culling.
+- Apply Light, Medium, and Heavy profile changes to existing automatic supports immediately while preserving manual supports.
+- Improve automatic orientation with support-count constraints and lower maximum cross-section selection for standing figures.
+
+### Installation and verification
+
+- Add reusable installed-GUI smoke checks and a physical Windows/ROG validation checklist.
+- Parameterize the screenshot harness with `LUMISLICE_GUI` and `REPO_ROOT`.
 
 ### Text-to-model generation foundation
 

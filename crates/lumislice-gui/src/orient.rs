@@ -1,10 +1,10 @@
 //! Automatic print orientation.
 //!
-//! Candidate "up" directions are scored by what makes a resin print harder:
-//! downward-facing area that needs supports, printed height (layer count and
-//! time) and the largest cross-section (peel force on every layer). The
-//! candidates are an even sample of the sphere, the common 30° and 45° tilts,
-//! and every large flat face laid on the plate.
+//! Candidate "up" directions are first constrained by their estimated support
+//! count. Candidates near the minimum then compete on largest cross-section
+//! (peel force), printed height and remaining overhang area. The candidates
+//! are an even sample within 45° of the current direction, the common 30° and
+//! 45° tilts, and every large flat face laid on the plate.
 
 use lumislice_slice::{Mesh, Vec3};
 
@@ -12,9 +12,11 @@ use lumislice_slice::{Mesh, Vec3};
 const PLATE_CONTACT_MM: f32 = 0.1;
 const SPHERE_SAMPLES: usize = 160;
 const SECTION_BINS: usize = 128;
-/// A new orientation must beat the current one by this fraction, so models
-/// that are already well placed are left alone.
-const KEEP_CURRENT_MARGIN: f32 = 0.03;
+const SUPPORT_COUNT_LIMIT: f32 = 1.15;
+const SUPPORT_SPACING_MM: f32 = 3.0;
+const MAX_ORGANIC_TILT_DEGREES: f32 = 45.0;
+const MECHANICAL_FACE_AREA_FRACTION: f32 = 0.2;
+const MECHANICAL_FACE_MAX_AREA_FRACTION: f32 = 0.5;
 
 const OVERHANG_WEIGHT: f32 = 1.0;
 const HEIGHT_WEIGHT: f32 = 0.05;
@@ -56,12 +58,40 @@ pub struct Orientation {
     pub height_mm: f32,
     /// Downward-facing area that needs supports, weighted by steepness.
     pub overhang_area_mm2: f32,
+    /// Estimated contacts at the Medium profile's 3.0 mm XY spacing.
+    pub support_count: u32,
     pub max_section_mm2: f32,
+    /// Legacy normalized diagnostic score; selection uses the staged ordering.
     pub score: f32,
 }
 
-/// Score, height, overhang area and largest cross-section.
-type Scores = (f32, f32, f32, f32);
+#[derive(Clone, Copy, Debug)]
+struct Scores {
+    height_mm: f32,
+    overhang_area_mm2: f32,
+    support_count: u32,
+    max_section_mm2: f32,
+    score: f32,
+}
+
+impl Scores {
+    fn orientation(self, rotation_deg: [f32; 2]) -> Orientation {
+        Orientation {
+            rotation_deg,
+            height_mm: self.height_mm,
+            overhang_area_mm2: self.overhang_area_mm2,
+            support_count: self.support_count,
+            max_section_mm2: self.max_section_mm2,
+            score: self.score,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Candidate {
+    rotation_deg: [f32; 2],
+    mechanical_flat_face: bool,
+}
 
 struct Faces {
     normals: Vec<Vec3>,
@@ -142,14 +172,21 @@ fn score_direction(
         .clamp(0.0, 89.0)
         .to_radians()
         .cos();
+    let support_cos = 45.0_f32.to_radians().cos();
     let mut overhang = 0.0_f32;
+    let mut support_area = 0.0_f32;
     let mut bins = [0.0_f32; SECTION_BINS];
     let bin_scale = SECTION_BINS as f32 / height.max(1e-3);
     for ((normal, area), centroid) in faces.normals.iter().zip(&faces.areas).zip(&faces.centroids) {
         let facing = dot(*normal, up);
         let above = dot(*centroid, up) - low;
-        if facing < -overhang_cos && above > PLATE_CONTACT_MM {
-            overhang += area * -facing;
+        if above > PLATE_CONTACT_MM {
+            if facing < -overhang_cos {
+                overhang += area * -facing;
+            }
+            if facing < -support_cos {
+                support_area += area * -facing;
+            }
         }
         // Divergence theorem: the cross-section at height h equals the
         // downward projected area of the surface below h.
@@ -166,7 +203,16 @@ fn score_direction(
     let score = OVERHANG_WEIGHT * overhang / faces.total_area
         + HEIGHT_WEIGHT * height / size
         + SECTION_WEIGHT * max_section / faces.total_area;
-    Some((score, height, overhang, max_section))
+    let support_count = (support_area / (SUPPORT_SPACING_MM * SUPPORT_SPACING_MM))
+        .ceil()
+        .min(u32::MAX as f32) as u32;
+    Some(Scores {
+        height_mm: height,
+        overhang_area_mm2: overhang,
+        support_count,
+        max_section_mm2: max_section,
+        score,
+    })
 }
 
 /// The build direction (model coordinates) produced by a rotation.
@@ -198,20 +244,29 @@ fn rotation_for(up: Vec3) -> [f32; 2] {
         .unwrap_or([0.0, 0.0])
 }
 
-fn candidate_directions(faces: &Faces) -> Vec<Vec3> {
+fn candidate_directions(faces: &Faces) -> Vec<Candidate> {
     let mut directions = Vec::with_capacity(SPHERE_SAMPLES + 32);
     // Fibonacci sphere.
     let golden = std::f32::consts::PI * (3.0 - 5.0_f32.sqrt());
     for i in 0..SPHERE_SAMPLES {
         let z = 1.0 - 2.0 * (i as f32 + 0.5) / SPHERE_SAMPLES as f32;
         let r = (1.0 - z * z).max(0.0).sqrt();
-        let theta = golden * i as f32;
-        directions.push([r * theta.cos(), r * theta.sin(), z]);
+        if z >= MAX_ORGANIC_TILT_DEGREES.to_radians().cos() {
+            let theta = golden * i as f32;
+            directions.push(Candidate {
+                rotation_deg: rotation_for([r * theta.cos(), r * theta.sin(), z]),
+                mechanical_flat_face: false,
+            });
+        }
     }
     // Common tilts away from the current orientation.
     for angle in [30.0_f32, 45.0, -30.0, -45.0] {
-        directions.push(up_vector([angle, 0.0]));
-        directions.push(up_vector([0.0, angle]));
+        for rotation_deg in [[angle, 0.0], [0.0, angle]] {
+            directions.push(Candidate {
+                rotation_deg,
+                mechanical_flat_face: false,
+            });
+        }
     }
     // Large flat faces laid on the plate: group normals and take the biggest.
     let mut groups: std::collections::HashMap<[i32; 3], (f32, Vec3)> = Default::default();
@@ -229,7 +284,11 @@ fn candidate_directions(faces: &Faces) -> Vec<Vec3> {
         }
         let length = dot(sum, sum).sqrt();
         if length > 0.0 {
-            directions.push(scale(sum, -1.0 / length));
+            directions.push(Candidate {
+                rotation_deg: rotation_for(scale(sum, -1.0 / length)),
+                mechanical_flat_face: (area >= faces.total_area * MECHANICAL_FACE_AREA_FRACTION)
+                    && (area <= faces.total_area * MECHANICAL_FACE_MAX_AREA_FRACTION),
+            });
         }
     }
     directions
@@ -243,15 +302,7 @@ pub fn evaluate(
     options: &OrientOptions,
 ) -> Option<Orientation> {
     let faces = Faces::new(mesh);
-    score_direction(&faces, rotation_deg, options).map(
-        |(score, height_mm, overhang_area_mm2, max_section_mm2)| Orientation {
-            rotation_deg,
-            height_mm,
-            overhang_area_mm2,
-            max_section_mm2,
-            score,
-        },
-    )
+    score_direction(&faces, rotation_deg, options).map(|scores| scores.orientation(rotation_deg))
 }
 
 /// The best orientation for `mesh` (given without rotation). Returns `None`
@@ -261,23 +312,29 @@ pub fn best_orientation(mesh: &Mesh, options: &OrientOptions) -> Option<Orientat
     if faces.areas.is_empty() {
         return None;
     }
-    let rotations: Vec<[f32; 2]> = candidate_directions(&faces)
-        .into_iter()
-        .map(rotation_for)
-        .collect();
+    let mut candidates = candidate_directions(&faces);
+    candidates.push(Candidate {
+        rotation_deg: [0.0, 0.0],
+        mechanical_flat_face: false,
+    });
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
-        .min(rotations.len())
+        .min(candidates.len())
         .max(1);
-    let chunk = rotations.len().div_ceil(threads);
+    let chunk = candidates.len().div_ceil(threads);
     let faces = &faces;
-    let scored: Vec<([f32; 2], Option<Scores>)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = rotations
+    let scored: Vec<(Candidate, Option<Scores>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = candidates
             .chunks(chunk)
             .map(|part| {
                 scope.spawn(move || {
                     part.iter()
-                        .map(|rotation| (*rotation, score_direction(faces, *rotation, options)))
+                        .map(|candidate| {
+                            (
+                                *candidate,
+                                score_direction(faces, candidate.rotation_deg, options),
+                            )
+                        })
                         .collect::<Vec<_>>()
                 })
             })
@@ -287,27 +344,39 @@ pub fn best_orientation(mesh: &Mesh, options: &OrientOptions) -> Option<Orientat
             .flat_map(|handle| handle.join().unwrap_or_default())
             .collect()
     });
-    let current = score_direction(faces, [0.0, 0.0], options);
-    let best = scored
+    let scored: Vec<(Candidate, Scores)> = scored
         .into_iter()
-        .filter_map(|(rotation, score)| score.map(|score| (rotation, score)))
-        .min_by(|a, b| a.1 .0.total_cmp(&b.1 .0));
-    let (rotation_deg, (score, height_mm, overhang_area_mm2, max_section_mm2)) =
-        match (best, current) {
-            (Some(best), Some(current)) if best.1 .0 < current.0 * (1.0 - KEEP_CURRENT_MARGIN) => {
-                best
-            }
-            (_, Some(current)) => ([0.0, 0.0], current),
-            (Some(best), None) => best,
-            (None, None) => return None,
-        };
-    Some(Orientation {
-        rotation_deg,
-        height_mm,
-        overhang_area_mm2,
-        max_section_mm2,
-        score,
-    })
+        .filter_map(|(candidate, scores)| scores.map(|scores| (candidate, scores)))
+        .collect();
+    let best = select_candidate(&scored)?;
+    Some(best.1.orientation(best.0.rotation_deg))
+}
+
+fn select_candidate(scored: &[(Candidate, Scores)]) -> Option<(Candidate, Scores)> {
+    let minimum_supports = scored.iter().map(|entry| entry.1.support_count).min()?;
+    let support_limit = minimum_supports as f32 * SUPPORT_COUNT_LIMIT;
+    let eligible: Vec<(Candidate, Scores)> = scored
+        .iter()
+        .copied()
+        .filter(|entry| entry.1.support_count as f32 <= support_limit)
+        .collect();
+
+    // Broad planar faces are the reliable contact choice for mechanical parts.
+    // Keep that established behavior; organic figures rarely have one face
+    // covering this fraction of their total surface.
+    let mechanical = scored
+        .iter()
+        .filter(|entry| entry.0.mechanical_flat_face)
+        .min_by(|a, b| a.1.score.total_cmp(&b.1.score));
+    let best = mechanical.or_else(|| {
+        eligible.iter().min_by(|a, b| {
+            a.1.max_section_mm2
+                .total_cmp(&b.1.max_section_mm2)
+                .then_with(|| a.1.height_mm.total_cmp(&b.1.height_mm))
+                .then_with(|| a.1.overhang_area_mm2.total_cmp(&b.1.overhang_area_mm2))
+        })
+    })?;
+    Some(*best)
 }
 
 fn rotate_x(point: Vec3, angle: f32) -> Vec3 {
@@ -417,6 +486,78 @@ mod tests {
         }
     }
 
+    fn load_bonus_figure() -> Mesh {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/scorpion-girl-1to20.stl");
+        let mut file = std::fs::File::open(path).unwrap();
+        let stl = stl_io::read_stl(&mut file).unwrap();
+        Mesh {
+            tris: stl
+                .faces
+                .into_iter()
+                .map(|face| {
+                    face.vertices.map(|index| {
+                        let vertex = stl.vertices[index];
+                        [vertex[0], vertex[1], vertex[2]]
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn bonus_figure_uses_support_constrained_low_peel_pose() {
+        let mesh = load_bonus_figure();
+        let options = OrientOptions::default();
+        let upright = evaluate(&mesh, [0.0, 0.0], &options).unwrap();
+        let best = best_orientation(&mesh, &options).unwrap();
+        let tilt = up_vector(best.rotation_deg)[2].acos().to_degrees();
+        assert!((30.0..=45.0).contains(&tilt), "{best:?}, tilt {tilt}");
+        assert!(
+            best.max_section_mm2 < upright.max_section_mm2 * 0.5,
+            "upright {upright:?}, best {best:?}"
+        );
+        assert!(
+            best.support_count as f32 <= upright.support_count as f32 * SUPPORT_COUNT_LIMIT,
+            "upright {upright:?}, best {best:?}"
+        );
+    }
+
+    #[test]
+    fn two_stage_objective_filters_supports_then_orders_peel_height_area() {
+        let candidate =
+            |id, support_count, max_section_mm2, height_mm, overhang_area_mm2, score| {
+                (
+                    Candidate {
+                        rotation_deg: [id, 0.0],
+                        mechanical_flat_face: false,
+                    },
+                    Scores {
+                        height_mm,
+                        overhang_area_mm2,
+                        support_count,
+                        max_section_mm2,
+                        score,
+                    },
+                )
+            };
+        let scored = [
+            candidate(0.0, 100, 400.0, 5.0, 0.0, 0.0),
+            candidate(1.0, 114, 200.0, 20.0, 10.0, 0.1),
+            // Lower peel, but outside 1.15x the 100-contact minimum.
+            candidate(2.0, 116, 100.0, 1.0, 0.0, 0.0),
+            candidate(3.0, 114, 200.0, 15.0, 10.0, 0.2),
+            // An arbitrary diagnostic score must not override the new ordering.
+            candidate(4.0, 115, 200.0, 15.0, 5.0, 999.0),
+        ];
+        let best = select_candidate(&scored).unwrap();
+        assert_eq!(best.0.rotation_deg, [4.0, 0.0]);
+        assert_eq!(best.1.support_count, 115);
+        assert_eq!(best.1.max_section_mm2, 200.0);
+        assert_eq!(best.1.height_mm, 15.0);
+        assert_eq!(best.1.overhang_area_mm2, 5.0);
+    }
+
     #[test]
     fn rotation_for_turns_direction_up() {
         for up in [
@@ -449,7 +590,9 @@ mod tests {
         let best = best_orientation(&mesh, &options).unwrap();
         assert!(best.score < before.score);
         assert!(best.overhang_area_mm2 < 1e-3, "{best:?}");
+        assert_eq!(best.support_count, 0, "{best:?}");
         assert!((best.height_mm - 4.0).abs() < 0.01, "{best:?}");
+        assert!((best.max_section_mm2 - 600.0).abs() < 0.01, "{best:?}");
     }
 
     #[test]
