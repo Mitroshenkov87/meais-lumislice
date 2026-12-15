@@ -2,7 +2,7 @@ use crate::print_settings::{PrintSettings, ProjectPrintProfile};
 use crate::scene::{ModelId, Scene, SceneModel, SceneSupport, SupportId, SupportOrigin, Transform};
 use lumislice_core::{Printer, PrinterDatabase};
 use lumislice_slice::{Mesh, Vec3};
-use lumislice_supports::SupportLevel;
+use lumislice_supports::{SupportLevel, SupportStructure};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{Cursor, Read, Write};
@@ -22,6 +22,8 @@ pub struct HollowingSettings {
     pub wall_thickness_mm: f32,
     pub drain: bool,
     pub drain_diameter_mm: f32,
+    #[serde(default)]
+    pub infill_density_percent: f32,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -48,6 +50,35 @@ impl From<SupportProfile> for SupportLevel {
             SupportProfile::Light => Self::Light,
             SupportProfile::Medium => Self::Medium,
             SupportProfile::Heavy => Self::Heavy,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SupportStructureProfile {
+    #[default]
+    Pillars,
+    Branches,
+    Tree,
+}
+
+impl From<SupportStructure> for SupportStructureProfile {
+    fn from(structure: SupportStructure) -> Self {
+        match structure {
+            SupportStructure::Pillars => Self::Pillars,
+            SupportStructure::Branches => Self::Branches,
+            SupportStructure::Tree => Self::Tree,
+        }
+    }
+}
+
+impl From<SupportStructureProfile> for SupportStructure {
+    fn from(structure: SupportStructureProfile) -> Self {
+        match structure {
+            SupportStructureProfile::Pillars => Self::Pillars,
+            SupportStructureProfile::Branches => Self::Branches,
+            SupportStructureProfile::Tree => Self::Tree,
         }
     }
 }
@@ -116,6 +147,8 @@ struct ProjectDocument {
     print_settings: PrintSettings,
     hollowing: HollowingSettings,
     support_level: SupportProfile,
+    #[serde(default)]
+    support_structure: SupportStructureProfile,
     slice_active_only: bool,
     selected_model: Option<ModelId>,
     models: Vec<ProjectModel>,
@@ -128,6 +161,7 @@ pub struct LoadedProject {
     pub print_profile: ProjectPrintProfile,
     pub hollowing: HollowingSettings,
     pub support_level: SupportLevel,
+    pub support_structure: SupportStructure,
     pub slice_active_only: bool,
 }
 
@@ -146,6 +180,7 @@ pub fn save(
     print_settings: &PrintSettings,
     hollowing: HollowingSettings,
     support_level: SupportLevel,
+    support_structure: SupportStructure,
     slice_active_only: bool,
 ) -> Result<(), String> {
     print_settings.validate()?;
@@ -181,6 +216,7 @@ pub fn save(
         print_settings: print_settings.clone(),
         hollowing,
         support_level: support_level.into(),
+        support_structure: support_structure.into(),
         slice_active_only,
         selected_model: scene.selected(),
         models,
@@ -297,6 +333,7 @@ pub fn load(path: &Path) -> Result<LoadedProject, String> {
         print_profile,
         hollowing: document.hollowing,
         support_level: document.support_level.into(),
+        support_structure: document.support_structure.into(),
         slice_active_only: document.slice_active_only,
     })
 }
@@ -306,8 +343,12 @@ fn validate_hollowing(settings: HollowingSettings) -> Result<(), String> {
         || settings.wall_thickness_mm <= 0.0
         || !settings.drain_diameter_mm.is_finite()
         || settings.drain_diameter_mm <= 0.0
+        || !settings.infill_density_percent.is_finite()
+        || !(0.0..=100.0).contains(&settings.infill_density_percent)
     {
-        return Err("Hollowing dimensions must be finite and greater than zero".into());
+        return Err(
+            "Hollowing dimensions must be positive and infill density must be from 0 to 100".into(),
+        );
     }
     Ok(())
 }
@@ -436,6 +477,7 @@ mod tests {
             wall_thickness_mm: 1.8,
             drain: true,
             drain_diameter_mm: 4.5,
+            infill_density_percent: 25.0,
         };
         let path = output_path();
         save(
@@ -446,6 +488,7 @@ mod tests {
             &settings,
             hollowing,
             SupportLevel::Heavy,
+            SupportStructure::Tree,
             false,
         )
         .unwrap();
@@ -457,6 +500,7 @@ mod tests {
         assert_eq!(loaded.print_profile.settings(), &settings);
         assert_eq!(loaded.hollowing, hollowing);
         assert_eq!(loaded.support_level, SupportLevel::Heavy);
+        assert_eq!(loaded.support_structure, SupportStructure::Tree);
         assert_eq!(loaded.scene.models().len(), 1);
         let restored = loaded.scene.model(id).unwrap();
         assert_eq!(restored.mesh.tris, scene.model(id).unwrap().mesh.tris);

@@ -14,7 +14,7 @@ use lumislice_core::{
     PrintEstimate, PrintJob, Printer, PrinterDatabase, ResinDatabase, ResinProfile,
 };
 use lumislice_slice::Mesh;
-use lumislice_supports::{SupportLevel, SupportProfile};
+use lumislice_supports::{SupportLevel, SupportProfile, SupportStructure};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
@@ -26,6 +26,7 @@ enum Operation {
     Analyze,
     Thickness,
     Prepare,
+    DrainManual,
     Supports,
     Slice,
     Export,
@@ -112,7 +113,13 @@ pub struct LumisliceApp {
     thickness_threshold: f32,
     mesh_report: Option<lumislice_mesh_ops::MeshReport>,
     thickness_report: Option<lumislice_mesh_ops::ThicknessReport>,
+    infill_density: f32,
+    drain_center: [f32; 3],
+    drain_direction: [f32; 3],
+    drain_length: f32,
     support_level: SupportLevel,
+    support_structure: SupportStructure,
+    crosslinks: bool,
     manual_supports: bool,
     selected_support: Option<SupportSelection>,
     job: Option<Arc<PrintJob>>,
@@ -246,7 +253,13 @@ impl LumisliceApp {
             thickness_threshold: 1.0,
             mesh_report: None,
             thickness_report: None,
+            infill_density: 30.0,
+            drain_center: [0.0, 0.0, 0.0],
+            drain_direction: [1.0, 0.0, 0.0],
+            drain_length: 10.0,
             support_level: SupportLevel::Medium,
+            support_structure: SupportStructure::Branches,
+            crosslinks: true,
             manual_supports: false,
             selected_support: None,
             job: None,
@@ -508,6 +521,7 @@ impl LumisliceApp {
             wall_thickness_mm: self.wall_thickness,
             drain: self.drain,
             drain_diameter_mm: self.drain_diameter,
+            infill_density_percent: self.infill_density,
         }
     }
 
@@ -526,6 +540,7 @@ impl LumisliceApp {
             self.print_profile.settings(),
             self.hollowing_settings(),
             self.support_level,
+            self.support_structure,
             self.slice_scope == SliceScope::Active,
         );
         match result {
@@ -601,7 +616,9 @@ impl LumisliceApp {
         self.wall_thickness = loaded.hollowing.wall_thickness_mm;
         self.drain = loaded.hollowing.drain;
         self.drain_diameter = loaded.hollowing.drain_diameter_mm;
+        self.infill_density = loaded.hollowing.infill_density_percent;
         self.support_level = loaded.support_level;
+        self.support_structure = loaded.support_structure;
         self.slice_scope = if loaded.slice_active_only {
             SliceScope::Active
         } else {
@@ -987,18 +1004,27 @@ impl LumisliceApp {
         let target_height = self.target_height;
         let prepare_hollow = self.prepare_hollow;
         let thickness_threshold = self.thickness_threshold;
+        let infill_density = self.infill_density;
+        let manual_hole = lumislice_mesh_ops::DirectedDrainHole::new(
+            self.drain_center,
+            self.drain_direction,
+            self.drain_length,
+        );
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = match operation {
-                Operation::Hollow => {
-                    engine::hollow_model(&mesh, wall_thickness, drain, drain_diameter).map(|mesh| {
-                        WorkerResult::Mesh {
-                            operation,
-                            id,
-                            mesh,
-                        }
-                    })
-                }
+                Operation::Hollow => engine::hollow_model_with_infill(
+                    &mesh,
+                    wall_thickness,
+                    infill_density,
+                    drain,
+                    drain_diameter,
+                )
+                .map(|mesh| WorkerResult::Mesh {
+                    operation,
+                    id,
+                    mesh,
+                }),
                 Operation::Analyze => Ok(WorkerResult::Analyzed {
                     report: engine::analyze_model(&world_mesh),
                 }),
@@ -1030,6 +1056,12 @@ impl LumisliceApp {
                     mesh,
                     report: Box::new(report),
                 }),
+                Operation::DrainManual => engine::drain_model(&mesh, drain_diameter, manual_hole)
+                    .map(|mesh| WorkerResult::Mesh {
+                        operation,
+                        id,
+                        mesh,
+                    }),
                 _ => unreachable!(),
             }
             .unwrap_or_else(|error| WorkerResult::Failed { error });
@@ -1094,16 +1126,21 @@ impl LumisliceApp {
         }
         let machine = self.machine_profile();
         let settings = self.print_profile.settings().clone();
+        let options = engine::SliceOptions {
+            support_structure: self.support_structure,
+            crosslinks: self.crosslinks,
+        };
         let revision = self.revision;
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let progress_sender = sender.clone();
             let progress_ctx = ctx.clone();
-            let result = match engine::slice_models_with_progress(
+            let result = match engine::slice_models_with_options_and_progress(
                 &models,
                 &machine,
                 &settings,
+                options,
                 move |completed, total| {
                     if progress_sender
                         .send(WorkerResult::SliceProgress { completed, total })
@@ -1311,10 +1348,10 @@ impl LumisliceApp {
                 if self.scene.replace_mesh(id, Arc::new(mesh)) {
                     self.invalidate_job();
                     self.status = self
-                        .t(if operation == Operation::Hollow {
-                            Text::HollowDone
-                        } else {
-                            Text::SupportsDone
+                        .t(match operation {
+                            Operation::Hollow => Text::HollowDone,
+                            Operation::DrainManual => Text::DrainDone,
+                            _ => Text::SupportsDone,
                         })
                         .to_owned();
                     self.status_is_error = false;
@@ -2766,6 +2803,40 @@ impl LumisliceApp {
                 .on_hover_text(self.t(Text::DrainHint));
             });
             ui.end_row();
+            ui.label(self.t(Text::InfillDensity));
+            layout::property_value(
+                ui,
+                egui::DragValue::new(&mut self.infill_density)
+                    .range(0.0..=100.0)
+                    .speed(1.0),
+            );
+            ui.end_row();
+            ui.label(self.t(Text::DrainPosition));
+            layout::property_cell(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for value in self.drain_center.iter_mut().rev() {
+                        ui.add(egui::DragValue::new(value).speed(0.5));
+                    }
+                })
+            });
+            ui.end_row();
+            ui.label(self.t(Text::DrainDirection));
+            layout::property_cell(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for value in self.drain_direction.iter_mut().rev() {
+                        ui.add(egui::DragValue::new(value).range(-1.0..=1.0).speed(0.1));
+                    }
+                })
+            });
+            ui.end_row();
+            ui.label(self.t(Text::DrainLength));
+            layout::property_value(
+                ui,
+                egui::DragValue::new(&mut self.drain_length)
+                    .range(0.5..=500.0)
+                    .speed(1.0),
+            );
+            ui.end_row();
         });
         if command_button(
             ui,
@@ -2780,12 +2851,27 @@ impl LumisliceApp {
         {
             self.start_mesh_operation(Operation::Hollow, ctx);
         }
+        if theme::secondary_button(
+            ui,
+            self.t(Text::AddDrain),
+            self.command_enabled(Command::Hollow),
+            Some(egui::vec2(ui.available_width(), 26.0)),
+        )
+        .clicked()
+        {
+            self.start_mesh_operation(Operation::DrainManual, ctx);
+        }
     }
 
     fn supports_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let light = self.t(Text::Light);
         let medium = self.t(Text::Medium);
         let heavy = self.t(Text::Heavy);
+        let pillars = self.t(Text::Pillars);
+        let branches = self.t(Text::Branches);
+        let tree = self.t(Text::Tree);
+        let previous_structure = self.support_structure;
+        let previous_crosslinks = self.crosslinks;
         let support_count = self
             .scene
             .selected_model()
@@ -2823,6 +2909,43 @@ impl LumisliceApp {
                 });
             });
             ui.end_row();
+            ui.label(self.t(Text::SupportStructure));
+            layout::property_cell(ui, |ui| {
+                egui::ComboBox::from_id_salt("support-structure")
+                    .selected_text(match self.support_structure {
+                        SupportStructure::Pillars => pillars,
+                        SupportStructure::Branches => branches,
+                        SupportStructure::Tree => tree,
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.support_structure,
+                            SupportStructure::Pillars,
+                            RichText::new(pillars).color(theme::TEXT),
+                        );
+                        ui.selectable_value(
+                            &mut self.support_structure,
+                            SupportStructure::Branches,
+                            RichText::new(branches).color(theme::TEXT),
+                        );
+                        ui.selectable_value(
+                            &mut self.support_structure,
+                            SupportStructure::Tree,
+                            RichText::new(tree).color(theme::TEXT),
+                        );
+                    })
+                    .response
+                    .on_hover_text(self.t(Text::SupportStructureHint));
+            });
+            ui.end_row();
+            ui.label(self.t(Text::Crosslinks));
+            layout::property_cell(ui, |ui| {
+                ui.add_enabled(
+                    self.support_structure != SupportStructure::Pillars,
+                    egui::Checkbox::new(&mut self.crosslinks, ""),
+                );
+            });
+            ui.end_row();
             ui.label(self.t(Text::SupportCount));
             layout::property_cell(ui, |ui| {
                 ui.label(support_count.to_string());
@@ -2831,6 +2954,9 @@ impl LumisliceApp {
         });
         if selected_level != self.support_level {
             self.change_support_level(selected_level, ctx);
+        }
+        if previous_structure != self.support_structure || previous_crosslinks != self.crosslinks {
+            self.invalidate_job();
         }
         let full_width = Some(egui::vec2(ui.available_width(), 26.0));
         let manual_response = if self.manual_supports {
@@ -2922,6 +3048,7 @@ impl LumisliceApp {
         } else if self.overhangs_enabled && !self.scene.models().is_empty() {
             let mut overhangs = 0_usize;
             let mut islands = 0_usize;
+            let mut suction_faces = 0_usize;
             for faces in self.overhang_highlights.values() {
                 overhangs += faces
                     .iter()
@@ -2931,9 +3058,17 @@ impl LumisliceApp {
                     .iter()
                     .filter(|face| **face == FaceHighlight::Island)
                     .count();
+                suction_faces += faces
+                    .iter()
+                    .filter(|face| **face == FaceHighlight::Suction)
+                    .count();
             }
             ui.label(format!("{}: {overhangs}", self.t(Text::Overhangs)));
             ui.label(format!("{}: {islands}", self.t(Text::Islands)));
+            ui.label(format!(
+                "{}: {suction_faces}",
+                self.t(Text::SuctionCavities)
+            ));
         }
     }
 
@@ -3585,6 +3720,8 @@ impl eframe::App for LumisliceApp {
                         &mut self.gizmo_state,
                         self.manual_supports,
                         self.selected_support,
+                        self.support_structure,
+                        self.crosslinks,
                     );
                     if self.busy.is_some() {
                         event.transform = None;

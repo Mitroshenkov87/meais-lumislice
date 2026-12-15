@@ -31,9 +31,12 @@ Options:
   --wall-thickness <mm>   Hollow wall thickness (default: 2.0)
   --drain-hole-diameter <mm>
                           Vertical drain-hole diameter (default: 5.0)
-  --infill-density <%>    Infill density for the planned lattice stage (default: 30)
+  --infill-density <%>    Lattice density when hollowing; 0 leaves it empty (default: 30)
   --supports <light|medium|heavy>
                           Add supports before slicing
+  --support-structure <pillars|branches|tree>
+                          Support network style (default: pillars)
+  --crosslinks            Connect neighboring advanced support trunks
   --list-printers [vendor]
                           List printer vendor, model, and id
   --format <ctb|ctb-encrypted|cbddlp|pm4u|pm7|pm7m|pwsz|pp1|pp1m>
@@ -71,6 +74,8 @@ struct Config {
     drain_hole_diameter_mm: f32,
     infill_density_percent: f32,
     supports: Option<lumislice_supports::SupportLevel>,
+    support_structure: lumislice_supports::SupportStructure,
+    crosslinks: bool,
     format: OutputFormat,
     encryption_material: Option<PathBuf>,
 }
@@ -103,6 +108,8 @@ impl Default for Config {
             drain_hole_diameter_mm: 5.0,
             infill_density_percent: 30.0,
             supports: None,
+            support_structure: lumislice_supports::SupportStructure::Pillars,
+            crosslinks: false,
             format: OutputFormat::Ctb,
             encryption_material: None,
         }
@@ -131,6 +138,8 @@ struct ArgumentOverrides {
     drain_hole_diameter_mm: Option<f32>,
     infill_density_percent: Option<f32>,
     supports: Option<lumislice_supports::SupportLevel>,
+    support_structure: Option<lumislice_supports::SupportStructure>,
+    crosslinks: bool,
     format: Option<OutputFormat>,
     encryption_material: Option<PathBuf>,
 }
@@ -169,19 +178,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
     };
 
-    let mut mesh = stl::load_stl(&config.input)?;
-    if mesh.tris.is_empty() {
-        return Err(invalid_input("the input mesh has no triangles").into());
-    }
-    if config.hollow {
-        mesh = lumislice_mesh_ops::hollow(&mesh, config.wall_thickness_mm)?;
-    }
-    if config.drain_holes {
-        mesh = lumislice_mesh_ops::drain_holes(&mesh, config.drain_hole_diameter_mm, &[])?;
-    }
-    if let Some(level) = config.supports {
-        mesh = lumislice_supports::add_supports(&mesh, level)?;
-    }
+    let mesh = stl::load_stl(&config.input)?;
+    let mut mesh = prepare_mesh(mesh, &config)?;
     let (lo, hi) = mesh.bounds();
     let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     if size[0] > config.display_mm_x || size[1] > config.display_mm_y {
@@ -301,6 +299,54 @@ fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn prepare_mesh(
+    mut mesh: lumislice_slice::Mesh,
+    config: &Config,
+) -> Result<lumislice_slice::Mesh, Box<dyn Error>> {
+    if mesh.tris.is_empty() {
+        return Err(invalid_input("the input mesh has no triangles").into());
+    }
+    if config.hollow {
+        mesh = lumislice_mesh_ops::hollow_with_options(
+            &mesh,
+            lumislice_mesh_ops::HollowingOptions {
+                wall_thickness_mm: config.wall_thickness_mm,
+                infill_density_percent: config.infill_density_percent,
+                drain: config.drain_holes,
+                drain_hole_diameter_mm: config.drain_hole_diameter_mm,
+            },
+        )?;
+    } else if config.drain_holes {
+        mesh = lumislice_mesh_ops::drain_holes(&mesh, config.drain_hole_diameter_mm, &[])?;
+    }
+    if let Some(level) = config.supports {
+        if config.support_structure == lumislice_supports::SupportStructure::Pillars
+            && !config.crosslinks
+        {
+            mesh = lumislice_supports::add_supports(&mesh, level)?;
+        } else {
+            let points: Vec<_> = lumislice_supports::auto_support_points(&mesh, level, 0.05)?
+                .into_iter()
+                .map(|contact| lumislice_supports::SupportPoint {
+                    position: contact.position,
+                    level,
+                })
+                .collect();
+            mesh = lumislice_supports::add_advanced_supports_on_platform(
+                &mesh,
+                &points,
+                mesh.bounds().0[2],
+                lumislice_supports::AdvancedSupportOptions {
+                    structure: config.support_structure,
+                    crosslinks: config.crosslinks,
+                    ..lumislice_supports::AdvancedSupportOptions::default()
+                },
+            )?;
+        }
+    }
+    Ok(mesh)
+}
+
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Config>, String> {
     let mut overrides = ArgumentOverrides::default();
     let mut positional = Vec::new();
@@ -317,6 +363,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Config>, 
         }
         if options && argument == "--hollow" {
             overrides.hollow = true;
+            continue;
+        }
+        if options && argument == "--crosslinks" {
+            overrides.crosslinks = true;
             continue;
         }
         if options && argument.starts_with("--") {
@@ -368,6 +418,13 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Config>, 
                 }
                 "--supports" => {
                     overrides.supports = Some(
+                        value
+                            .parse()
+                            .map_err(|error: lumislice_core::Error| error.to_string())?,
+                    );
+                }
+                "--support-structure" => {
+                    overrides.support_structure = Some(
                         value
                             .parse()
                             .map_err(|error: lumislice_core::Error| error.to_string())?,
@@ -490,6 +547,12 @@ fn resolve_profiles(config: &mut Config, overrides: ArgumentOverrides) -> Result
     }
     if overrides.supports.is_some() {
         config.supports = overrides.supports;
+    }
+    if let Some(value) = overrides.support_structure {
+        config.support_structure = value;
+    }
+    if overrides.crosslinks {
+        config.crosslinks = true;
     }
     if overrides.encryption_material.is_some() {
         config.encryption_material = overrides.encryption_material;
@@ -786,6 +849,50 @@ mod tests {
             configured.supports,
             Some(lumislice_supports::SupportLevel::Medium)
         );
+    }
+
+    #[test]
+    fn infill_density_changes_the_actual_slice() {
+        let mesh =
+            stl::load_stl(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/cube.stl"))
+                .unwrap();
+        let config = |density: &str| {
+            parse_args([
+                "in.stl".into(),
+                "out.ctb".into(),
+                "--hollow".into(),
+                "--infill-density".into(),
+                density.into(),
+            ])
+            .unwrap()
+            .unwrap()
+        };
+        let empty = prepare_mesh(mesh.clone(), &config("0")).unwrap();
+        let filled = prepare_mesh(mesh, &config("35")).unwrap();
+        let pixels = |mesh: &lumislice_slice::Mesh| {
+            rasterize(&slice_at_z(mesh, 5.0), 24, 24, [0.0, 0.0], [2.0, 2.0]).nonzero()
+        };
+        assert!(pixels(&filled) > pixels(&empty));
+    }
+
+    #[test]
+    fn advanced_support_options_are_parsed() {
+        let configured = parse_args([
+            "in.stl".into(),
+            "out.ctb".into(),
+            "--supports".into(),
+            "medium".into(),
+            "--support-structure".into(),
+            "tree".into(),
+            "--crosslinks".into(),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            configured.support_structure,
+            lumislice_supports::SupportStructure::Tree
+        );
+        assert!(configured.crosslinks);
     }
 
     #[test]

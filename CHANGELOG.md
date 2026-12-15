@@ -58,6 +58,12 @@ All notable changes to Lumislice are recorded here.
 - Add **Управление моделями / Manage models** for required-route readiness, resumable mock downloads with bytes, speed and ETA, SHA-256 verification, repair, cancellation, retry, and optional CUDA/runtime packs.
 - Extend the screenshot harness with reliable UTF-8 entry and deterministic generation scenarios; capture 1280×800 Russian and English forms, downloads, every stage, cancellation, crash/error retry, model management and scene insertion.
 - Use **Создание полости** consistently for hollowing.
+### Supports, hollowing and infill
+
+- Add deterministic branching and tree supports with model avoidance and optional crosslinks. The existing manual support editor now rebuilds these structures from its editable contacts, and support structure choices are saved in projects and exposed by the CLI.
+- Add manual drain holes with numeric position, arbitrary direction and length controls. Sealed cavities are highlighted as suction risks, and drain operations still reject results that leave a cavity sealed.
+- Generate real three-axis lattice infill during hollowing. Density changes sliced layer pixels and resin use; automatic drains keep their channels open through the lattice. The standalone CLI now consumes `--infill-density` and accepts `--support-structure` and `--crosslinks`.
+- Add Russian and English controls for the new workflows and use **Создание полости** for the hollowing action.
 
 ## 10.11 — 2026-12-10
 

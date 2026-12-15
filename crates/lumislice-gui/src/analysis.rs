@@ -11,6 +11,7 @@ pub enum FaceHighlight {
     None,
     Overhang,
     Island,
+    Suction,
 }
 
 pub fn highlight_faces(
@@ -40,6 +41,21 @@ pub fn highlight_faces(
                     &mut visited,
                     &mut highlights,
                 );
+            }
+        }
+    }
+    let cavities = lumislice_mesh_ops::analyze_suction(mesh).sealed_cavities;
+    if !cavities.is_empty() {
+        for highlight in &mut highlights {
+            if *highlight == FaceHighlight::None {
+                *highlight = FaceHighlight::Suction;
+            }
+        }
+    }
+    for cavity in cavities {
+        for index in cavity.triangle_indices {
+            if let Some(highlight) = highlights.get_mut(index) {
+                *highlight = FaceHighlight::Suction;
             }
         }
     }
@@ -170,6 +186,18 @@ mod tests {
         assert!(highlights[12..]
             .iter()
             .all(|highlight| *highlight == FaceHighlight::Island));
+    }
+
+    #[test]
+    fn sealed_cavity_is_marked_for_suction_analysis() {
+        let shell = lumislice_mesh_ops::hollow(&cube(10.0, 0.0), 2.0).unwrap();
+        let highlights = highlight_faces(&shell, 45.0, 0.05);
+        assert!(highlights
+            .iter()
+            .any(|highlight| *highlight == FaceHighlight::Suction));
+        assert!(highlight_faces(&cube(10.0, 0.0), 45.0, 0.05)
+            .iter()
+            .all(|highlight| *highlight != FaceHighlight::Suction));
     }
 
     #[test]

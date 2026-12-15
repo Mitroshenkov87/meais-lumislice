@@ -5,6 +5,13 @@ use manifold_rust::{csg_tree::CsgNode, linalg::Vec3, manifold::Manifold, types::
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
+mod advanced;
+
+pub use advanced::{
+    add_advanced_supports_on_platform, build_support_network, AdvancedSupportOptions,
+    SupportNetwork, SupportSegment, SupportSegmentKind, SupportStructure,
+};
+
 const PROFILE_DATA: &str = include_str!("../../lumislice-core/data/supports/profiles.toml");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
