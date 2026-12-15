@@ -11,13 +11,25 @@ fn main() -> ExitCode {
         return ExitCode::from(4);
     }
 
-    #[cfg(feature = "mock")]
-    {
-        ExitCode::from(lumislice_gen::mock::run_stdio() as u8)
+    for (name, value) in [
+        ("HF_HUB_OFFLINE", "1"),
+        ("HF_HUB_DISABLE_TELEMETRY", "1"),
+        ("HF_HUB_DISABLE_PROGRESS_BARS", "1"),
+    ] {
+        unsafe { std::env::set_var(name, value) };
     }
-    #[cfg(not(feature = "mock"))]
-    {
-        eprintln!("no generation backend was compiled in");
-        ExitCode::from(2)
+    for name in ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_TOKEN"] {
+        unsafe { std::env::remove_var(name) };
     }
+
+    #[cfg(feature = "lux3d")]
+    let status = lumislice_gen::real::run_stdio();
+    #[cfg(all(not(feature = "lux3d"), feature = "mock"))]
+    let status = lumislice_gen::mock::run_stdio();
+    #[cfg(not(any(feature = "lux3d", feature = "mock")))]
+    let status = {
+        eprintln!("lumislice-gen was built without a backend");
+        2
+    };
+    ExitCode::from(status as u8)
 }

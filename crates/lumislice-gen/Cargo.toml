@@ -9,12 +9,14 @@ autotests = false
 [features]
 default = ["mock"]
 mock = []
-lux3d = []
-lux3d-vulkan = ["lux3d"]
-lux3d-cuda = ["lux3d"]
+lux3d = ["dep:candle-core", "dep:lux3d-core"]
+lux3d-vulkan = ["lux3d", "candle-core/vulkan", "lux3d-core/vulkan"]
+lux3d-cuda = ["lux3d", "candle-core/cuda", "lux3d-core/cuda"]
 
 [dependencies]
 lumislice-gen-protocol.path = "../lumislice-gen-protocol"
+candle-core = { git = "https://github.com/FerrisMind/candle", rev = "be7d97eedce095de25ec9f9968bc66648ed41887", optional = true }
+lux3d-core = { git = "https://github.com/FerrisMind/Lux3D", rev = "e0991344b2ad7e31cca1e79bfb47d76b1a9ce8bb", default-features = false, optional = true }
 image = { workspace = true, features = ["jpeg"] }
 png.workspace = true
 serde.workspace = true
@@ -25,15 +27,22 @@ stl_io.workspace = true
 [[test]]
 name = "process"
 path = "tests/process.rs"
+required-features = ["mock"]
 
 [[test]]
 name = "fixture_sidecar"
 path = "tests/fixture_sidecar.rs"
 harness = false
+required-features = ["mock"]
 
 [[test]]
 name = "process_text_flow"
 path = "tests/process_text_flow.rs"
+required-features = ["mock"]
+
+[[test]]
+name = "protocol"
+path = "tests/protocol.rs"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

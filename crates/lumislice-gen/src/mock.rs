@@ -1,60 +1,46 @@
-use crate::artifact::{decode_png, publish_artifact, ArtifactLimits};
-use crate::line::{read_line, LineRead};
+use crate::artifact::{publish_artifact, ArtifactLimits};
+use crate::stdio::{
+    spawn_request_reader, wait_delay, Control, Emitter, Incoming, EXIT_CANCELLED,
+    EXIT_OPERATION_FAILURE, EXIT_PROTOCOL_FAILURE, EXIT_SUCCESS,
+};
+use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use lumislice_gen_protocol::{
-    decode_request, encode_line, ArtifactKind, CapabilitiesEvent, DoneEvent, ErrorCode, ErrorEvent,
-    Event, MockScenario, Operation, ProgressEvent, ProtocolError, ReadyEvent, Request, RunRequest,
-    WarningEvent, PROTOCOL_VERSION,
+    Artifact, ArtifactKind, DoneEvent, ErrorCode, Event, MockScenario, Operation, ProtocolError,
+    RunRequest, WarningEvent, PROTOCOL_VERSION,
 };
 use std::fs;
-use std::io::{self, BufWriter, Write};
+use std::io::Write;
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::thread;
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
-const EXIT_SUCCESS: i32 = 0;
-const EXIT_OPERATION_FAILURE: i32 = 2;
-const EXIT_CANCELLED: i32 = 3;
-const EXIT_PROTOCOL_FAILURE: i32 = 4;
+const BACKEND: &str = "mock";
+const DEVICE: &str = "deterministic-cpu";
 
-enum Incoming {
-    Request(Request),
-    Invalid(ProtocolError),
-    Eof,
+fn features() -> Vec<String> {
+    vec!["mock".to_owned()]
 }
 
 pub fn run_stdio() -> i32 {
-    let (sender, receiver) = mpsc::sync_channel::<Incoming>(32);
-    if thread::Builder::new()
-        .name("lumislice-gen-stdin".into())
-        .spawn(move || request_reader(sender))
-        .is_err()
-    {
+    let Some(receiver) = spawn_request_reader() else {
         return EXIT_OPERATION_FAILURE;
-    }
+    };
     let mut emitter = Emitter::new();
-    if emitter
-        .emit(&Event::Ready(ReadyEvent {
-            protocol: PROTOCOL_VERSION,
-            backend: "mock".into(),
-            operations: Operation::ALL.to_vec(),
-        }))
-        .is_err()
-    {
+    if emitter.ready(BACKEND).is_err() {
         return EXIT_OPERATION_FAILURE;
     }
 
     loop {
         match receiver.recv() {
-            Ok(Incoming::Request(Request::Capabilities(_))) => {
-                if emitter.capabilities().is_err() {
+            Ok(Incoming::Request(lumislice_gen_protocol::Request::Capabilities(_))) => {
+                if emitter.capabilities(BACKEND, DEVICE, features()).is_err() {
                     return EXIT_OPERATION_FAILURE;
                 }
             }
-            Ok(Incoming::Request(Request::Run(run))) => {
-                return execute(run, &receiver, &mut emitter)
+            Ok(Incoming::Request(lumislice_gen_protocol::Request::Run(run))) => {
+                return execute(run, &receiver, &mut emitter);
             }
-            Ok(Incoming::Request(Request::Cancel(_))) => {}
+            Ok(Incoming::Request(lumislice_gen_protocol::Request::Cancel(_))) => {}
             Ok(Incoming::Invalid(error)) => {
                 let _ = emitter.protocol_error(&error);
                 return EXIT_PROTOCOL_FAILURE;
@@ -62,112 +48,6 @@ pub fn run_stdio() -> i32 {
             Ok(Incoming::Eof) | Err(_) => return EXIT_SUCCESS,
         }
     }
-}
-
-fn request_reader(sender: SyncSender<Incoming>) {
-    let stdin = io::stdin();
-    let mut input = stdin.lock();
-    loop {
-        let incoming = match read_line(&mut input) {
-            Ok(LineRead::Line(line)) => match decode_request(&line) {
-                Ok(request) => Incoming::Request(request),
-                Err(error) => Incoming::Invalid(error),
-            },
-            Ok(LineRead::Oversized) => Incoming::Invalid(ProtocolError::new(
-                ErrorCode::InvalidRequest,
-                "request line exceeds 1 MiB",
-            )),
-            Ok(LineRead::Eof) => {
-                let _ = sender.send(Incoming::Eof);
-                return;
-            }
-            Err(error) => Incoming::Invalid(ProtocolError::new(
-                ErrorCode::InvalidRequest,
-                format!("stdin read failed: {error}"),
-            )),
-        };
-        if sender.send(incoming).is_err() {
-            return;
-        }
-    }
-}
-
-struct Emitter {
-    output: BufWriter<io::Stdout>,
-}
-
-impl Emitter {
-    fn new() -> Self {
-        Self {
-            output: BufWriter::new(io::stdout()),
-        }
-    }
-
-    fn emit(&mut self, event: &Event) -> Result<(), ProtocolError> {
-        event.validate()?;
-        self.output
-            .write_all(encode_line(event)?.as_bytes())
-            .and_then(|()| self.output.flush())
-            .map_err(|error| ProtocolError::new(ErrorCode::Internal, error.to_string()))
-    }
-
-    fn capabilities(&mut self) -> Result<(), ProtocolError> {
-        let features = if cfg!(feature = "mock") {
-            vec!["mock".to_owned()]
-        } else {
-            Vec::new()
-        };
-        self.emit(&Event::Capabilities(CapabilitiesEvent {
-            protocol: PROTOCOL_VERSION,
-            backend: "mock".into(),
-            device: "deterministic-cpu".into(),
-            features,
-            operations: Operation::ALL.to_vec(),
-        }))
-    }
-
-    fn progress(&mut self, job_id: &str, seq: u64, stage: &str) -> Result<(), ProtocolError> {
-        self.emit(&Event::Progress(ProgressEvent {
-            protocol: PROTOCOL_VERSION,
-            job_id: job_id.to_owned(),
-            seq,
-            stage: stage.to_owned(),
-            completed: None,
-            total: None,
-            unit: None,
-        }))
-    }
-
-    fn error(
-        &mut self,
-        job_id: &str,
-        seq: u64,
-        code: ErrorCode,
-        stage: &str,
-        retryable: bool,
-        message: &str,
-    ) -> Result<(), ProtocolError> {
-        self.emit(&Event::Error(ErrorEvent {
-            protocol: PROTOCOL_VERSION,
-            job_id: job_id.to_owned(),
-            seq,
-            code,
-            stage: stage.to_owned(),
-            retryable,
-            message: message.to_owned(),
-        }))
-    }
-
-    fn protocol_error(&mut self, error: &ProtocolError) -> Result<(), ProtocolError> {
-        self.error("protocol", 1, error.code, "protocol", false, &error.message)
-    }
-}
-
-enum Control {
-    Continue,
-    Cancelled,
-    Protocol(ProtocolError),
-    Io,
 }
 
 fn execute(run: RunRequest, receiver: &Receiver<Incoming>, emitter: &mut Emitter) -> i32 {
@@ -182,7 +62,15 @@ fn execute(run: RunRequest, receiver: &Receiver<Incoming>, emitter: &mut Emitter
             return EXIT_OPERATION_FAILURE;
         }
         seq += 1;
-        match wait_delay(receiver, emitter, &job_id, delay) {
+        match wait_delay(
+            receiver,
+            emitter,
+            &job_id,
+            BACKEND,
+            DEVICE,
+            &features(),
+            delay,
+        ) {
             Control::Continue => {}
             Control::Cancelled => {
                 let _ = emitter.error(
@@ -282,40 +170,6 @@ fn execute(run: RunRequest, receiver: &Receiver<Incoming>, emitter: &mut Emitter
     }
 }
 
-fn wait_delay(
-    receiver: &Receiver<Incoming>,
-    emitter: &mut Emitter,
-    job_id: &str,
-    delay: Duration,
-) -> Control {
-    match receiver.recv_timeout(delay) {
-        Ok(Incoming::Request(Request::Cancel(cancel))) if cancel.job_id == job_id => {
-            Control::Cancelled
-        }
-        Ok(Incoming::Request(Request::Cancel(_))) => Control::Continue,
-        Ok(Incoming::Request(Request::Capabilities(_))) => match emitter.capabilities() {
-            Ok(()) => Control::Continue,
-            Err(_) => Control::Io,
-        },
-        Ok(Incoming::Request(Request::Run(other))) => {
-            match emitter.error(
-                &other.job_id,
-                1,
-                ErrorCode::InvalidRequest,
-                "schedule",
-                false,
-                "another generation job is already active",
-            ) {
-                Ok(()) => Control::Continue,
-                Err(_) => Control::Io,
-            }
-        }
-        Ok(Incoming::Invalid(error)) => Control::Protocol(error),
-        Ok(Incoming::Eof) | Err(mpsc::RecvTimeoutError::Disconnected) => Control::Cancelled,
-        Err(mpsc::RecvTimeoutError::Timeout) => Control::Continue,
-    }
-}
-
 fn scenario_failure(run: &RunRequest) -> Option<(ErrorCode, &'static str, bool, &'static str)> {
     let scenario = match run.params.mock_scenario {
         MockScenario::ModelMissing => (
@@ -359,15 +213,27 @@ fn validate_input(run: &RunRequest) -> Result<(), ProtocolError> {
         ErrorCode::InvalidImage,
         "input image",
     )?;
-    decode_png(
-        Path::new(&run.input.image),
-        ArtifactLimits::default().max_decoded_pixels,
-    )
-    .map_err(|error| invalid_image(error.message))?;
+    let reader = image::ImageReader::open(&run.input.image)
+        .map_err(|error| invalid_image(format!("cannot open input image: {error}")))?
+        .with_guessed_format()
+        .map_err(|error| invalid_image(format!("cannot detect input image: {error}")))?;
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(|error| invalid_image(format!("cannot read input dimensions: {error}")))?;
+    let pixels = u64::from(width)
+        .checked_mul(u64::from(height))
+        .ok_or_else(|| invalid_image("input dimensions overflow"))?;
+    if width == 0 || height == 0 || pixels > ArtifactLimits::default().max_decoded_pixels {
+        return Err(invalid_image(
+            "input dimensions exceed the configured limit",
+        ));
+    }
+    image::open(&run.input.image)
+        .map_err(|error| invalid_image(format!("cannot decode input image: {error}")))?;
     Ok(())
 }
 
-fn invalid_image(message: String) -> ProtocolError {
+fn invalid_image(message: impl Into<String>) -> ProtocolError {
     ProtocolError::new(ErrorCode::InvalidImage, message)
 }
 
@@ -407,15 +273,15 @@ fn emit_warning(emitter: &mut Emitter, job_id: &str, seq: u64) -> u64 {
 }
 
 fn write_png(file: &mut fs::File) -> Result<(), String> {
-    let mut encoder = png::Encoder::new(file, 2, 2);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
-    let pixels = [
-        255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255,
-    ];
-    writer
-        .write_image_data(&pixels)
+    let image = RgbaImage::from_fn(2, 2, |x, y| {
+        if (x + y) % 2 == 0 {
+            Rgba([255, 255, 255, 255])
+        } else {
+            Rgba([0, 0, 0, 0])
+        }
+    });
+    DynamicImage::ImageRgba8(image)
+        .write_to(file, ImageFormat::Png)
         .map_err(|error| error.to_string())
 }
 
@@ -480,3 +346,6 @@ fn normal(vertices: [[f32; 3]; 3]) -> [f32; 3] {
     let length = (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt();
     [cross[0] / length, cross[1] / length, cross[2] / length]
 }
+
+#[allow(dead_code)]
+fn _artifact_is_used(_: Artifact) {}
