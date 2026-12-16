@@ -1,3 +1,4 @@
+use crate::printer_mask::PrinterMask;
 use lumislice_core::{Printer, PrinterDatabase, PrinterDefaults};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,8 @@ pub struct CustomPrinterProfile {
     pub build_volume_mm: [f32; 3],
     pub resolution: [u32; 2],
     pub pixel_size_um: f32,
+    #[serde(default)]
+    pub mask: PrinterMask,
 }
 
 impl Default for CustomPrinterProfile {
@@ -20,6 +23,7 @@ impl Default for CustomPrinterProfile {
             build_volume_mm: [96.0, 54.0, 120.0],
             resolution: [1920, 1080],
             pixel_size_um: 50.0,
+            mask: PrinterMask::default(),
         }
     }
 }
@@ -67,6 +71,7 @@ impl CustomPrinterProfile {
         if !self.pixel_size_um.is_finite() || self.pixel_size_um <= 0.0 {
             return Err("Custom printer pixel size must be finite and greater than zero".into());
         }
+        self.mask.validate(self.resolution[0], self.resolution[1])?;
         Ok(())
     }
 }
@@ -126,6 +131,7 @@ mod tests {
             build_volume_mm: [123.4, 234.5, 345.6],
             resolution: [1234, 2345],
             pixel_size_um: 100.0,
+            mask: PrinterMask::default(),
         };
         let printer = profile.printer().unwrap();
         let machine = printer.machine_profile();
@@ -144,6 +150,8 @@ mod tests {
     fn custom_profile_is_saved_and_loaded_from_the_user_file() {
         let profile = CustomPrinterProfile {
             id: "custom-test".into(),
+            resolution: [3, 2],
+            mask: PrinterMask::new(3, 2).unwrap(),
             ..CustomPrinterProfile::default()
         };
         let path = std::env::temp_dir().join(format!(

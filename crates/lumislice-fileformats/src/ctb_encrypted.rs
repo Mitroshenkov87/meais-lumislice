@@ -309,10 +309,13 @@ pub fn write(job: &PrintJob, material: &EncryptionMaterial) -> Result<Vec<u8>> {
     for (index, layer) in job.layers.iter().enumerate() {
         let record_off = as_u32(out.len(), "layer-record offset")?;
         let data_off = record_off + LAYER_DEF_LEN as u32;
-        let mut encoded = if job.anti_alias_level == 1 {
-            encode_rle(&layer.image.pixels.to_vec())
+        let pixels = layer.image.pixels.to_vec();
+        let grayscale =
+            job.anti_alias_level > 1 || pixels.iter().any(|pixel| *pixel != 0 && *pixel != 255);
+        let mut encoded = if grayscale {
+            encode_rle_grayscale(&pixels)
         } else {
-            encode_rle_grayscale(&layer.image.pixels.to_vec())
+            encode_rle(&pixels)
         };
         layer_rle_crypt(material.layer_xor_key, index as u32, &mut encoded);
         let data_len = as_u32(encoded.len(), "layer RLE size")?;
@@ -761,6 +764,16 @@ mod tests {
         assert_eq!(settings[0xA8], 0x0F);
         assert_eq!(u32_at(&settings, 0xF0).unwrap(), 4);
         assert_eq!(u32_at(&settings, 0xF4).unwrap(), 2);
+    }
+
+    #[test]
+    fn aa1_grayscale_pixels_use_grayscale_rle() {
+        let mut job = demo_job();
+        job.layers[0].image.pixels.raw_mut()[5] = 200;
+        let material = EncryptionMaterial::uvtools_compatible();
+        let bytes = write(&job, &material).unwrap();
+        let decoded = read(&bytes, &material).unwrap();
+        assert_eq!(decoded.layers[0].image.pixels[5], 201);
     }
 
     #[test]

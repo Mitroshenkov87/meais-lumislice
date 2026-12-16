@@ -2855,12 +2855,14 @@ dependencies = [
 name = "lumislice-workflow"
 version = "10.11.0"
 dependencies = [
+ "image",
  "lumislice-core",
  "lumislice-fileformats",
  "lumislice-mdl",
  "lumislice-mesh-ops",
  "lumislice-slice",
  "lumislice-supports",
+ "png",
  "serde",
  "serde_json",
  "sha2",

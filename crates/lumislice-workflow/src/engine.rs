@@ -120,6 +120,124 @@ impl Default for SliceOptions {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct ParameterJob {
+    pub name: String,
+    pub model_ids: Vec<crate::scene::ModelId>,
+    pub job: PrintJob,
+}
+
+pub fn slice_parameter_jobs_with_options_and_progress(
+    models: &[SceneModel],
+    machine: &MachineProfile,
+    settings: &crate::print_settings::PrintSettings,
+    options: SliceOptions,
+    mut progress: impl FnMut(u32, u32),
+) -> Result<Vec<ParameterJob>, String> {
+    if settings.model_overrides.is_empty() {
+        let job =
+            slice_models_with_options_and_progress(models, machine, settings, options, progress)?;
+        return Ok(vec![ParameterJob {
+            name: "All models".into(),
+            model_ids: models.iter().map(|model| model.id).collect(),
+            job,
+        }]);
+    }
+    let mut jobs = Vec::new();
+    let unoverridden: Vec<_> = models
+        .iter()
+        .filter(|model| {
+            !settings
+                .model_overrides
+                .iter()
+                .any(|override_| override_.model_id == model.id)
+        })
+        .cloned()
+        .collect();
+    if !unoverridden.is_empty() {
+        let mut base = settings.clone();
+        base.model_overrides.clear();
+        let job = slice_models_with_options_and_progress(
+            &unoverridden,
+            machine,
+            &base,
+            options,
+            &mut progress,
+        )?;
+        jobs.push(ParameterJob {
+            name: "Default parameters".into(),
+            model_ids: unoverridden.iter().map(|model| model.id).collect(),
+            job,
+        });
+    }
+    for override_ in settings
+        .model_overrides
+        .iter()
+        .filter(|override_| models.iter().any(|model| model.id == override_.model_id))
+    {
+        let model = models
+            .iter()
+            .find(|model| model.id == override_.model_id)
+            .unwrap();
+        let mut overridden = settings.clone();
+        overridden.model_overrides.clear();
+        if let Some(height) = override_.layer_height_mm {
+            overridden.layer_height_mm = height;
+        }
+        if let Some(exposure) = override_.exposure_s {
+            overridden.exposure_s = exposure;
+        }
+        if let Some(pwm) = override_.light_pwm {
+            overridden.light_pwm = pwm;
+        }
+        let job = slice_models_with_options_and_progress(
+            std::slice::from_ref(model),
+            machine,
+            &overridden,
+            options,
+            &mut progress,
+        )?;
+        jobs.push(ParameterJob {
+            name: model.name.clone(),
+            model_ids: vec![model.id],
+            job,
+        });
+    }
+    Ok(jobs)
+}
+
+pub fn export_parameter_jobs(
+    jobs: &[ParameterJob],
+    printer: &Printer,
+    output_dir: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    if jobs.is_empty() {
+        return Err("There are no sliced parameter jobs to export".into());
+    }
+    std::fs::create_dir_all(output_dir).map_err(|error| error.to_string())?;
+    let format = OutputFormat::native(printer);
+    let extension = format.extension();
+    jobs.iter()
+        .enumerate()
+        .map(|(index, parameter_job)| {
+            let name: String = parameter_job
+                .name
+                .chars()
+                .map(|character| {
+                    if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
+                        character
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let path = output_dir.join(format!("{:02}-{}.{}", index + 1, name, extension));
+            export_native(&parameter_job.job, printer, &path)?;
+            Ok(path)
+        })
+        .collect()
+}
+
 pub fn slice_models(
     models: &[SceneModel],
     machine: &MachineProfile,
@@ -151,6 +269,9 @@ pub fn slice_models_with_options_and_progress(
     mut progress: impl FnMut(u32, u32),
 ) -> Result<PrintJob, String> {
     settings.validate_with_layer_height_limit(machine.build_height_mm)?;
+    settings
+        .printer_mask
+        .validate(machine.resolution.0, machine.resolution.1)?;
     if models.is_empty() {
         return Err("There are no models to slice".into());
     }
@@ -202,19 +323,7 @@ pub fn slice_models_with_options_and_progress(
             "A model exceeds the selected printer's build volume: bounds {lo:?} to {hi:?}"
         ));
     }
-    let mut layer_ranges = Vec::new();
-    let mut z_bottom = 0.0_f32;
-    while z_bottom < hi[2] {
-        let index = u32::try_from(layer_ranges.len() + 1)
-            .map_err(|_| "The scene height produces too many layers".to_owned())?;
-        let height = settings.layer_height_for(index);
-        let z_top = (z_bottom + height).min(hi[2]);
-        if !z_top.is_finite() || z_top <= z_bottom {
-            return Err("The variable layer schedule does not advance in Z".into());
-        }
-        layer_ranges.push((z_top, (z_bottom + z_top) * 0.5, z_top - z_bottom));
-        z_bottom = z_top;
-    }
+    let layer_ranges = build_layer_ranges(&mesh, hi[2], settings)?;
     if layer_ranges.is_empty() {
         return Err("The scene height produces an invalid layer count".into());
     }
@@ -331,6 +440,122 @@ pub fn slice_models_with_options_and_progress(
             .map_err(|_| "The current timestamp is out of range".to_owned())?,
         layers,
     })
+}
+
+fn build_layer_ranges(
+    mesh: &Mesh,
+    top_z: f32,
+    settings: &crate::print_settings::PrintSettings,
+) -> Result<Vec<(f32, f32, f32)>, String> {
+    let mut ranges = Vec::new();
+    let mut z_bottom = 0.0_f32;
+    while z_bottom < top_z {
+        let index = u32::try_from(ranges.len() + 1)
+            .map_err(|_| "The scene height produces too many layers".to_owned())?;
+        let nominal = settings.layer_height_for(index);
+        let height = if settings.adaptive_layers.enabled {
+            adaptive_layer_height(mesh, z_bottom, top_z, settings)
+        } else {
+            nominal
+        };
+        let z_top = (z_bottom + height).min(top_z);
+        if !z_top.is_finite() || z_top <= z_bottom {
+            return Err("The variable layer schedule does not advance in Z".into());
+        }
+        ranges.push((z_top, (z_bottom + z_top) * 0.5, z_top - z_bottom));
+        z_bottom = z_top;
+    }
+    Ok(ranges)
+}
+
+fn adaptive_layer_height(
+    mesh: &Mesh,
+    z_bottom: f32,
+    top_z: f32,
+    settings: &crate::print_settings::PrintSettings,
+) -> f32 {
+    let adaptive = settings.adaptive_layers;
+    let remaining = top_z - z_bottom;
+    let minimum = adaptive.min_height_mm.min(remaining);
+    if remaining <= minimum {
+        return remaining;
+    }
+    let maximum = adaptive.max_height_mm.min(remaining);
+    let reference = cross_section_area_mm2(mesh, z_bottom + minimum * 0.5);
+    let acceptable = |height: f32| {
+        let area = cross_section_area_mm2(mesh, z_bottom + height * 0.5);
+        (area - reference).abs() <= f64::from(adaptive.area_change_threshold_mm2)
+    };
+    if acceptable(maximum) {
+        return maximum;
+    }
+    let mut low = minimum;
+    let mut high = maximum;
+    for _ in 0..7 {
+        let candidate = (low + high) * 0.5;
+        if acceptable(candidate) {
+            low = candidate;
+        } else {
+            high = candidate;
+        }
+    }
+    low
+}
+
+pub fn cross_section_area_mm2(mesh: &Mesh, z: f32) -> f64 {
+    fn key(point: [f32; 2]) -> (i64, i64) {
+        (
+            (f64::from(point[0]) * 100_000.0).round() as i64,
+            (f64::from(point[1]) * 100_000.0).round() as i64,
+        )
+    }
+
+    let segments = slice_at_z(mesh, z);
+    let mut by_endpoint: std::collections::HashMap<(i64, i64), Vec<usize>> =
+        std::collections::HashMap::new();
+    for (index, segment) in segments.iter().enumerate() {
+        by_endpoint.entry(key(segment.a)).or_default().push(index);
+        by_endpoint.entry(key(segment.b)).or_default().push(index);
+    }
+    let mut used = vec![false; segments.len()];
+    let mut total = 0.0;
+    for first in 0..segments.len() {
+        if used[first] {
+            continue;
+        }
+        used[first] = true;
+        let start = key(segments[first].a);
+        let mut current = key(segments[first].b);
+        let mut points = vec![segments[first].a, segments[first].b];
+        while current != start {
+            let Some(next) = by_endpoint
+                .get(&current)
+                .and_then(|candidates| candidates.iter().copied().find(|index| !used[*index]))
+            else {
+                break;
+            };
+            used[next] = true;
+            let segment = segments[next];
+            let point = if key(segment.a) == current {
+                segment.b
+            } else {
+                segment.a
+            };
+            points.push(point);
+            current = key(point);
+        }
+        if current == start && points.len() >= 3 {
+            let twice_area = (0..points.len())
+                .map(|index| {
+                    let a = points[index];
+                    let b = points[(index + 1) % points.len()];
+                    f64::from(a[0]) * f64::from(b[1]) - f64::from(a[1]) * f64::from(b[0])
+                })
+                .sum::<f64>();
+            total += twice_area.abs() * 0.5;
+        }
+    }
+    total
 }
 
 /// Triangles grouped by runs of layers, so slicing one layer only visits the
@@ -495,6 +720,12 @@ pub fn rasterize_with_settings(
         morphology_image(&mut image, [radius, radius], settings.morphology);
     }
     blur_image(&mut image, settings.blur_level);
+    if !settings.grayscale.is_identity() {
+        for pixel in image.pixels.raw_mut() {
+            *pixel = settings.grayscale.map(*pixel);
+        }
+    }
+    settings.printer_mask.apply(&mut image);
     image
 }
 
@@ -1212,6 +1443,220 @@ mod tests {
         .unwrap();
         assert!(job.layers[2].image.nonzero() > 0);
         assert!(job.support_volume_ml > 0.0);
+    }
+
+    #[test]
+    fn adaptive_schedule_uses_cross_section_area_and_default_remains_identical() {
+        let printer = small_printer();
+        let mut scene = Scene::default();
+        let id = scene.add_model("Cube".into(), None, cube(), [30.0, 30.0]);
+        let mut transform = scene.selected_model().unwrap().transform;
+        transform.scale_percent = [10.0; 3];
+        scene.set_transform(id, transform).unwrap();
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.layer_height_mm = 0.1;
+        let baseline = slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
+        assert_eq!(baseline.layers.len(), 10);
+        settings.adaptive_layers = crate::print_settings::AdaptiveLayerSettings {
+            enabled: true,
+            min_height_mm: 0.05,
+            max_height_mm: 0.2,
+            area_change_threshold_mm2: 1.0,
+        };
+        let adaptive = slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
+        assert_eq!(adaptive.layers.len(), 5);
+        assert!(adaptive
+            .layers
+            .iter()
+            .all(|layer| (layer.z_mm * 10.0).round() as u32 % 2 == 0));
+        assert!(cross_section_area_mm2(&scene.models()[0].world_mesh(), 0.5) > 0.9);
+    }
+
+    #[test]
+    fn adaptive_schedule_refines_cross_section_changes() {
+        let printer = small_printer();
+        let mut scene = Scene::default();
+        let lower = scene.add_model("Lower".into(), None, cube(), [30.0, 30.0]);
+        let upper = scene.add_model("Upper".into(), None, cube(), [30.0, 30.0]);
+        let mut transform = scene.model(lower).unwrap().transform;
+        transform.scale_percent = [10.0, 10.0, 2.3];
+        scene.set_transform(lower, transform).unwrap();
+        let mut transform = scene.model(upper).unwrap().transform;
+        transform.scale_percent = [30.0, 30.0, 7.7];
+        transform.position[2] = 0.23;
+        scene.set_transform(upper, transform).unwrap();
+        assert!((cross_section_area_mm2(&scene.models()[0].world_mesh(), 0.1) - 1.0).abs() < 0.01);
+        assert!((cross_section_area_mm2(&scene.models()[1].world_mesh(), 0.5) - 9.0).abs() < 0.01);
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.adaptive_layers = crate::print_settings::AdaptiveLayerSettings {
+            enabled: true,
+            min_height_mm: 0.025,
+            max_height_mm: 0.1,
+            area_change_threshold_mm2: 0.5,
+        };
+        let job = slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
+        let heights: Vec<f32> = job
+            .layers
+            .iter()
+            .enumerate()
+            .map(|(index, layer)| {
+                layer.z_mm
+                    - index
+                        .checked_sub(1)
+                        .map_or(0.0, |previous| job.layers[previous].z_mm)
+            })
+            .collect();
+        assert!(heights.iter().any(|height| *height < 0.09));
+        assert!(heights.iter().skip(3).any(|height| *height > 0.09));
+    }
+
+    #[test]
+    fn model_overrides_produce_named_conflict_jobs_with_native_exports() {
+        let printer = small_printer();
+        let mut scene = Scene::default();
+        let first = scene.add_model("First".into(), None, cube(), [30.0, 30.0]);
+        let second = scene.add_model("Second".into(), None, cube(), [30.0, 30.0]);
+        for (id, x) in [(first, 7.0), (second, 21.0)] {
+            let mut transform = scene.model(id).unwrap().transform;
+            transform.scale_percent = [10.0; 3];
+            transform.position[0] = x;
+            scene.set_transform(id, transform).unwrap();
+        }
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.layer_height_mm = 0.1;
+        settings.model_overrides = vec![crate::print_settings::ModelParameterOverride {
+            model_id: second,
+            layer_height_mm: Some(0.2),
+            exposure_s: Some(9.0),
+            light_pwm: Some(120),
+        }];
+        let jobs = slice_parameter_jobs_with_options_and_progress(
+            scene.models(),
+            &printer.machine_profile(),
+            &settings,
+            SliceOptions::default(),
+            |_, _| {},
+        )
+        .unwrap();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(jobs[0].model_ids, [first]);
+        assert_eq!(jobs[1].model_ids, [second]);
+        assert_eq!(jobs[0].job.layers.len(), 10);
+        assert_eq!(jobs[1].job.layers.len(), 5);
+        assert_eq!(jobs[1].job.normal.exposure_s, 9.0);
+        assert_eq!(jobs[1].job.normal.light_pwm, 120);
+        let output =
+            std::env::temp_dir().join(format!("lumislice-parameter-jobs-{}", std::process::id()));
+        let paths = export_parameter_jobs(&jobs, &printer, &output).unwrap();
+        assert_eq!(paths.len(), 2);
+        assert!(paths.iter().all(|path| path.is_file()));
+        std::fs::remove_dir_all(output).unwrap();
+    }
+
+    #[test]
+    fn grayscale_range_and_mask_survive_ctb_and_pm4u_pixel_readback() {
+        let printer = small_printer();
+        let mut scene = Scene::default();
+        scene.add_model("Cube".into(), None, cube(), [30.0, 30.0]);
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.layer_height_mm = 0.25;
+        settings.grayscale = crate::print_settings::GrayscaleRange {
+            min: 0,
+            mid: 64,
+            max: 200,
+            display_correction: 1.0,
+        };
+        settings.printer_mask = crate::printer_mask::PrinterMask::new(64, 64).unwrap();
+        settings.printer_mask.set(32, 32, true).unwrap();
+        let job = slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
+        let pixels = job.layers[0].image.pixels.to_vec();
+        assert_eq!(pixels[32 * 64 + 32], 0);
+        assert_eq!(pixels[32 * 64 + 31], 200);
+        assert_eq!(settings.grayscale.map(128), 64);
+
+        let ctb_path =
+            std::env::temp_dir().join(format!("lumislice-gray-{}.ctb", std::process::id()));
+        assert_eq!(OutputFormat::native(&printer), OutputFormat::CtbEncrypted);
+        export_native(&job, &printer, &ctb_path).unwrap();
+        let decoded = ctb_encrypted::read(
+            &std::fs::read(&ctb_path).unwrap(),
+            &ctb_encrypted::EncryptionMaterial::uvtools_compatible(),
+        )
+        .unwrap();
+        std::fs::remove_file(ctb_path).unwrap();
+        assert_eq!(decoded.layers[0].image.pixels[32 * 64 + 32], 0);
+        assert_eq!(decoded.layers[0].image.pixels[32 * 64 + 31], 201);
+
+        let mut pm4u_printer = printer.clone();
+        pm4u_printer.file_format = "pm4u".into();
+        pm4u_printer.format_version = None;
+        pm4u_printer.encryption_required = None;
+        let pm4u_path =
+            std::env::temp_dir().join(format!("lumislice-gray-{}.pm4u", std::process::id()));
+        export_native(&job, &pm4u_printer, &pm4u_path).unwrap();
+        let (decoded, _) = anycubic::read(&std::fs::read(&pm4u_path).unwrap()).unwrap();
+        std::fs::remove_file(pm4u_path).unwrap();
+        assert_eq!(decoded.layers[0].image.pixels[32 * 64 + 32], 0);
+        assert_eq!(decoded.layers[0].image.pixels[32 * 64 + 31], 204);
+
+        let mut cbddlp_printer = printer.clone();
+        cbddlp_printer.file_format = "cbddlp".into();
+        cbddlp_printer.format_version = None;
+        cbddlp_printer.encryption_required = None;
+        let cbddlp_path = std::env::temp_dir().join(format!(
+            "lumislice-gray-unsupported-{}.cbddlp",
+            std::process::id()
+        ));
+        let error = export_native(&job, &cbddlp_printer, &cbddlp_path).unwrap_err();
+        assert!(error.contains("does not support grayscale"));
+        assert!(!cbddlp_path.exists());
+    }
+
+    #[test]
+    fn default_grayscale_and_mask_are_pixel_identical() {
+        let printer = small_printer();
+        let machine = printer.machine_profile();
+        let segments = [
+            lumislice_slice::Seg {
+                a: [10.0, 10.0],
+                b: [20.0, 10.0],
+            },
+            lumislice_slice::Seg {
+                a: [20.0, 10.0],
+                b: [20.0, 20.0],
+            },
+            lumislice_slice::Seg {
+                a: [20.0, 20.0],
+                b: [10.0, 20.0],
+            },
+            lumislice_slice::Seg {
+                a: [10.0, 20.0],
+                b: [10.0, 10.0],
+            },
+        ];
+        let settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        let actual = rasterize_with_settings(
+            &segments,
+            &machine,
+            [
+                machine.resolution.0 as f32 / machine.display_mm.0,
+                machine.resolution.1 as f32 / machine.display_mm.1,
+            ],
+            &settings,
+        );
+        let expected = rasterize(
+            &segments,
+            machine.resolution.0,
+            machine.resolution.1,
+            [0.0, 0.0],
+            [
+                machine.resolution.0 as f32 / machine.display_mm.0,
+                machine.resolution.1 as f32 / machine.display_mm.1,
+            ],
+        );
+        assert_eq!(actual.pixels, expected.pixels);
+        assert!(actual.nonzero() > 0);
+        assert_eq!(settings.grayscale.map(173), 173);
     }
 
     #[test]

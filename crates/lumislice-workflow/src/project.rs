@@ -473,6 +473,14 @@ mod tests {
         settings.transition_layers = 2;
         settings.anti_alias_level = 4;
         settings.blur_level = 1;
+        settings.grayscale = crate::print_settings::GrayscaleRange {
+            min: 0,
+            mid: 96,
+            max: 220,
+            display_correction: 1.2,
+        };
+        settings.printer_mask = crate::printer_mask::PrinterMask::new(64, 64).unwrap();
+        settings.printer_mask.set(20, 20, true).unwrap();
         let hollowing = HollowingSettings {
             wall_thickness_mm: 1.8,
             drain: true,
