@@ -151,6 +151,21 @@ pub fn automatic_supports_with_profile(
         .map_err(|error| error.to_string())
 }
 
+pub fn automatic_supports_with_profile_and_machine(
+    mesh: &Mesh,
+    profile: lumislice_supports::SupportProfile,
+    machine: &MachineProfile,
+    layer_height_mm: f32,
+) -> Result<Vec<lumislice_supports::ContactPoint>, String> {
+    lumislice_supports::auto_support_points_with_profile_and_machine(
+        mesh,
+        profile,
+        machine,
+        layer_height_mm,
+    )
+    .map_err(|error| error.to_string())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SliceOptions {
     pub support_structure: lumislice_supports::SupportStructure,

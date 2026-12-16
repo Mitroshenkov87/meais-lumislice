@@ -7,6 +7,7 @@ use std::str::FromStr;
 
 mod advanced;
 mod authoring;
+mod islands;
 
 pub use advanced::{
     add_advanced_supports_on_platform, add_advanced_supports_with_profile, build_support_network,
@@ -14,6 +15,7 @@ pub use advanced::{
     SupportSegmentKind, SupportStructure,
 };
 pub use authoring::{contacts_in_contour, mirrored_positions, resample_stroke, SymmetryAxis};
+pub use islands::{detect_layer_islands, LayerIsland};
 
 const PROFILE_DATA: &str = include_str!("../../lumislice-core/data/supports/profiles.toml");
 
@@ -22,6 +24,21 @@ pub enum SupportLevel {
     Light,
     Medium,
     Heavy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NamedSupportPreset {
+    pub name: &'static str,
+    pub profile: SupportProfile,
+}
+
+pub fn named_presets() -> [NamedSupportPreset; 3] {
+    [SupportLevel::Light, SupportLevel::Medium, SupportLevel::Heavy].map(|level| {
+        NamedSupportPreset {
+            name: level.profile_name(),
+            profile: SupportProfile::load(level).expect("embedded support preset"),
+        }
+    })
 }
 
 impl SupportLevel {
@@ -124,6 +141,17 @@ impl SupportProfile {
             ));
         }
         Ok(())
+    }
+
+    pub fn load_named(name: &str) -> Result<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "light" => Self::load(SupportLevel::Light),
+            "medium" | "middle" => Self::load(SupportLevel::Medium),
+            "heavy" => Self::load(SupportLevel::Heavy),
+            _ => Err(Error::Invalid(format!(
+                "unknown support preset {name:?}; expected Light, Medium, or Heavy"
+            ))),
+        }
     }
 
     pub fn load(level: SupportLevel) -> Result<Self> {
@@ -474,6 +502,31 @@ pub fn auto_support_points_with_profile(
             || index.column_is_clear(mesh, build_plate_z, contact.position)
     });
     Ok(selected)
+}
+
+pub fn auto_support_points_with_profile_and_machine(
+    mesh: &Mesh,
+    profile: SupportProfile,
+    machine: &lumislice_core::MachineProfile,
+    layer_height_mm: f32,
+) -> Result<Vec<ContactPoint>> {
+    profile.validate()?;
+    let existing = auto_support_points_with_profile(mesh, profile, layer_height_mm)?;
+    let layer_islands = detect_layer_islands(mesh, machine, layer_height_mm, 1)?;
+    let density_scale = if profile.density_percent <= 0.0 {
+        f32::INFINITY
+    } else {
+        (50.0 / profile.density_percent).sqrt()
+    };
+    let spacing = profile.xy_contact_spacing_mm * density_scale;
+    Ok(select_spaced(
+        layer_islands
+            .into_iter()
+            .map(|island| island.contact)
+            .collect(),
+        existing,
+        spacing,
+    ))
 }
 
 /// Keeps every island contact, then greedily accepts each overhang contact (in
@@ -1482,5 +1535,30 @@ mod tests {
         let manifold = to_manifold(&supported).unwrap();
         assert!(manifold.volume() > original_volume);
         check_manifold(&manifold, "test supports").unwrap();
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    #[test]
+    fn named_presets_expose_the_complete_validated_property_surface() {
+        let presets = named_presets();
+        assert_eq!(
+            presets.map(|preset| preset.name),
+            ["Light", "Middle", "Heavy"]
+        );
+        for preset in &presets {
+            preset.profile.validate().unwrap();
+            assert_eq!(SupportProfile::load_named(preset.name).unwrap(), preset.profile);
+        }
+        assert_eq!(
+            SupportProfile::load_named("medium").unwrap(),
+            SupportProfile::load(SupportLevel::Medium).unwrap()
+        );
+        assert!(SupportProfile::load_named("unknown").is_err());
+        assert!(presets[0].profile.xy_contact_spacing_mm
+            > presets[2].profile.xy_contact_spacing_mm);
     }
 }

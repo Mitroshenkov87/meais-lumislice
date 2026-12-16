@@ -688,7 +688,14 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
         let layer_height = config
             .layer_height_mm
             .unwrap_or_else(|| startup_layer_height(&printer));
-        let contacts = engine::automatic_supports(&model.world_mesh(), level, layer_height)?;
+        let profile = lumislice_supports::SupportProfile::load(level)
+            .map_err(|error| error.to_string())?;
+        let contacts = engine::automatic_supports_with_profile_and_machine(
+            &model.world_mesh(),
+            profile,
+            &printer.machine_profile(),
+            layer_height,
+        )?;
         if !scene.regenerate_auto_supports_from_world(active, contacts, level) {
             return Err("The selected model no longer exists".into());
         }

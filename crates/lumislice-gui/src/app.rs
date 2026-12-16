@@ -1914,10 +1914,11 @@ impl LumisliceApp {
         let level = self.support_level;
         let profile = self.scene.support_profile();
         let layer_height = self.print_profile.settings().layer_height_mm;
+        let machine = self.machine_profile();
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = run_support_generation(id, mesh, level, profile, layer_height);
+            let result = run_support_generation(id, mesh, level, profile, machine, layer_height);
             let _ = sender.send(result);
             ctx.request_repaint();
         });
@@ -9257,9 +9258,10 @@ fn run_support_generation(
     mesh: Mesh,
     level: SupportLevel,
     profile: SupportProfile,
+    machine: lumislice_core::MachineProfile,
     layer_height: f32,
 ) -> WorkerResult {
-    engine::automatic_supports_with_profile(&mesh, profile, layer_height)
+    engine::automatic_supports_with_profile_and_machine(&mesh, profile, &machine, layer_height)
         .map(|contacts| WorkerResult::SupportsGenerated {
             id,
             contacts,
@@ -9374,6 +9376,7 @@ mod tests {
             scene.selected_model().unwrap().world_mesh(),
             SupportLevel::Medium,
             SupportProfile::load(SupportLevel::Medium).unwrap(),
+            PrinterDatabase::built_in().unwrap().printers()[0].machine_profile(),
             0.05,
         );
         apply_support_result(&mut scene, medium);
@@ -9402,6 +9405,7 @@ mod tests {
             scene.selected_model().unwrap().world_mesh(),
             SupportLevel::Light,
             SupportProfile::load(SupportLevel::Light).unwrap(),
+            PrinterDatabase::built_in().unwrap().printers()[0].machine_profile(),
             0.05,
         );
         apply_support_result(&mut scene, light);
