@@ -1,8 +1,16 @@
+mod advanced;
 mod intersections;
+mod operations;
 mod prepare;
 mod thickness;
 mod topology;
 
+pub use advanced::{
+    coat, detect_sharp_triangles, extract_shells, remove_sharp_triangles, repair, select_shell,
+    shell_selection_report, AdvancedRepairAction, AdvancedRepairReport, MeshShell, SharpTriangle,
+};
+pub use intersections::MeshIntersection;
+pub use operations::{boolean, cut, split, BooleanOperation, Plane, SplitMesh};
 pub use prepare::{
     auto_orient, prepare_generated_mesh, scale_to_height, HollowOptions, OrientationReport,
     PrepOptions, PrepReport,
@@ -770,6 +778,14 @@ mod m2_tests {
         );
         let report = analyze_mesh(&intersecting);
         assert!(report.self_intersection_count > 0);
+        assert_eq!(
+            report.self_intersection_locations.len(),
+            report.self_intersection_count
+        );
+        assert!(report
+            .self_intersection_locations
+            .iter()
+            .all(|marker| marker.position.iter().all(|value| value.is_finite())));
         let error = repair_mesh(&intersecting, RepairOptions::default()).unwrap_err();
         assert_eq!(
             error.to_string(),

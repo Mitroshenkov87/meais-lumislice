@@ -34,6 +34,15 @@ enum Operation {
     Export,
     Calibration,
     Network,
+    Boolean(lumislice_mesh_ops::BooleanOperation),
+    Cut,
+    Split,
+    Repair,
+    ExtractShells,
+    KeepShell,
+    Coat,
+    DetectSharp,
+    RemoveSharp,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -48,6 +57,21 @@ enum WorkerResult {
         operation: Operation,
         id: ModelId,
         mesh: Mesh,
+    },
+    WorldMeshes {
+        operation: Operation,
+        id: ModelId,
+        meshes: Vec<Mesh>,
+        consumed: Vec<ModelId>,
+        report: Option<lumislice_mesh_ops::AdvancedRepairReport>,
+    },
+    ShellsExtracted {
+        id: ModelId,
+        shells: Vec<lumislice_mesh_ops::MeshShell>,
+    },
+    SharpDetected {
+        id: ModelId,
+        triangles: Vec<lumislice_mesh_ops::SharpTriangle>,
     },
     Analyzed {
         report: lumislice_mesh_ops::MeshReport,
@@ -136,6 +160,7 @@ pub struct LumisliceApp {
     selected_vendor: usize,
     print_profile: ProjectPrintProfile,
     scene: Scene,
+    geometry: crate::geometry::GeometryState,
     slice_scope: SliceScope,
     transform_edit_active: bool,
     transform_mode: viewport::GizmoMode,
@@ -357,6 +382,7 @@ impl LumisliceApp {
             selected_vendor: 0,
             print_profile,
             scene: Scene::default(),
+            geometry: crate::geometry::GeometryState::default(),
             slice_scope: if preferences.slice_active_only {
                 SliceScope::Active
             } else {
@@ -881,8 +907,14 @@ impl LumisliceApp {
     }
 
     fn select_model(&mut self, id: ModelId) {
-        if self.scene.select(id) && self.slice_scope == SliceScope::Active {
-            self.invalidate_job();
+        let changed = self.scene.selected() != Some(id);
+        if self.scene.select(id) {
+            if changed {
+                self.geometry.clear_results();
+            }
+            if self.slice_scope == SliceScope::Active {
+                self.invalidate_job();
+            }
         }
     }
 
@@ -895,6 +927,7 @@ impl LumisliceApp {
 
     fn undo(&mut self) {
         if self.scene.undo() {
+            self.geometry.clear_results();
             self.invalidate_job();
             self.transform_edit_active = false;
             self.status = self.t(Text::Ready).to_owned();
@@ -904,6 +937,7 @@ impl LumisliceApp {
 
     fn redo(&mut self) {
         if self.scene.redo() {
+            self.geometry.clear_results();
             self.invalidate_job();
             self.transform_edit_active = false;
             self.status = self.t(Text::Ready).to_owned();
@@ -1202,7 +1236,21 @@ impl LumisliceApp {
         let id = model.id;
         let mesh = model.mesh.as_ref().clone();
         let world_mesh = model.world_mesh();
-        let (sender, receiver) = std::sync::mpsc::channel();
+        let operand = match operation {
+            Operation::Boolean(_) => {
+                let Some(operand_id) = self.geometry.operand.filter(|operand_id| {
+                    *operand_id != id && self.scene.model(*operand_id).is_some()
+                }) else {
+                    self.set_error(self.t(Text::SelectBooleanOperand).into());
+                    return;
+                };
+                Some((
+                    operand_id,
+                    self.scene.model(operand_id).unwrap().world_mesh(),
+                ))
+            }
+            _ => None,
+        };
         let wall_thickness = self.wall_thickness;
         let drain = self.drain;
         let drain_diameter = self.drain_diameter;
@@ -1210,13 +1258,27 @@ impl LumisliceApp {
         let prepare_hollow = self.prepare_hollow;
         let thickness_threshold = self.thickness_threshold;
         let infill_density = self.infill_density;
+        let plane =
+            lumislice_mesh_ops::Plane::new(self.geometry.plane_point, self.geometry.plane_normal);
+        let shells = self.geometry.shells.clone();
+        let shell_index = self.geometry.selected_shell;
+        let coating_thickness = self.geometry.coating_thickness;
+        let sharp_angle = self.geometry.sharp_angle;
         let manual_hole = lumislice_mesh_ops::DirectedDrainHole::new(
             self.drain_center,
             self.drain_direction,
             self.drain_length,
         );
+        let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
+            let world_result = |meshes: Vec<Mesh>, consumed, report| WorkerResult::WorldMeshes {
+                operation,
+                id,
+                meshes,
+                consumed,
+                report,
+            };
             let result = match operation {
                 Operation::Hollow => engine::hollow_model_with_infill(
                     &mesh,
@@ -1267,6 +1329,42 @@ impl LumisliceApp {
                         id,
                         mesh,
                     }),
+                Operation::Boolean(boolean_operation) => {
+                    let (operand_id, operand_mesh) = operand.unwrap();
+                    lumislice_mesh_ops::boolean(&world_mesh, &operand_mesh, boolean_operation)
+                        .map(|mesh| world_result(vec![mesh], vec![id, operand_id], None))
+                        .map_err(|error| error.to_string())
+                }
+                Operation::Cut => lumislice_mesh_ops::cut(&world_mesh, plane)
+                    .map(|mesh| world_result(vec![mesh], vec![id], None))
+                    .map_err(|error| error.to_string()),
+                Operation::Split => lumislice_mesh_ops::split(&world_mesh, plane)
+                    .map(|parts| world_result(vec![parts.positive, parts.negative], vec![id], None))
+                    .map_err(|error| error.to_string()),
+                Operation::Repair => lumislice_mesh_ops::repair(&world_mesh)
+                    .map(|(mesh, report)| world_result(vec![mesh], vec![id], Some(report)))
+                    .map_err(|error| error.to_string()),
+                Operation::ExtractShells => lumislice_mesh_ops::extract_shells(&world_mesh)
+                    .map(|shells| WorkerResult::ShellsExtracted { id, shells })
+                    .map_err(|error| error.to_string()),
+                Operation::KeepShell => {
+                    lumislice_mesh_ops::shell_selection_report(&world_mesh, &shells, shell_index)
+                        .map(|(mesh, report)| world_result(vec![mesh], vec![id], Some(report)))
+                        .map_err(|error| error.to_string())
+                }
+                Operation::Coat => lumislice_mesh_ops::coat(&world_mesh, coating_thickness)
+                    .map(|(mesh, report)| world_result(vec![mesh], vec![id], Some(report)))
+                    .map_err(|error| error.to_string()),
+                Operation::DetectSharp => {
+                    lumislice_mesh_ops::detect_sharp_triangles(&world_mesh, sharp_angle)
+                        .map(|triangles| WorkerResult::SharpDetected { id, triangles })
+                        .map_err(|error| error.to_string())
+                }
+                Operation::RemoveSharp => {
+                    lumislice_mesh_ops::remove_sharp_triangles(&world_mesh, sharp_angle)
+                        .map(|(mesh, report)| world_result(vec![mesh], vec![id], Some(report)))
+                        .map_err(|error| error.to_string())
+                }
                 _ => unreachable!(),
             }
             .unwrap_or_else(|error| WorkerResult::Failed { error });
@@ -1563,6 +1661,95 @@ impl LumisliceApp {
                             _ => Text::SupportsDone,
                         })
                         .to_owned();
+                    self.status_is_error = false;
+                }
+            }
+            WorkerResult::WorldMeshes {
+                operation,
+                id,
+                meshes,
+                consumed,
+                report,
+            } => {
+                let base_name = self
+                    .scene
+                    .model(id)
+                    .map(|model| model.name.clone())
+                    .unwrap_or_else(|| self.t(Text::Model).to_owned());
+                let operation_name = match operation {
+                    Operation::Boolean(lumislice_mesh_ops::BooleanOperation::Union) => {
+                        self.t(Text::Union)
+                    }
+                    Operation::Boolean(lumislice_mesh_ops::BooleanOperation::Difference) => {
+                        self.t(Text::Difference)
+                    }
+                    Operation::Boolean(lumislice_mesh_ops::BooleanOperation::Intersection) => {
+                        self.t(Text::Intersection)
+                    }
+                    Operation::Cut => self.t(Text::Cut),
+                    Operation::Split => self.t(Text::Split),
+                    Operation::Repair | Operation::RemoveSharp => self.t(Text::Repair),
+                    Operation::KeepShell => self.t(Text::KeepShell),
+                    Operation::Coat => self.t(Text::ApplyCoating),
+                    _ => self.t(Text::GeometryOperations),
+                };
+                let parts = meshes
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, mesh)| {
+                        let name = if operation == Operation::Split {
+                            format!(
+                                "{} {}",
+                                base_name,
+                                if index == 0 {
+                                    self.t(Text::PositivePart)
+                                } else {
+                                    self.t(Text::NegativePart)
+                                }
+                            )
+                        } else {
+                            format!("{base_name} {operation_name}")
+                        };
+                        (name, mesh)
+                    })
+                    .collect();
+                match self.scene.replace_world_geometry(id, parts, &consumed) {
+                    Ok(edit) => {
+                        self.invalidate_job();
+                        self.geometry.clear_results();
+                        if let Some(report) = report {
+                            self.mesh_report = Some(report.after.clone());
+                            self.geometry.repair_report = Some(report);
+                        }
+                        self.status = format!(
+                            "{} · {}: {} · {}: {} · {}: {}",
+                            self.t(Text::GeometryDone),
+                            self.t(Text::Models),
+                            edit.models_added,
+                            self.t(Text::SupportsPreserved),
+                            edit.supports_preserved,
+                            self.t(Text::SupportsRemoved),
+                            edit.supports_removed,
+                        );
+                        self.status_is_error = false;
+                    }
+                    Err(error) => self.set_error(error),
+                }
+            }
+            WorkerResult::ShellsExtracted { id, shells } => {
+                if self.scene.model(id).is_some() {
+                    let count = shells.len();
+                    self.geometry.shells = shells;
+                    self.geometry.selected_shell = 0;
+                    self.status = format!("{}: {count}", self.t(Text::ShellCount));
+                    self.status_is_error = false;
+                }
+            }
+            WorkerResult::SharpDetected { id, triangles } => {
+                if self.scene.model(id).is_some() {
+                    let count = triangles.len();
+                    self.geometry.sharp_triangles = triangles;
+                    self.status = format!("{}: {count}", self.t(Text::SharpTriangles));
                     self.status_is_error = false;
                 }
             }
@@ -2195,6 +2382,22 @@ impl LumisliceApp {
             false,
             None,
             |ui| self.preparation_controls(ui, ctx),
+        );
+        layout::section(
+            ui,
+            "geometry-section",
+            self.t(Text::GeometryOperations),
+            false,
+            None,
+            |ui| self.geometry_controls(ui, ctx),
+        );
+        layout::section(
+            ui,
+            "advanced-repair-section",
+            self.t(Text::AdvancedRepair),
+            false,
+            None,
+            |ui| self.advanced_repair_controls(ui, ctx),
         );
         layout::section(
             ui,
@@ -3386,6 +3589,235 @@ impl LumisliceApp {
             }
         }
         ui.separator();
+    }
+
+    fn geometry_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let active = self.scene.selected();
+        let can_edit = self.busy.is_none() && active.is_some();
+        let can_boolean = can_edit
+            && self
+                .geometry
+                .operand
+                .is_some_and(|id| Some(id) != active && self.scene.model(id).is_some());
+        ui.label(
+            RichText::new(self.t(Text::GeometryWorldHint))
+                .color(theme::MUTED)
+                .small(),
+        );
+        ui.label(self.t(Text::BooleanOperand));
+        let selected_operand = self
+            .geometry
+            .operand
+            .and_then(|id| self.scene.model(id))
+            .map(|model| model.name.as_str())
+            .unwrap_or("—");
+        egui::ComboBox::from_id_salt("boolean-operand")
+            .selected_text(selected_operand)
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for model in self.scene.models() {
+                    if Some(model.id) == active {
+                        continue;
+                    }
+                    ui.selectable_value(&mut self.geometry.operand, Some(model.id), &model.name);
+                }
+            });
+        ui.horizontal(|ui| {
+            for (operation, text) in [
+                (lumislice_mesh_ops::BooleanOperation::Union, Text::Union),
+                (
+                    lumislice_mesh_ops::BooleanOperation::Difference,
+                    Text::Difference,
+                ),
+                (
+                    lumislice_mesh_ops::BooleanOperation::Intersection,
+                    Text::Intersection,
+                ),
+            ] {
+                if ui
+                    .add_enabled(can_boolean, egui::Button::new(self.t(text)))
+                    .clicked()
+                {
+                    self.start_mesh_operation(Operation::Boolean(operation), ctx);
+                }
+            }
+        });
+        layout::property_grid(ui, "plane-properties-grid", |ui| {
+            ui.label(self.t(Text::PlanePoint));
+            layout::property_cell(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for value in &mut self.geometry.plane_point {
+                        ui.add(egui::DragValue::new(value).speed(0.5));
+                    }
+                });
+            });
+            ui.end_row();
+            ui.label(self.t(Text::PlaneNormal));
+            layout::property_cell(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for value in &mut self.geometry.plane_normal {
+                        ui.add(egui::DragValue::new(value).range(-1.0..=1.0).speed(0.1));
+                    }
+                });
+            });
+            ui.end_row();
+        });
+        let full_width = Some(egui::vec2(ui.available_width(), 26.0));
+        if theme::secondary_button(ui, self.t(Text::CenterPlane), can_edit, full_width).clicked() {
+            if let Some(model) = self.scene.selected_model() {
+                let (lo, hi) = model.world_bounds();
+                self.geometry.plane_point = [
+                    (lo[0] + hi[0]) * 0.5,
+                    (lo[1] + hi[1]) * 0.5,
+                    (lo[2] + hi[2]) * 0.5,
+                ];
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(can_edit, egui::Button::new(self.t(Text::CutKeepNormal)))
+                .on_hover_text(self.t(Text::CutHint))
+                .clicked()
+            {
+                self.start_mesh_operation(Operation::Cut, ctx);
+            }
+            if ui
+                .add_enabled(can_edit, egui::Button::new(self.t(Text::SplitPlane)))
+                .on_hover_text(self.t(Text::SplitHint))
+                .clicked()
+            {
+                self.start_mesh_operation(Operation::Split, ctx);
+            }
+        });
+        ui.label(
+            RichText::new(self.t(Text::GeometrySupportHint))
+                .color(theme::MUTED)
+                .small(),
+        );
+    }
+
+    fn advanced_repair_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let can_edit = self.busy.is_none() && self.scene.selected_model().is_some();
+        let full_width = Some(egui::vec2(ui.available_width(), 26.0));
+        if theme::secondary_button(ui, self.t(Text::RepairAndValidate), can_edit, full_width)
+            .clicked()
+        {
+            self.start_mesh_operation(Operation::Repair, ctx);
+        }
+        if theme::secondary_button(ui, self.t(Text::ExtractShells), can_edit, full_width).clicked()
+        {
+            self.start_mesh_operation(Operation::ExtractShells, ctx);
+        }
+        if !self.geometry.shells.is_empty() {
+            ui.label(self.t(Text::ShellSelection));
+            egui::ComboBox::from_id_salt("repair-shell-selection")
+                .selected_text(format!(
+                    "{} · {:.3} mm³",
+                    self.geometry.selected_shell + 1,
+                    self.geometry.shells[self.geometry.selected_shell].volume_mm3
+                ))
+                .show_ui(ui, |ui| {
+                    for (index, shell) in self.geometry.shells.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut self.geometry.selected_shell,
+                            index,
+                            format!("{} · {:.3} mm³", index + 1, shell.volume_mm3),
+                        );
+                    }
+                });
+            if theme::secondary_button(ui, self.t(Text::KeepShell), can_edit, full_width).clicked()
+            {
+                self.start_mesh_operation(Operation::KeepShell, ctx);
+            }
+        }
+        layout::property_grid(ui, "advanced-repair-properties-grid", |ui| {
+            ui.label(self.t(Text::CoatingThickness));
+            layout::property_value(
+                ui,
+                egui::DragValue::new(&mut self.geometry.coating_thickness)
+                    .range(0.01..=10.0)
+                    .speed(0.05),
+            );
+            ui.end_row();
+            ui.label(self.t(Text::SharpAngle));
+            layout::property_value(
+                ui,
+                egui::DragValue::new(&mut self.geometry.sharp_angle)
+                    .range(0.1..=45.0)
+                    .speed(0.1),
+            );
+            ui.end_row();
+        });
+        if theme::secondary_button(ui, self.t(Text::ApplyCoating), can_edit, full_width).clicked() {
+            self.start_mesh_operation(Operation::Coat, ctx);
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(can_edit, egui::Button::new(self.t(Text::DetectSharp)))
+                .clicked()
+            {
+                self.start_mesh_operation(Operation::DetectSharp, ctx);
+            }
+            if ui
+                .add_enabled(can_edit, egui::Button::new(self.t(Text::RemoveSharp)))
+                .clicked()
+            {
+                self.start_mesh_operation(Operation::RemoveSharp, ctx);
+            }
+        });
+        if let Some(report) = &self.mesh_report {
+            ui.label(format!(
+                "{}: {}",
+                self.t(Text::SelfIntersections),
+                report.self_intersection_count
+            ));
+            for marker in report.self_intersection_locations.iter().take(5) {
+                ui.label(
+                    RichText::new(format!(
+                        "T{}–T{} [{:.2}, {:.2}, {:.2}]",
+                        marker.triangle_indices[0],
+                        marker.triangle_indices[1],
+                        marker.position[0],
+                        marker.position[1],
+                        marker.position[2],
+                    ))
+                    .color(theme::MUTED)
+                    .small(),
+                );
+            }
+        }
+        if let Some(report) = &self.geometry.repair_report {
+            ui.label(format!(
+                "{}: {} → {} · {}: {} → {}",
+                self.t(Text::Triangles),
+                report.before.triangle_count,
+                report.after.triangle_count,
+                self.t(Text::MeshBoundaryEdges),
+                report.before.boundary_edge_count,
+                report.after.boundary_edge_count,
+            ));
+        }
+        if !self.geometry.sharp_triangles.is_empty() {
+            ui.label(format!(
+                "{}: {}",
+                self.t(Text::SharpTriangles),
+                self.geometry.sharp_triangles.len()
+            ));
+            for marker in self.geometry.sharp_triangles.iter().take(5) {
+                ui.label(
+                    RichText::new(format!(
+                        "T{} [{:.2}, {:.2}, {:.2}] · {:.2}°",
+                        marker.triangle_index,
+                        marker.position[0],
+                        marker.position[1],
+                        marker.position[2],
+                        marker.minimum_angle_deg,
+                    ))
+                    .color(theme::MUTED)
+                    .small(),
+                );
+            }
+        }
     }
 
     fn preparation_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {

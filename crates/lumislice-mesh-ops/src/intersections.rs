@@ -34,7 +34,13 @@ struct Node {
     faces: Vec<usize>,
 }
 
-pub(crate) fn self_intersection_count(mesh: &IndexedMesh) -> usize {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshIntersection {
+    pub triangle_indices: [usize; 2],
+    pub position: [f32; 3],
+}
+
+pub(crate) fn self_intersections(mesh: &IndexedMesh) -> Vec<MeshIntersection> {
     let faces: Vec<usize> = (0..mesh.faces.len())
         .filter(|index| {
             let face = mesh.faces[*index].map(|vertex| mesh.vertices[vertex as usize]);
@@ -42,7 +48,7 @@ pub(crate) fn self_intersection_count(mesh: &IndexedMesh) -> usize {
         })
         .collect();
     if faces.len() < 2 {
-        return 0;
+        return Vec::new();
     }
     let bounds: Vec<Bounds> = (0..mesh.faces.len())
         .map(|index| {
@@ -55,7 +61,7 @@ pub(crate) fn self_intersection_count(mesh: &IndexedMesh) -> usize {
         .collect();
     let mut nodes = Vec::new();
     build_node(mesh, faces, &bounds, &mut nodes);
-    let mut count = 0;
+    let mut intersections = Vec::new();
     for first in 0..mesh.faces.len() {
         let first_face = mesh.faces[first].map(|vertex| mesh.vertices[vertex as usize]);
         if triangle_double_area(first_face[0], first_face[1], first_face[2]) <= 1e-12 {
@@ -79,12 +85,28 @@ pub(crate) fn self_intersection_count(mesh: &IndexedMesh) -> usize {
                 }
                 let second_face = mesh.faces[second].map(|vertex| mesh.vertices[vertex as usize]);
                 if triangles_intersect(first_face, second_face) {
-                    count += 1;
+                    let center = |triangle: [[f32; 3]; 3]| {
+                        [
+                            (triangle[0][0] + triangle[1][0] + triangle[2][0]) / 3.0,
+                            (triangle[0][1] + triangle[1][1] + triangle[2][1]) / 3.0,
+                            (triangle[0][2] + triangle[1][2] + triangle[2][2]) / 3.0,
+                        ]
+                    };
+                    let a = center(first_face);
+                    let b = center(second_face);
+                    intersections.push(MeshIntersection {
+                        triangle_indices: [first, second],
+                        position: [
+                            (a[0] + b[0]) * 0.5,
+                            (a[1] + b[1]) * 0.5,
+                            (a[2] + b[2]) * 0.5,
+                        ],
+                    });
                 }
             }
         }
     }
-    count
+    intersections
 }
 
 fn build_node(

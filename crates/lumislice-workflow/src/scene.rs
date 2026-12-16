@@ -132,6 +132,11 @@ enum Action {
         after: Vec<SceneSupport>,
         moved_support: Option<SupportId>,
     },
+    ReplaceModels {
+        before: Vec<SceneModel>,
+        after: Vec<SceneModel>,
+        selected: ModelId,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -139,6 +144,14 @@ struct HistoryEntry {
     action: Action,
     selected_before: Option<ModelId>,
     selected_after: Option<ModelId>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GeometryEditReport {
+    pub models_removed: usize,
+    pub models_added: usize,
+    pub supports_preserved: usize,
+    pub supports_removed: usize,
 }
 
 #[derive(Debug, Default)]
@@ -253,11 +266,135 @@ impl Scene {
     }
 
     pub fn replace_mesh(&mut self, id: ModelId, mesh: Arc<Mesh>) -> bool {
-        let Some(model) = self.models.iter_mut().find(|model| model.id == id) else {
+        if self.model(id).is_none() {
             return false;
+        }
+        let mut models = self.models.clone();
+        if let Some(model) = models.iter_mut().find(|model| model.id == id) {
+            model.mesh = mesh;
+            model.source = None;
+        }
+        self.replace_models_undoable(models, Some(id)).is_ok()
+    }
+
+    pub fn replace_models_undoable(
+        &mut self,
+        models: Vec<SceneModel>,
+        selected: Option<ModelId>,
+    ) -> Result<(), String> {
+        let selected = selected
+            .filter(|id| models.iter().any(|model| model.id == *id))
+            .or_else(|| models.first().map(|model| model.id))
+            .ok_or_else(|| "A scene edit must leave at least one model".to_owned())?;
+        let before = self.models.clone();
+        self.execute(Action::ReplaceModels {
+            before,
+            after: models,
+            selected,
+        });
+        Ok(())
+    }
+
+    pub fn replace_world_geometry(
+        &mut self,
+        primary: ModelId,
+        parts: Vec<(String, Mesh)>,
+        consumed: &[ModelId],
+    ) -> Result<GeometryEditReport, String> {
+        if parts.is_empty() {
+            return Err("A geometry operation produced no parts".into());
+        }
+        let primary_index = self
+            .models
+            .iter()
+            .position(|model| model.id == primary)
+            .ok_or_else(|| "The selected model no longer exists".to_owned())?;
+        let mut consumed = consumed.to_vec();
+        if !consumed.contains(&primary) {
+            consumed.push(primary);
+        }
+        consumed.sort_unstable();
+        consumed.dedup();
+        let mut consumed_models = Vec::new();
+        for id in &consumed {
+            consumed_models.push(
+                self.model(*id)
+                    .cloned()
+                    .ok_or_else(|| "A geometry operand no longer exists".to_owned())?,
+            );
+        }
+        for (_, mesh) in &parts {
+            if mesh.tris.is_empty()
+                || mesh
+                    .tris
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .any(|coordinate| !coordinate.is_finite())
+            {
+                return Err("A geometry operation produced invalid mesh data".into());
+            }
+        }
+        let primary_supports = self.models[primary_index].world_supports();
+        let total_supports: usize = consumed_models
+            .iter()
+            .map(|model| model.supports.len())
+            .sum();
+        let mut remaining_supports = primary_supports;
+        let mut replacements = Vec::new();
+        for (index, (name, mesh)) in parts.into_iter().enumerate() {
+            let (lo, hi) = mesh.bounds();
+            let mut supports = Vec::new();
+            remaining_supports.retain(|support| {
+                let inside = (0..3).all(|axis| {
+                    support.position[axis] >= lo[axis] - 0.001
+                        && support.position[axis] <= hi[axis] + 0.001
+                });
+                if inside {
+                    supports.push(SceneSupport {
+                        position: support.position,
+                        ..*support
+                    });
+                }
+                !inside
+            });
+            let id = if index == 0 {
+                primary
+            } else {
+                self.allocate_id()
+            };
+            replacements.push(SceneModel {
+                id,
+                name,
+                source: None,
+                mesh: Arc::new(mesh),
+                transform: Transform {
+                    position: [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, lo[2]],
+                    ..Transform::default()
+                },
+                supports,
+            });
+        }
+        let supports_preserved: usize = replacements.iter().map(|model| model.supports.len()).sum();
+        let report = GeometryEditReport {
+            models_removed: consumed.len(),
+            models_added: replacements.len(),
+            supports_preserved,
+            supports_removed: total_supports.saturating_sub(supports_preserved),
         };
-        model.mesh = mesh;
-        true
+        let mut models: Vec<_> = self
+            .models
+            .iter()
+            .filter(|model| !consumed.contains(&model.id))
+            .cloned()
+            .collect();
+        let insertion = self.models[..primary_index]
+            .iter()
+            .filter(|model| !consumed.contains(&model.id))
+            .count();
+        models.splice(insertion..insertion, replacements);
+        self.replace_models_undoable(models, Some(primary))?;
+        Ok(report)
     }
 
     pub fn add_support(
@@ -764,6 +901,7 @@ impl Scene {
             }
             Action::SetTransforms { before, .. } => self.apply_transforms(before),
             Action::SetSupports { id, before, .. } => self.apply_supports(*id, before),
+            Action::ReplaceModels { before, .. } => self.models = before.clone(),
         }
         self.selected = entry.selected_before.filter(|id| self.model(*id).is_some());
         self.redo.push(entry);
@@ -789,6 +927,7 @@ impl Scene {
             }
             Action::SetTransforms { after, .. } => self.apply_transforms(after),
             Action::SetSupports { id, after, .. } => self.apply_supports(*id, after),
+            Action::ReplaceModels { after, .. } => self.models = after.clone(),
         }
         self.selected = entry.selected_after.filter(|id| self.model(*id).is_some());
         self.undo.push(entry);
@@ -828,6 +967,12 @@ impl Scene {
                 }
             }
             Action::SetTransforms { after, .. } => self.apply_transforms(after),
+            Action::ReplaceModels {
+                after, selected, ..
+            } => {
+                self.models = after.clone();
+                self.selected = Some(*selected);
+            }
             Action::SetTransform { .. } | Action::SetSupports { .. } => unreachable!(),
         }
         self.undo.push(HistoryEntry {
@@ -999,7 +1144,7 @@ mod tests {
         let quad =
             |a: usize, b: usize, c: usize, d: usize| vec![[v[a], v[b], v[c]], [v[a], v[c], v[d]]];
         let mut tris = Vec::new();
-        tris.extend(quad(0, 1, 2, 3));
+        tris.extend(quad(0, 3, 2, 1));
         tris.extend(quad(4, 5, 6, 7));
         tris.extend(quad(0, 1, 5, 4));
         tris.extend(quad(1, 2, 6, 5));
@@ -1248,6 +1393,142 @@ mod tests {
         assert_eq!(scene.models()[1].id, duplicate);
         assert!(scene.redo());
         assert_eq!(scene.models().len(), 1);
+    }
+
+    #[test]
+    fn world_space_split_preserves_unrelated_models_and_is_one_undo_step() {
+        let mut scene = Scene::default();
+        let id = add_cube(&mut scene, "Cube");
+        let other = add_cube(&mut scene, "Other");
+        scene.select(id);
+        let mut transform = scene.model(id).unwrap().transform;
+        transform.position = [50.0, 50.0, 0.0];
+        transform.rotation_deg[2] = 90.0;
+        transform.scale_percent = [200.0, 100.0, 100.0];
+        scene.set_transform(id, transform).unwrap();
+        scene.add_support(id, [5.0, 5.0, 10.0], SupportLevel::Medium);
+        let other_transform = scene.model(other).unwrap().transform;
+        let original_mesh = scene.model(id).unwrap().mesh.clone();
+        let original_world_bounds = scene.model(id).unwrap().world_bounds();
+        let original_world_support = scene.model(id).unwrap().world_supports()[0].position;
+        let parts = lumislice_mesh_ops::split(
+            &scene.model(id).unwrap().world_mesh(),
+            lumislice_mesh_ops::Plane::new([50.0, 50.0, 5.0], [1.0, 1.0, 0.0]),
+        )
+        .unwrap();
+        let report = scene
+            .replace_world_geometry(
+                id,
+                vec![
+                    ("Positive".into(), parts.positive),
+                    ("Negative".into(), parts.negative),
+                ],
+                &[id],
+            )
+            .unwrap();
+        assert_eq!(scene.models().len(), 3);
+        assert_eq!(report.models_added, 2);
+        assert_eq!(report.supports_preserved, 1);
+        assert_eq!(scene.model(other).unwrap().transform, other_transform);
+        assert!(scene
+            .models()
+            .iter()
+            .filter(|model| model.id != other)
+            .all(|model| {
+                model.transform.rotation_deg == [0.0; 3]
+                    && model.transform.scale_percent == [100.0; 3]
+            }));
+        for model in scene.models().iter().filter(|model| model.id != other) {
+            let (lo, hi) = model.world_bounds();
+            assert_vec3_near(lo, model.mesh.bounds().0);
+            assert_vec3_near(hi, model.mesh.bounds().1);
+            for axis in 0..3 {
+                assert!(lo[axis] >= original_world_bounds.0[axis] - 0.001);
+                assert!(hi[axis] <= original_world_bounds.1[axis] + 0.001);
+            }
+        }
+        let support_position = scene
+            .models()
+            .iter()
+            .flat_map(|model| model.world_supports())
+            .next()
+            .unwrap()
+            .position;
+        assert_vec3_near(support_position, original_world_support);
+        let volume: f64 = scene
+            .models()
+            .iter()
+            .filter(|model| model.id != other)
+            .map(|model| {
+                lumislice_mesh_ops::to_manifold(&model.world_mesh())
+                    .unwrap()
+                    .volume()
+            })
+            .sum();
+        assert!((volume - 2000.0).abs() < 0.001);
+        assert!(scene.undo());
+        assert_eq!(scene.models().len(), 2);
+        assert_eq!(scene.model(id).unwrap().transform, transform);
+        assert!(Arc::ptr_eq(&scene.model(id).unwrap().mesh, &original_mesh));
+        assert_eq!(scene.model(id).unwrap().supports.len(), 1);
+        assert!(scene.redo());
+        assert_eq!(scene.models().len(), 3);
+        assert_eq!(scene.selected(), Some(id));
+    }
+
+    #[test]
+    fn boolean_replacement_consumes_operand_and_restores_supports_on_undo() {
+        let mut scene = Scene::default();
+        let id = add_cube(&mut scene, "A");
+        let operand = add_cube(&mut scene, "B");
+        let other = add_cube(&mut scene, "Other");
+        scene.add_support(id, [5.0, 5.0, 5.0], SupportLevel::Light);
+        scene.add_support(operand, [5.0, 5.0, 5.0], SupportLevel::Heavy);
+        let mut operand_transform = scene.model(operand).unwrap().transform;
+        operand_transform.position[0] += 5.0;
+        scene.set_transform(operand, operand_transform).unwrap();
+        scene.select(id);
+        let result = lumislice_mesh_ops::boolean(
+            &scene.model(id).unwrap().world_mesh(),
+            &scene.model(operand).unwrap().world_mesh(),
+            lumislice_mesh_ops::BooleanOperation::Union,
+        )
+        .unwrap();
+        let report = scene
+            .replace_world_geometry(id, vec![("Union".into(), result)], &[id, operand])
+            .unwrap();
+        assert_eq!(scene.models().len(), 2);
+        assert!(scene.model(operand).is_none());
+        assert!(scene.model(other).is_some());
+        assert_eq!(report.models_removed, 2);
+        assert_eq!(report.models_added, 1);
+        assert_eq!(report.supports_preserved, 1);
+        assert_eq!(report.supports_removed, 1);
+        assert_eq!(scene.model(id).unwrap().supports.len(), 1);
+        assert!(scene.undo());
+        assert_eq!(scene.models().len(), 3);
+        assert_eq!(scene.model(id).unwrap().supports.len(), 1);
+        assert_eq!(scene.model(operand).unwrap().supports.len(), 1);
+        assert_eq!(scene.model(operand).unwrap().transform, operand_transform);
+        assert!(scene.redo());
+        assert_eq!(scene.models().len(), 2);
+        assert!(scene.model(operand).is_none());
+    }
+
+    #[test]
+    fn local_mesh_replacement_is_undoable() {
+        let mut scene = Scene::default();
+        let id = add_cube(&mut scene, "Cube");
+        let original = scene.model(id).unwrap().mesh.clone();
+        let replacement = Arc::new(Mesh {
+            tris: original.tris[1..].to_vec(),
+        });
+        assert!(scene.replace_mesh(id, replacement.clone()));
+        assert!(Arc::ptr_eq(&scene.model(id).unwrap().mesh, &replacement));
+        assert!(scene.undo());
+        assert!(Arc::ptr_eq(&scene.model(id).unwrap().mesh, &original));
+        assert!(scene.redo());
+        assert!(Arc::ptr_eq(&scene.model(id).unwrap().mesh, &replacement));
     }
 
     #[test]

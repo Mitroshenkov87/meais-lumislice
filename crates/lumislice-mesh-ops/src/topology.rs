@@ -30,6 +30,7 @@ pub struct MeshReport {
     pub degenerate_face_count: usize,
     pub duplicate_face_count: usize,
     pub self_intersection_count: usize,
+    pub self_intersection_locations: Vec<crate::MeshIntersection>,
     pub non_finite_vertex_count: usize,
     pub signed_volume_mm3: f64,
     pub component_volumes_mm3: Vec<f64>,
@@ -104,6 +105,7 @@ fn analyze_non_finite(mesh: &Mesh) -> MeshReport {
         degenerate_face_count: 0,
         duplicate_face_count: 0,
         self_intersection_count: 0,
+        self_intersection_locations: Vec::new(),
         non_finite_vertex_count,
         signed_volume_mm3: 0.0,
         component_volumes_mm3: Vec::new(),
@@ -211,6 +213,7 @@ pub(crate) fn analyze_indexed(mesh: &IndexedMesh) -> MeshReport {
         }
         bounds
     });
+    let self_intersection_locations = crate::intersections::self_intersections(mesh);
     MeshReport {
         vertex_count: mesh.vertices.len(),
         triangle_count: mesh.faces.len(),
@@ -223,7 +226,8 @@ pub(crate) fn analyze_indexed(mesh: &IndexedMesh) -> MeshReport {
             .count(),
         degenerate_face_count,
         duplicate_face_count,
-        self_intersection_count: crate::intersections::self_intersection_count(mesh),
+        self_intersection_count: self_intersection_locations.len(),
+        self_intersection_locations,
         non_finite_vertex_count: 0,
         signed_volume_mm3: component_volumes_mm3.iter().sum(),
         consistent_normals: edges
