@@ -1,3 +1,4 @@
+mod control;
 mod mcp;
 
 use lumislice_core::{MachineProfile, Printer, PrinterDatabase, PrinterDefaults};
@@ -12,6 +13,7 @@ use std::path::PathBuf;
 const USAGE: &str =
     "Usage: lumislice <input.stl|input.obj|input.3mf|input.lmsproj> <output> [options]
        lumislice mcp --backend headless [--project path]
+       lumislice control <operation> [JSON arguments] [--project path] [--approve]
 
 Options:
   --layer-height <mm>     Layer height (default: 0.05)
@@ -185,6 +187,12 @@ fn run() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<String> = env::args().skip(1).collect();
     if arguments.first().is_some_and(|argument| argument == "mcp") {
         return mcp::run(&arguments[1..]).map_err(|error| io::Error::other(error).into());
+    }
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "control")
+    {
+        return control::run(&arguments[1..]).map_err(|error| io::Error::other(error).into());
     }
     if arguments
         .first()

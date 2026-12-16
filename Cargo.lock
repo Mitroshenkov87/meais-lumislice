@@ -2741,10 +2741,13 @@ version = "10.11.0"
 dependencies = [
  "lumislice-core",
  "lumislice-fileformats",
+ "lumislice-mesh-ops",
+ "lumislice-slice",
  "lumislice-supports",
  "lumislice-workflow",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 

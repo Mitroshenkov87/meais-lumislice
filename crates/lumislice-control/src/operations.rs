@@ -204,6 +204,7 @@ impl OperationRegistry {
                 continue;
             };
             if operation.status != OperationStatus::Running {
+                while operation.receiver.try_recv().is_ok() {}
                 continue;
             }
             if operation.started.elapsed() >= operation.timeout {

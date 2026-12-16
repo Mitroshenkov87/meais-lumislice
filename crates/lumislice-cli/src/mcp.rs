@@ -150,6 +150,24 @@ fn handle_request(
             }),
         )),
         "ping" => Some(rpc_result(id.clone().unwrap_or(Value::Null), json!({}))),
+        "lumislice/confirm" => {
+            let response_id = id.clone().unwrap_or(Value::Null);
+            let confirmation_id = params
+                .get("confirmation_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let approved = params
+                .get("approved")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            match session.resolve_confirmation(confirmation_id, approved) {
+                Ok(result) => Some(rpc_result(response_id, result)),
+                Err(error) => Some(rpc_result(
+                    response_id,
+                    json!({"content": [{"type": "text", "text": error.message}], "structuredContent": error, "isError": true}),
+                )),
+            }
+        }
         "tools/list" => Some(rpc_result(
             id.clone().unwrap_or(Value::Null),
             json!({"tools": tool_specs(), "nextCursor": Value::Null}),
