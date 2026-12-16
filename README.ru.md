@@ -1,10 +1,10 @@
-# Lumislice
+# MEAIS Lumislice
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/branding/lumislice-lockup-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/branding/lumislice-lockup-light.png">
-    <img src="assets/branding/lumislice-lockup-light.png" alt="Lumislice" width="480">
+    <img src="assets/branding/lumislice-lockup-light.png" alt="MEAIS Lumislice" width="480">
   </picture>
 </p>
 
@@ -16,9 +16,9 @@
   <b>Сайт: <a href="https://mitroshenkov87.github.io/lumislice/ru/">mitroshenkov87.github.io/lumislice</a></b> — скачать, установка и скриншоты
 </p>
 
-**Lumislice — бесплатный слайсер с открытым кодом для фотополимерных (MSLA / LCD / DLP) 3D-принтеров.** Выберите принтер из встроенного списка из 198 моделей, загрузите модель, добавьте поддержки, нарежьте и сохраните файл, который читает ваш принтер. Без регистрации и телеметрии, работает без интернета в Windows и Linux.
+**MEAIS Lumislice — бесплатный слайсер с открытым кодом для фотополимерных (MSLA / LCD / DLP) 3D-принтеров.** Выберите принтер из встроенного списка из 198 моделей, загрузите модель, добавьте поддержки, нарежьте и сохраните файл, который читает ваш принтер. Без регистрации и телеметрии, работает без интернета в Windows и Linux.
 
-![Главное окно Lumislice](docs/screenshots/01-main-ru.png)
+![Главное окно MEAIS Lumislice](docs/screenshots/01-main-ru.png)
 
 > Программа нарезает и экспортирует настоящие файлы печати. Как и с любым слайсером, первые слои первой печати лучше проконтролировать. О найденных ошибках пишите в [Issues](https://github.com/Mitroshenkov87/lumislice/issues).
 
@@ -126,4 +126,4 @@ cargo test --workspace
 
 ## Лицензия
 
-Lumislice распространяется по выбору под лицензией **MIT** ([LICENSE-MIT](LICENSE-MIT)) или **Apache License 2.0** ([LICENSE-APACHE](LICENSE-APACHE)). Сторонние компоненты с открытым кодом сохраняют свои лицензии.
+MEAIS Lumislice распространяется по выбору под лицензией **MIT** ([LICENSE-MIT](LICENSE-MIT)) или **Apache License 2.0** ([LICENSE-APACHE](LICENSE-APACHE)). Сторонние компоненты с открытым кодом сохраняют свои лицензии.

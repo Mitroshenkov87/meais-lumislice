@@ -80,7 +80,7 @@ cp -R "$generation_dir" "${root}/usr/lib/lumislice/generation"
 {
     cat <<'EOF'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: Lumislice
+Upstream-Name: MEAIS Lumislice
 Upstream-Contact: Lumislice contributors
 Source: https://github.com/Mitroshenkov87/lumislice
 

@@ -16,8 +16,8 @@ fn embed_windows_resources() {
     let mut resource = winresource::WindowsResource::new();
     resource
         .set_icon("../../assets/branding/lumislice.ico")
-        .set("ProductName", "Lumislice")
-        .set("FileDescription", "Lumislice resin slicer")
+        .set("ProductName", "MEAIS Lumislice")
+        .set("FileDescription", "MEAIS Lumislice resin slicer")
         .set("ProductVersion", version)
         .set("FileVersion", version)
         .set("CompanyName", "Lumislice contributors")

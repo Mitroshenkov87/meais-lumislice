@@ -1,10 +1,10 @@
-# Lumislice
+# MEAIS Lumislice
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/branding/lumislice-lockup-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/branding/lumislice-lockup-light.png">
-    <img src="assets/branding/lumislice-lockup-light.png" alt="Lumislice" width="480">
+    <img src="assets/branding/lumislice-lockup-light.png" alt="MEAIS Lumislice" width="480">
   </picture>
 </p>
 
@@ -22,11 +22,11 @@
   <img alt="License" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue">
 </p>
 
-**Lumislice is a free, open-source slicer for resin (MSLA / LCD / DLP) 3D printers.** Pick your printer from a built-in list of 198 models, load a model, add supports, slice, and save a file your printer reads. No accounts, no telemetry, runs offline on Windows and Linux.
+**MEAIS Lumislice is a free, open-source slicer for resin (MSLA / LCD / DLP) 3D printers.** Pick your printer from a built-in list of 198 models, load a model, add supports, slice, and save a file your printer reads. No accounts, no telemetry, runs offline on Windows and Linux.
 
-![Lumislice main window](docs/screenshots/01-main-en.png)
+![MEAIS Lumislice main window](docs/screenshots/01-main-en.png)
 
-> Lumislice slices and exports real print files. As with any slicer, watch the first layers of your first print. Bug reports are welcome in [Issues](https://github.com/Mitroshenkov87/lumislice/issues).
+> MEAIS Lumislice slices and exports real print files. As with any slicer, watch the first layers of your first print. Bug reports are welcome in [Issues](https://github.com/Mitroshenkov87/lumislice/issues).
 
 ## Features
 
@@ -112,7 +112,7 @@ Press **Ctrl+S** at any time to save the whole scene as a project.
 | CBDDLP | older Chitu-mainboard printers | yes |
 | `pm4u`, `pm7`, `pm7m`, `pwsz`, `pp1`, `pp1m` | Anycubic printers | yes |
 
-For each printer, Lumislice picks the matching format automatically.
+For each printer, MEAIS Lumislice picks the matching format automatically.
 
 ## Build from source
 
@@ -149,6 +149,6 @@ Known issues in 10.11 are listed in the [changelog](CHANGELOG.md#known-issues):
 
 ## License
 
-Lumislice is licensed under either of **MIT** ([LICENSE-MIT](LICENSE-MIT)) or **Apache License 2.0** ([LICENSE-APACHE](LICENSE-APACHE)) at your option. Third-party open-source components keep their own licenses.
+MEAIS Lumislice is licensed under either of **MIT** ([LICENSE-MIT](LICENSE-MIT)) or **Apache License 2.0** ([LICENSE-APACHE](LICENSE-APACHE)) at your option. Third-party open-source components keep their own licenses.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

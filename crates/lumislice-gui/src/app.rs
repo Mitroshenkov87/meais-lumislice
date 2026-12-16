@@ -801,7 +801,7 @@ impl LumisliceApp {
             .as_ref()
             .and_then(|path| path.file_stem())
             .map(|stem| stem.to_string_lossy().into_owned());
-        let product = format!("Lumislice {}", crate::branding::display_version());
+        let product = format!("MEAIS Lumislice {}", crate::branding::display_version());
         let mut title = product.clone();
         if let Some(name) = name {
             title = format!("{name} — {product}");
@@ -4520,7 +4520,7 @@ impl LumisliceApp {
         if !self.show_about {
             return;
         }
-        egui::Window::new("Lumislice")
+        egui::Window::new("MEAIS Lumislice")
             .open(&mut self.show_about)
             .resizable(false)
             .collapsible(false)
@@ -4531,7 +4531,11 @@ impl LumisliceApp {
                             egui::Image::new(texture).fit_to_exact_size(egui::vec2(480.0, 270.0)),
                         );
                     }
-                    ui.label(RichText::new("Lumislice").size(32.0).color(theme::TEXT));
+                    ui.label(
+                        RichText::new("MEAIS Lumislice")
+                            .size(32.0)
+                            .color(theme::TEXT),
+                    );
                     ui.label(RichText::new(crate::branding::display_version()).size(20.0));
                 });
             });

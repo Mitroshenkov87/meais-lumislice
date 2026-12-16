@@ -3,7 +3,7 @@
   <id>io.github.mitroshenkov87.lumislice</id>
   <metadata_license>MIT</metadata_license>
   <project_license>MIT OR Apache-2.0</project_license>
-  <name>Lumislice</name>
+  <name>MEAIS Lumislice</name>
   <summary>Resin 3D printer slicer</summary>
   <summary xml:lang="ru">Слайсер для фотополимерных 3D-принтеров</summary>
   <developer id="io.github.mitroshenkov87">

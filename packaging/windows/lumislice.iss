@@ -22,7 +22,7 @@
   #define SourceDir RepoDir + "\stage"
 #endif
 
-#define AppName "Lumislice"
+#define AppName "MEAIS Lumislice"
 #define AppExeName "lumislice.exe"
 #define AppUrl "https://github.com/Mitroshenkov87/lumislice"
 
@@ -61,14 +61,14 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [CustomMessages]
-english.ProjectFileType=Lumislice project
-russian.ProjectFileType=Проект Lumislice
+english.ProjectFileType=MEAIS Lumislice project
+russian.ProjectFileType=Проект MEAIS Lumislice
 english.SamplesGroup=Sample models
 russian.SamplesGroup=Примеры моделей
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "assoc"; Description: "{cm:AssocFileExtension,Lumislice,.lmsproj}"
+Name: "assoc"; Description: "{cm:AssocFileExtension,MEAIS Lumislice,.lmsproj}"
 
 [Files]
 Source: "{#SourceDir}\lumislice.exe"; DestDir: "{app}"; Flags: ignoreversion
