@@ -4,11 +4,14 @@ pub use lumislice_core::{Error, Result};
 
 pub mod anycubic;
 pub mod anycubic_binary;
+mod archive;
 pub mod cbddlp;
+pub mod chitubox_zip;
 pub mod ctb;
 pub mod ctb_encrypted;
 pub mod cxdlp;
 pub mod cxdlpv4;
+pub mod cws;
 pub mod goo;
 pub mod inspect;
 pub mod output;
