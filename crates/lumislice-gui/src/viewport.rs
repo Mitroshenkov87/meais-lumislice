@@ -46,9 +46,9 @@ pub struct ViewSettings {
 impl Default for ViewSettings {
     fn default() -> Self {
         Self {
-            background_color: [0x24, 0x24, 0x29],
-            platform_color: [0x24, 0x24, 0x29],
-            grid_color: [0x40, 0x45, 0x4D],
+            background_color: [0x0B, 0x0B, 0x0D],
+            platform_color: [0x0E, 0x0E, 0x10],
+            grid_color: [0x26, 0x26, 0x2A],
             model_color: [0x80, 0x87, 0x94],
             show_grid: true,
             grid_spacing_mm: 10.0,
@@ -1075,7 +1075,7 @@ fn paint_gizmo(painter: &egui::Painter, gizmo: &GizmoGeometry, mode: GizmoMode, 
             3.0,
             egui::Stroke::new(
                 1.0,
-                egui::Color32::from_rgba_unmultiplied(0xE8, 0xE9, 0xEB, 160),
+                egui::Color32::from_rgba_unmultiplied(0xD6, 0xD6, 0xD9, 160),
             ),
         );
     }
@@ -1085,7 +1085,7 @@ fn paint_gizmo(painter: &egui::Painter, gizmo: &GizmoGeometry, mode: GizmoMode, 
             painter.rect_filled(
                 rect,
                 1.0,
-                egui::Color32::from_rgba_unmultiplied(0xE8, 0xE9, 0xEB, 150),
+                egui::Color32::from_rgba_unmultiplied(0xD6, 0xD6, 0xD9, 150),
             );
             painter.rect_stroke(
                 rect,

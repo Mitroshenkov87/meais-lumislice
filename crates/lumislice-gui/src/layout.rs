@@ -1,10 +1,8 @@
 use crate::theme;
 use eframe::egui;
 
-pub const MENU_HEIGHT: f32 = 28.0;
-pub const WORKSPACE_TABS_HEIGHT: f32 = 40.0;
-pub const TOOLBAR_HEIGHT: f32 = 36.0;
-pub const PLATFORM_TABS_HEIGHT: f32 = 32.0;
+pub const MENU_HEIGHT: f32 = 40.0;
+pub const TOOLBAR_HEIGHT: f32 = 40.0;
 pub const STATUS_HEIGHT: f32 = 24.0;
 pub const MODELS_PANEL_WIDTH: f32 = 240.0;
 pub const RIGHT_PANEL_WIDTH: f32 = 320.0;
@@ -20,13 +18,7 @@ const TOOLBAR_HORIZONTAL_MARGIN: f32 = 16.0;
 pub fn menu_bar() -> egui::Panel {
     egui::Panel::top("menu-bar")
         .exact_size(MENU_HEIGHT)
-        .frame(bar_frame(1))
-}
-
-pub fn workspace_tabs() -> egui::Panel {
-    egui::Panel::top("workspace-tabs")
-        .exact_size(WORKSPACE_TABS_HEIGHT)
-        .frame(bar_frame(4))
+        .frame(bar_frame(3))
 }
 
 pub fn toolbar() -> egui::Panel {
@@ -41,12 +33,6 @@ pub fn models() -> egui::Panel {
         .default_size(MODELS_PANEL_WIDTH)
         .size_range(180.0..=340.0)
         .frame(bar_frame(6))
-}
-
-pub fn platform_tabs() -> egui::Panel {
-    egui::Panel::top("platform-tabs")
-        .exact_size(PLATFORM_TABS_HEIGHT)
-        .frame(bar_frame(3))
 }
 
 pub fn status_bar() -> egui::Panel {
@@ -252,10 +238,6 @@ mod tests {
                         ui.menu_button("Вид", |_| {});
                         ui.menu_button("Принтер", |_| {});
                         ui.menu_button("Справка", |_| {});
-                    });
-                });
-                workspace_tabs().show(ui, |ui| {
-                    ui.horizontal(|ui| {
                         let _ = ui.button("Prepare");
                         let _ = ui.button("Preview");
                         let _ = ui.button("Print");
@@ -263,6 +245,7 @@ mod tests {
                 });
                 toolbar().show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        let _ = ui.button("Platform 1");
                         for _ in 0..13 {
                             ui.add(egui::Button::new("+").min_size(TOOL_BUTTON_SIZE));
                         }

@@ -2386,7 +2386,7 @@ mod tests {
         assert_eq!(Text::Theme.get(Language::English), "Dark Charcoal");
         assert_eq!(
             crate::theme::BACKGROUND,
-            eframe::egui::Color32::from_rgb(0x1E, 0x1F, 0x22),
+            eframe::egui::Color32::from_rgb(0x0E, 0x0E, 0x10),
             "charcoal background"
         );
         // Old theme name, spelled with escapes so this file stays grep-clean.

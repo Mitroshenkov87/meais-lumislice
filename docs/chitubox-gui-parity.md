@@ -67,7 +67,7 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Network discovery, upload and monitoring | **Печать → Сетевая печать / Network printing** | UDP discovery and HTTP JSON v1 upload/status monitoring for declared compatible printers. Other protocols require their own implementation and validation. |
 | [x] | Collision detection and measurement | **Дополнительно → Столкновения и измерения** | World-mesh intersection/containment reports and highlights, point-point, point-plane and plane-plane picking with rulers and values. |
 | [x] | Interface and viewport personalization | **Вид → Настройка области просмотра** | Russian and English UI with the Dark Charcoal («Тёмный уголь») theme; persistent background/platform/grid/model colors, grid spacing/visibility, lighting and reset. |
-| [x] | Multiple simultaneous platforms | **Платформы** tabs | Add/duplicate/rename/delete/switch independent scenes, printers, settings and jobs with revision-safe background routing, project migration and headless selection. |
+| [x] | Multiple simultaneous platforms | **Подготовка → Platform 1** dropdown | Add/duplicate/rename/delete/switch independent scenes, printers, settings and jobs with revision-safe background routing, project migration and headless selection. |
 | [x] | Account, ChituHive, upgrades and cloud services | **Управление моделями → Каталог MDL** | The signed MDL model store replaces account/cloud services with verified catalog refresh/import, offline cache, content-addressed install/reuse/repair, cancellation, retry and update states. |
 
 ## Release-blocking owner workflows

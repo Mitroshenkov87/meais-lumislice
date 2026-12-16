@@ -89,7 +89,7 @@ The first desktop application uses `eframe` and `egui` for controls and `wgpu` f
 - Printer selection and vendor filtering use `PrinterDatabase::built_in` directly. Resin profiles load from `ResinDatabase`; editable print settings live in the in-memory project profile and feed slicing and export.
 - STL, OBJ, and 3MF import produces the same `Mesh` used by the CLI. 3MF units are converted to millimetres.
 - Hollowing, drainage, support generation, slicing, and native-format export call the existing engine crates. Long operations run on worker threads.
-- Russian and English interface strings and short tooltips are built in. The default Dark Charcoal theme uses a `#1E1F22` background, `#2B2D31` panels, light `#E8E9EB` text, and a restrained amber accent.
+- Russian and English interface strings and short tooltips are built in. The default Dark Charcoal theme uses a `#0E0E10` background, `#141416` panels, light `#D6D6D9` text, and a restrained `#D9A441` amber accent.
 - The startup screen and About window use the current branding assets and application version.
 - Multiple models can be selected in the list or by viewport picking. Numeric transforms, duplication, deletion, plate dropping, automatic layout, and undo/redo operate on the shared scene; slicing accepts the active model or all models.
 - Interactive 3D transform gizmos and layer preview are planned.

@@ -11,8 +11,7 @@ use crate::platform::{Platform, PlatformId, PlatformRevision, Platforms, SliceCo
 use crate::print_settings::{LayerEdit, PrintSettings, ProjectPrintProfile, VariableLayerHeight};
 use crate::scene::{ModelId, Scene, SceneModel, SupportOrigin};
 use crate::tools::{
-    Command, ToolbarTool, ViewMode, WorkspaceTab, TOOLBAR_GROUPS, TOOLBAR_GROUP_SIZES,
-    VIEWPORT_TOOLS,
+    tool_is_visible, Command, ToolbarTool, ViewMode, WorkspaceTab, TOOLBAR_GROUPS, VIEWPORT_TOOLS,
 };
 use crate::viewport::SupportSelection;
 use crate::{branding, custom_printer, custom_resin, engine, icons, layout, theme, viewport};
@@ -2693,35 +2692,40 @@ impl LumisliceApp {
         ctx.request_repaint_after(Duration::from_millis(16));
     }
 
-    fn workspace_tabs(&mut self, ui: &mut egui::Ui) {
-        let mut selected = None;
-        layout::workspace_tabs().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let tabs_width = 3.0 * 120.0 + 2.0 * 8.0;
-                ui.add_space(((ui.available_width() - tabs_width) * 0.5).max(0.0));
-                for tab in WorkspaceTab::ALL {
-                    let text = RichText::new(self.t(tab.label()))
-                        .size(14.0)
-                        .color(theme::TEXT)
-                        .strong();
-                    let response = if self.workspace_tab == tab {
-                        theme::selected_button(ui, text, true, Some(egui::vec2(120.0, 30.0)))
-                    } else {
-                        theme::secondary_button(ui, text, true, Some(egui::vec2(120.0, 30.0)))
-                    };
-                    if response.clicked() {
-                        selected = Some(tab);
-                    }
-                }
-            });
-        });
-        if let Some(tab) = selected {
-            self.set_workspace_tab(tab);
+    fn workspace_tab_button(&self, ui: &mut egui::Ui, tab: WorkspaceTab) -> Option<WorkspaceTab> {
+        let active = self.workspace_tab == tab;
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(136.0, 32.0), egui::Sense::click());
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.hovered() {
+            ui.painter().rect_filled(rect, 3.0, theme::PANEL_ALT);
         }
+        let color = if active { theme::ACCENT } else { theme::TEXT };
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 18.0, rect.center().y - 1.0),
+            egui::vec2(18.0, 18.0),
+        );
+        icons::paint_workspace(ui.painter(), tab, icon_rect, color);
+        ui.painter().text(
+            egui::pos2(rect.left() + 34.0, rect.center().y - 1.0),
+            egui::Align2::LEFT_CENTER,
+            self.t(tab.label()),
+            egui::FontId::proportional(13.0),
+            color,
+        );
+        if active {
+            ui.painter().line_segment(
+                [
+                    egui::pos2(rect.left() + 8.0, rect.bottom() - 1.0),
+                    egui::pos2(rect.right() - 8.0, rect.bottom() - 1.0),
+                ],
+                egui::Stroke::new(2.0, theme::ACCENT),
+            );
+        }
+        response.clicked().then_some(tab)
     }
 
-    fn platform_tabs(&mut self, ui: &mut egui::Ui) {
+    fn platform_menu(&mut self, ui: &mut egui::Ui) {
         let idle = self.busy.is_none() && !self.generation.is_active();
         let can_switch = !self.generation.is_active()
             && (self.busy.is_none() || self.busy == Some(Operation::Slice));
@@ -2736,9 +2740,11 @@ impl LumisliceApp {
         let mut duplicate = false;
         let mut rename = false;
         let mut delete = false;
-        layout::platform_tabs().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(self.t(Text::Platforms)).color(theme::MUTED));
+        let active_name = self.platforms.active().name.clone();
+        egui::ComboBox::from_id_salt("platform-menu")
+            .selected_text(active_name)
+            .width(140.0)
+            .show_ui(ui, |ui| {
                 for (id, name) in platforms {
                     let response = ui.add_enabled(
                         can_switch,
@@ -2749,49 +2755,42 @@ impl LumisliceApp {
                     );
                     if response.clicked() {
                         switch = Some(id);
-                    }
-                    if idle && response.double_clicked() {
-                        rename = true;
+                        ui.close();
                     }
                 }
+                ui.separator();
                 if ui
-                    .add_enabled(idle, egui::Button::new("+"))
-                    .on_hover_text(self.t(Text::AddPlatform))
+                    .add_enabled(idle, egui::Button::new(self.t(Text::AddPlatform)))
                     .clicked()
                 {
                     add = true;
+                    ui.close();
                 }
-                ui.separator();
-                ui.menu_button(RichText::new("...").size(14.0), |ui| {
-                    if ui
-                        .add_enabled(idle, egui::Button::new(self.t(Text::DuplicatePlatform)))
-                        .clicked()
-                    {
-                        duplicate = true;
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(idle, egui::Button::new(self.t(Text::RenamePlatform)))
-                        .clicked()
-                    {
-                        rename = true;
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(
-                            idle && self.platforms.len() > 1,
-                            egui::Button::new(self.t(Text::DeletePlatform)),
-                        )
-                        .clicked()
-                    {
-                        delete = true;
-                        ui.close();
-                    }
-                })
-                .response
-                .on_hover_text(self.t(Text::Overflow));
+                if ui
+                    .add_enabled(idle, egui::Button::new(self.t(Text::DuplicatePlatform)))
+                    .clicked()
+                {
+                    duplicate = true;
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(idle, egui::Button::new(self.t(Text::RenamePlatform)))
+                    .clicked()
+                {
+                    rename = true;
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        idle && self.platforms.len() > 1,
+                        egui::Button::new(self.t(Text::DeletePlatform)),
+                    )
+                    .clicked()
+                {
+                    delete = true;
+                    ui.close();
+                }
             });
-        });
         if let Some(id) = switch {
             self.switch_platform(id);
         }
@@ -3085,6 +3084,16 @@ impl LumisliceApp {
                         ui.close();
                     }
                 });
+                ui.separator();
+                let mut selected_workspace = None;
+                for tab in WorkspaceTab::ALL {
+                    if let Some(selected) = self.workspace_tab_button(ui, tab) {
+                        selected_workspace = Some(selected);
+                    }
+                }
+                if let Some(tab) = selected_workspace {
+                    self.set_workspace_tab(tab);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(crate::branding::display_version()).color(theme::MUTED));
                     ui.label(RichText::new(self.t(Text::Theme)).color(theme::MUTED));
@@ -3144,11 +3153,20 @@ impl LumisliceApp {
         layout::toolbar().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let visible =
-                    layout::visible_toolbar_groups(ui.available_width(), TOOLBAR_GROUP_SIZES);
+                if self.workspace_tab == WorkspaceTab::Prepare {
+                    self.platform_menu(ui);
+                    ui.separator();
+                }
+                let group_sizes = TOOLBAR_GROUPS.map(|tools| {
+                    tools
+                        .iter()
+                        .filter(|tool| tool_is_visible(**tool, self.workspace_tab))
+                        .count()
+                });
+                let visible = layout::visible_toolbar_groups(ui.available_width(), group_sizes);
                 let mut first_group = true;
                 for (group, tools) in TOOLBAR_GROUPS.into_iter().enumerate() {
-                    if !visible[group] {
+                    if !visible[group] || group_sizes[group] == 0 {
                         continue;
                     }
                     if !first_group {
@@ -3156,7 +3174,9 @@ impl LumisliceApp {
                     }
                     first_group = false;
                     for tool in tools {
-                        self.toolbar_button(ui, &ctx, *tool);
+                        if tool_is_visible(*tool, self.workspace_tab) {
+                            self.toolbar_button(ui, &ctx, *tool);
+                        }
                     }
                 }
                 if visible.contains(&false) {
@@ -3165,10 +3185,13 @@ impl LumisliceApp {
                     }
                     ui.menu_button(RichText::new("...").size(14.0), |ui| {
                         for (group, tools) in TOOLBAR_GROUPS.into_iter().enumerate() {
-                            if visible[group] {
+                            if visible[group] || group_sizes[group] == 0 {
                                 continue;
                             }
                             for tool in tools {
+                                if !tool_is_visible(*tool, self.workspace_tab) {
+                                    continue;
+                                }
                                 let hint = self.command_hint(tool.command(), tool.hint());
                                 let response = ui
                                     .add_enabled(
@@ -7385,7 +7408,7 @@ impl LumisliceApp {
         ];
         painter.add(egui::Shape::convex_polygon(
             quad,
-            egui::Color32::from_rgba_unmultiplied(0xC7, 0xA2, 0x4C, 70),
+            egui::Color32::from_rgba_unmultiplied(0xD9, 0xA4, 0x41, 70),
             egui::Stroke::new(1.5, theme::ACCENT),
         ));
     }
@@ -7965,8 +7988,6 @@ impl eframe::App for LumisliceApp {
         self.update_window_title(ui.ctx());
         self.ensure_overhang_detection(ui.ctx());
         self.menu_bar(ui);
-        self.workspace_tabs(ui);
-        self.platform_tabs(ui);
         self.toolbar(ui);
         layout::status_bar().show(ui, |ui| {
             ui.horizontal(|ui| {

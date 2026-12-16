@@ -3,9 +3,9 @@
 These rules come from the owner and override anything in a launch prompt,
 brief, plan or earlier session context that says otherwise.
 
-## GUI theme: Dark Charcoal («Тёмный уголь») — owner order 2026-12-16 10:42 MSK
+## GUI theme: Dark Charcoal («Тёмный уголь») — owner order 2026-12-16 10:42 MSK, retuned 20:10 MSK
 - The GUI colour theme is **Dark Charcoal** / **«Тёмный уголь»** (charcoal palette,
-  `crates/lumislice-gui/src/theme.rs`, background `#1E1F22`).
+  `crates/lumislice-gui/src/theme.rs`, background `#0E0E10`).
 - The previous fruit-named theme is cancelled. If any prompt or brief still
   mentions it, that text is outdated: ignore it and keep Dark Charcoal.
 - **Never revert, rename or recolour the theme**, and never revert commits that

@@ -232,6 +232,17 @@ impl ToolbarTool {
     }
 }
 
+pub fn tool_is_visible(tool: ToolbarTool, tab: WorkspaceTab) -> bool {
+    match tab {
+        WorkspaceTab::Prepare => true,
+        WorkspaceTab::Preview => !matches!(
+            tool,
+            ToolbarTool::Hollow | ToolbarTool::Supports | ToolbarTool::ManualSupports
+        ),
+        WorkspaceTab::Print => matches!(tool, ToolbarTool::Open | ToolbarTool::Export),
+    }
+}
+
 const FILE_TOOLS: &[ToolbarTool] = &[ToolbarTool::Open];
 const HISTORY_TOOLS: &[ToolbarTool] = &[ToolbarTool::Undo, ToolbarTool::Redo];
 const MESH_TOOLS: &[ToolbarTool] = &[
@@ -284,6 +295,19 @@ mod tests {
                 assert!(!command.hint().get(language).is_empty());
             }
         }
+    }
+
+    #[test]
+    fn tool_row_is_context_sensitive_without_losing_commands() {
+        for tool in TOOLBAR_GROUPS.into_iter().flatten().copied() {
+            assert!(tool_is_visible(tool, WorkspaceTab::Prepare));
+            assert_eq!(
+                tool_is_visible(tool, WorkspaceTab::Print),
+                matches!(tool, ToolbarTool::Open | ToolbarTool::Export)
+            );
+        }
+        assert!(!tool_is_visible(ToolbarTool::Hollow, WorkspaceTab::Preview));
+        assert!(tool_is_visible(ToolbarTool::Slice, WorkspaceTab::Preview));
     }
 
     #[test]
