@@ -12,6 +12,8 @@ PFX=$1
 MODEL=$2
 STEPS=$3
 D=${DISP:-:77}
+WIDTH=${SHOT_WIDTH:-1280}
+HEIGHT=${SHOT_HEIGHT:-800}
 LOG_PREFIX=${LUMISLICE_SHOT_LOG:-/tmp/lumislice-m3-harness-$$}
 mkdir -p "$(dirname "$PFX")"
 if [ -z "${WGPU_BACKEND:-}" ]; then
@@ -22,7 +24,7 @@ if [ -z "${WGPU_BACKEND:-}" ]; then
     fi
 fi
 export LIBGL_ALWAYS_SOFTWARE=1
-Xvfb "$D" -screen 0 1280x800x24 -ac +extension GLX +render -noreset >"$LOG_PREFIX-xvfb.log" 2>&1 &
+Xvfb "$D" -screen 0 "${WIDTH}x${HEIGHT}x24" -ac +extension GLX +render -noreset >"$LOG_PREFIX-xvfb.log" 2>&1 &
 XPID=$!
 GPID=""
 cleanup() {
@@ -41,6 +43,9 @@ fi
 x() { DISPLAY="$D" xdotool "$@"; }
 W=$(x search --onlyvisible --name Lumislice | head -1)
 x windowfocus "$W"
+x windowsize "$W" "$WIDTH" "$HEIGHT"
+x windowmove "$W" 0 0
+sleep 1
 IFS=';' read -ra ST <<< "$STEPS"
 for step in "${ST[@]}"; do
     set -- $step
@@ -63,7 +68,7 @@ for step in "${ST[@]}"; do
         z) x mousemove "$2" "$3"; for _ in $(seq "$4"); do x click 4; sleep 0.15; done;;
         Z) x mousemove "$2" "$3"; for _ in $(seq "$4"); do x click 5; sleep 0.15; done;;
         w) sleep "$2";;
-        s) ffmpeg -loglevel error -y -f x11grab -video_size 1280x800 -i "$D" -frames:v 1 "${PFX}-$2.png";;
+        s) ffmpeg -loglevel error -y -f x11grab -video_size "${WIDTH}x${HEIGHT}" -i "$D" -frames:v 1 "${PFX}-$2.png";;
         f) W=$(x search --onlyvisible --name Lumislice | head -1); x windowfocus "$W";;
         k) x key "$2";;
         kd) x keydown "$2";;

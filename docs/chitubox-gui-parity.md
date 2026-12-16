@@ -42,7 +42,7 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Custom printer profile | **Свой принтер** dialog | Persistent name, build volume, resolution and pixel size; output is CBDDLP. |
 | [x] | Resin selection | **Дополнительно → Принтер и смола → Профиль смолы** | 908 built-in material profiles with exposure, motion, density and price defaults. |
 | [x] | Custom resin profile | **Свой профиль смолы** beside printer selection; management in **Принтер и смола** | Save the complete current print setup under a unique name, reload it after restart, select it for any printer, and delete it. |
-| [x] | Layer height and exposure | **Дополнительно → Настройки печати** | Normal/bottom exposure, bottom and transition layers. |
+| [x] | Layer height and exposure | **Подготовка → Настройки печати** | Normal/bottom exposure, bottom and transition layers. |
 | [x] | Lift, retract and delay settings | Print settings section | Normal and bottom lift height/speed, bottom retract speed and light-off delay are editable and saved in projects/custom resins. |
 | [x] | Anti-aliasing and blur | Print settings section | AA level and blur radius feed slicing/export; CBDDLP writer restrictions are reported. |
 | [x] | Rest-time and two-stage motion | Print settings section | Light-off, rest-before/after-lift, second lift/retract heights and speeds, and separate normal/bottom motion are editable and exported where the selected writer supports them. |
@@ -50,13 +50,13 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Variable-layer and multi-parameter slicing | **Настройки печати → Переменная высота слоёв / Задания с разными параметрами** | Per-model height/exposure/PWM overrides, conflict-job planning and export, per-layer edits and cross-section-area adaptive schedules. |
 | [x] | Light PWM and grayscale range | **Настройки печати → Диапазон серого** | Normal, bottom and per-layer PWM plus min/mid/max gray and display correction applied to exported pixels and persisted in profiles/projects. |
 | [x] | Custom printer mask | **Свой принтер → Маска принтера** | Exact-resolution PNG import, paint/erase/invert/reset/preview and calibrated mask multiplication during slicing, with persistence. |
-| [x] | Slice | Main **Нарезать** action or Slice/export section | Existing parallel slicer; active-model/all-models scope. |
+| [x] | Slice | Main **Нарезать** action or **Предпросмотр → Нарезка и экспорт** | Existing parallel slicer; active-model/all-models scope. |
 | [x] | Shared headless and CLI workflow | GUI `--headless` and `lumislice-cli` | Both use `lumislice-workflow` for model/project import, preparation, custom resins, advanced print settings, slicing and native export. |
-| [x] | Layer preview | **Просмотр слоёв**, viewport mode and vertical slider | Decoded layer image, layer number/Z, plain-language explanation and 3D position inset. |
+| [x] | Layer preview | **Предпросмотр** and vertical slider | Decoded layer image, layer number/Z, plain-language explanation and 3D position inset. |
 | [x] | Layer image tools | **Просмотр слоёв → Инструменты изображения** | Numeric zoom/pan, full-resolution magnifier, pixel grayscale/coordinates, reference parity/difference, brush/erase/fill/line/rectangle, per-layer undo, inclusive-range freehand stroke replay with atomic range undo, validated bounded-range PNG import/export and native export of edits. |
 | [x] | Open sliced printer files | **Добавить модель** file filter | CTB v4/v5, CBDDLP, Anycubic binary/archive, CXDLP/CXDLPv4, GOO/PRZ, PHZ/Photon, FDG/LGS, ZIP/CWS, SVGX, WOW/FHD, QDX and QDT inspection. |
 | [x] | Export native printer file | Main Slice then **Экспорт .FORMAT** | 184 profiles have native writer/reader coverage; the remaining 14 profiles stop before slicing with an explicit CRMASLICE/CXLINE reason. |
-| [x] | Every profile declares its export capability | **Принтер → Формат экспорта** | All 198 profiles declare native and compatible formats; the persisted GUI/headless selection uses the same writer validation and explicit capability errors. |
+| [x] | Every profile declares its export capability | **Предпросмотр / Печать → Формат экспорта** | All 198 profiles declare native and compatible formats; the persisted GUI/headless selection uses the same writer validation and explicit capability errors. |
 | [x] | Save a prepared model | File or **Подготовка к печати → Сохранить модель как…** | STL, OBJ and 3MF export of the selected model. |
 | [x] | Export several models as separate files | **Файл → Экспортировать модели отдельно** | Model selection, STL/OBJ/3MF folder export, deterministic Unicode collision-safe names and per-file results. |
 | [x] | Print time, resin and cost estimate | Main **Оценка** section | Time, layer count, model/support resin volume, weight and bottle-based cost. |
@@ -64,7 +64,7 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Recent files and unsaved changes | File menu and close prompt | Recent list, clear action and save/discard/cancel close flow. |
 | [x] | Application preference persistence | View menu, panels and print/preparation controls | Language, panels, printer/resin selection, complete print settings, hollowing, supports and analysis preferences persist; the earlier M8 preference format is migrated. |
 | [x] | Exposure/calibration test generator | Main printer section → **Калибровка засветки / Exposure calibration** | Configurable test dimensions and exposure list generate one native job per exposure plus a JSON manifest. |
-| [x] | Network discovery, upload and monitoring | Main printer section → **Сетевая печать / Network printing** | UDP discovery and HTTP JSON v1 upload/status monitoring for declared compatible printers. Other protocols require their own implementation and validation. |
+| [x] | Network discovery, upload and monitoring | **Печать → Сетевая печать / Network printing** | UDP discovery and HTTP JSON v1 upload/status monitoring for declared compatible printers. Other protocols require their own implementation and validation. |
 | [x] | Collision detection and measurement | **Дополнительно → Столкновения и измерения** | World-mesh intersection/containment reports and highlights, point-point, point-plane and plane-plane picking with rulers and values. |
 | [x] | Interface and viewport personalization | **Вид → Настройка области просмотра** | Russian and English UI with the Dark Charcoal («Тёмный уголь») theme; persistent background/platform/grid/model colors, grid spacing/visibility, lighting and reset. |
 | [x] | Multiple simultaneous platforms | **Платформы** tabs | Add/duplicate/rename/delete/switch independent scenes, printers, settings and jobs with revision-safe background routing, project migration and headless selection. |

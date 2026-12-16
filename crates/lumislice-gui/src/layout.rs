@@ -232,7 +232,11 @@ mod tests {
 
     #[test]
     fn shell_layout_does_not_panic_at_target_and_small_sizes() {
-        for size in [egui::vec2(1280.0, 800.0), egui::vec2(640.0, 480.0)] {
+        for size in [
+            egui::vec2(1280.0, 800.0),
+            egui::vec2(1920.0, 1080.0),
+            egui::vec2(640.0, 480.0),
+        ] {
             let ctx = egui::Context::default();
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
