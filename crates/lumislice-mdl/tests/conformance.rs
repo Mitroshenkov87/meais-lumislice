@@ -222,8 +222,6 @@ fn schema1_and_strict_app_manifests_validate_paths_and_file_groups() {
         "nested/C:foo",
         "nested\\x",
         "meais-model.json",
-        // Read-compat: old descriptor file name stays reserved.
-        "voxprint-model.json",
     ] {
         let value = json!({"schema": 1, "app": "lumislice", "models": [{"id": "x", "files": [{"path": path, "size": 1, "sha256": digest, "mirrors": [{"source": "url", "url": "https://example.invalid/x"}]}]}]});
         assert!(
@@ -886,27 +884,4 @@ fn view_rejects_traversal_before_creating_an_escape() {
         .path()
         .join("models/views/lumislice/escape.bin")
         .exists());
-}
-
-#[test]
-fn old_schema_names_are_still_read() {
-    let digest = "ab".repeat(32);
-    // Read-compat: descriptors and app manifests with the old schema names.
-    let mut descriptor: Value =
-        serde_json::from_slice(&descriptor_bytes("painter", &digest)).unwrap();
-    descriptor["schema"] = json!("voxprint-model/1");
-    let descriptor = Descriptor::from_slice(&serde_json::to_vec(&descriptor).unwrap()).unwrap();
-    let descriptors = BTreeMap::from([("painter".into(), descriptor)]);
-    let strict = serde_json::to_vec(&json!({
-        "schema": "voxprint-app-models/1", "app_id": "lumislice",
-        "tiers": {"8gb": ["painter"]},
-        "runtimes": [], "optional": []
-    }))
-    .unwrap();
-    let parsed = AppManifest::from_slice(&strict, &descriptors).unwrap();
-    assert_eq!(parsed.models.len(), 1);
-
-    let mut unknown: Value = serde_json::from_slice(&descriptor_bytes("painter", &digest)).unwrap();
-    unknown["schema"] = json!("other-model/1");
-    assert!(Descriptor::from_slice(&serde_json::to_vec(&unknown).unwrap()).is_err());
 }

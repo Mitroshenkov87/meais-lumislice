@@ -71,11 +71,7 @@ pub fn safe_relative_path(value: &str) -> Result<PathBuf> {
         }
         result.push(part);
     }
-    // Read-compat: the old descriptor file name stays reserved too.
-    if result.as_os_str().is_empty()
-        || value == "meais-model.json"
-        || value == "voxprint-model.json"
-    {
+    if result.as_os_str().is_empty() || value == "meais-model.json" {
         return Err(Error::UnsafePath(value.into()));
     }
     Ok(result)

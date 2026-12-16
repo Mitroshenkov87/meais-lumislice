@@ -236,10 +236,7 @@ impl AppManifest {
             serde_json::from_slice(bytes).map_err(|e| Error::Manifest(e.to_string()))?;
         match value.get("schema") {
             Some(Value::Number(number)) if number.as_u64() == Some(1) => parse_schema1(value),
-            // Read-compat: old schema name is still accepted.
-            Some(Value::String(schema))
-                if schema == APP_MODELS_SCHEMA || schema == "voxprint-app-models/1" =>
-            {
+            Some(Value::String(schema)) if schema == APP_MODELS_SCHEMA => {
                 parse_app_models(value, descriptors)
             }
             _ => Err(Error::Manifest(
@@ -404,11 +401,7 @@ fn parse_app_models(
 ) -> Result<AppManifest> {
     let raw: StrictApp = serde_json::from_value(value)
         .map_err(|e| Error::Manifest(format!("strict meais-app-models/1: {e}")))?;
-    // Read-compat: old schema name is still accepted.
-    if (raw.schema != APP_MODELS_SCHEMA && raw.schema != "voxprint-app-models/1")
-        || !valid_app_id(&raw.app_id)
-        || raw.tiers.is_empty()
-    {
+    if raw.schema != APP_MODELS_SCHEMA || !valid_app_id(&raw.app_id) || raw.tiers.is_empty() {
         return Err(Error::Manifest(
             "invalid strict app id, schema, or empty tiers".into(),
         ));
@@ -693,8 +686,7 @@ impl Descriptor {
     }
 
     fn validate(&mut self) -> Result<()> {
-        // Read-compat: old schema name is still accepted.
-        if (self.schema != MODEL_SCHEMA && self.schema != "voxprint-model/1")
+        if self.schema != MODEL_SCHEMA
             || !valid_id(&self.id)
             || self.display_name.is_empty()
             || self.app_ids.is_empty()
