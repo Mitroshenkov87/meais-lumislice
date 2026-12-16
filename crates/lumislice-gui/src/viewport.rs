@@ -896,6 +896,7 @@ fn pick_surface(
     let direction = camera.ray(rect, position, rect.width() / rect.height().max(1.0));
     models
         .iter()
+        .filter(|model| !model.hidden)
         .flat_map(|model| {
             let mesh = model.world_mesh();
             mesh.tris
@@ -1355,6 +1356,7 @@ fn pick_model(
     let direction = camera.ray(rect, position, aspect);
     models
         .iter()
+        .filter(|model| !model.hidden)
         .filter_map(|model| {
             let (lo, hi) = model.world_bounds();
             ray_aabb(camera.eye, direction, lo, hi).map(|distance| (distance, model.id))
@@ -1617,7 +1619,7 @@ fn build_vertices(
     let mut vertices = Vec::new();
     push_build_volume(&mut vertices, plate, build_height_mm, settings);
     let mut triangles = Vec::new();
-    for model in models {
+    for model in models.iter().filter(|model| !model.hidden) {
         let outside = out_of_bounds.contains(&model.id);
         let model_color = linear_color(settings.model_color);
         let base_color = if outside {
@@ -2156,6 +2158,7 @@ mod tests {
                 ..Transform::default()
             },
             supports: Vec::new(),
+            hidden: false,
         };
         let models = [model];
         let camera = Camera::new([100.0, 80.0], 100.0, &models, Orbit::default(), 4.0 / 3.0);
@@ -2222,6 +2225,7 @@ mod tests {
             labels: Vec::new(),
             transform: Transform::default(),
             supports: Vec::new(),
+            hidden: false,
         };
         let models = [model];
         let camera = Camera::new([100.0, 80.0], 100.0, &models, Orbit::default(), 1.0);

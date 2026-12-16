@@ -111,6 +111,7 @@ pub struct SceneModel {
     pub labels: Vec<ModelLabel>,
     pub transform: Transform,
     pub supports: Vec<SceneSupport>,
+    pub hidden: bool,
 }
 
 impl SceneModel {
@@ -304,13 +305,60 @@ impl Scene {
     }
 
     pub fn selected_model(&self) -> Option<&SceneModel> {
-        self.model(self.selected?)
+        self.model(self.selected?).filter(|model| !model.hidden)
     }
 
     pub fn selected_models(&self) -> impl Iterator<Item = &SceneModel> {
         self.models
             .iter()
-            .filter(|model| self.selected_ids.contains(&model.id))
+            .filter(|model| !model.hidden && self.selected_ids.contains(&model.id))
+    }
+
+    pub fn select_all(&mut self) -> bool {
+        self.selected_ids = self
+            .models
+            .iter()
+            .filter(|model| !model.hidden)
+            .map(|model| model.id)
+            .collect();
+        self.selected = self.selected_ids.last().copied();
+        self.selection_anchor = self.selected;
+        !self.selected_ids.is_empty()
+    }
+
+    pub fn hide_selected(&mut self) -> bool {
+        let selected = self.selected_ids.clone();
+        let mut changed = false;
+        for model in &mut self.models {
+            if selected.contains(&model.id) && !model.hidden {
+                model.hidden = true;
+                changed = true;
+            }
+        }
+        if changed {
+            self.selected_ids.clear();
+            self.selected = self
+                .models
+                .iter()
+                .rev()
+                .find(|model| !model.hidden)
+                .map(|model| model.id);
+            self.selected_ids = self.selected.into_iter().collect();
+            self.selection_anchor = self.selected;
+        }
+        changed
+    }
+
+    pub fn unhide_all(&mut self) -> bool {
+        let mut changed = false;
+        for model in &mut self.models {
+            changed |= std::mem::take(&mut model.hidden);
+        }
+        changed
+    }
+
+    pub fn has_hidden(&self) -> bool {
+        self.models.iter().any(|model| model.hidden)
     }
 
     pub fn out_of_bounds_model_ids(&self, build_volume_mm: [f32; 3]) -> Vec<ModelId> {
@@ -451,6 +499,7 @@ impl Scene {
                 ..Transform::default()
             },
             supports: Vec::new(),
+            hidden: false,
         };
         let index = self.models.len();
         self.execute(Action::Add { model, index });
@@ -759,6 +808,7 @@ impl Scene {
                     ..Transform::default()
                 },
                 supports,
+                hidden: false,
             });
         }
         let supports_preserved: usize = replacements.iter().map(|model| model.supports.len()).sum();
@@ -3322,5 +3372,27 @@ mod tests {
         assert!((scene.model(id).unwrap().labels[0].transform.origin[2] - 20.0).abs() < 0.0001);
         assert!(scene.undo());
         assert_eq!(scene.model(id).unwrap().mesh.tris, labeled.tris);
+    }
+
+    #[test]
+    fn hide_select_all_and_unhide_only_address_visible_models() {
+        let mut scene = Scene::default();
+        let first = scene.add_model("First".into(), None, cube(), [100.0, 100.0]);
+        let second = scene.add_model("Second".into(), None, cube(), [100.0, 100.0]);
+        scene.select(first);
+        assert!(scene.hide_selected());
+        assert!(scene.model(first).unwrap().hidden);
+        assert_eq!(scene.selected(), Some(second));
+        assert_eq!(scene.selected_count(), 1);
+        assert!(scene.select_all());
+        assert_eq!(
+            scene.selected_ids().iter().copied().collect::<Vec<_>>(),
+            vec![second]
+        );
+        assert!(scene.has_hidden());
+        assert!(scene.unhide_all());
+        assert!(scene.select_all());
+        assert_eq!(scene.selected_count(), 2);
+        assert!(!scene.has_hidden());
     }
 }

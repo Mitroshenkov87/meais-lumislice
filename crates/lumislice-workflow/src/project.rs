@@ -187,6 +187,8 @@ struct ProjectModel {
     labels: Vec<ModelLabel>,
     transform: ProjectTransform,
     supports: Vec<ProjectSupport>,
+    #[serde(default)]
+    hidden: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -408,6 +410,7 @@ fn project_models(scene: &Scene, prefix: &str) -> Vec<ProjectModel> {
             hollowing_recipe: model.hollowing_recipe.clone(),
             labels: model.labels.clone(),
             transform: model.transform.into(),
+            hidden: model.hidden,
             supports: model
                 .supports
                 .iter()
@@ -741,6 +744,7 @@ fn load_scene(
             labels: model.labels,
             transform: model.transform.into(),
             supports,
+            hidden: model.hidden,
         });
     }
     let mut scene = Scene::default();

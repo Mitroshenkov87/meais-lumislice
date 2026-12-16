@@ -113,6 +113,7 @@ pub fn load_preferences(config_dir: &Path) -> Preferences {
                         right_open: legacy.right_open.unwrap_or(true),
                         advanced_open: legacy.advanced_open.unwrap_or(false),
                         exact_values_open: legacy.exact_values_open.unwrap_or(false),
+                        sections: Default::default(),
                     },
                     ..Preferences::default()
                 }
@@ -273,6 +274,12 @@ mod tests {
                 right_open: false,
                 advanced_open: true,
                 exact_values_open: true,
+                sections: [
+                    ("prepare-print-settings-section".to_owned(), true),
+                    ("supports-section".to_owned(), false),
+                ]
+                .into_iter()
+                .collect(),
             },
             printer_id: Some(printer.id.clone()),
             output_format: Some("cbddlp".into()),
@@ -307,6 +314,17 @@ mod tests {
         assert!(restored.auto_orient_on_import);
         assert_eq!(restored.language, crate::i18n::Language::English);
         assert!(restored.panels.advanced_open);
+        assert_eq!(
+            restored
+                .panels
+                .sections
+                .get("prepare-print-settings-section"),
+            Some(&true)
+        );
+        assert_eq!(
+            restored.panels.sections.get("supports-section"),
+            Some(&false)
+        );
         assert_eq!(restored.print_settings.unwrap().exposure_s, 4.25);
         std::fs::remove_dir_all(dir).unwrap();
     }
