@@ -151,8 +151,9 @@ pub struct LumisliceApp {
     drain_direction: [f32; 3],
     drain_length: f32,
     support_level: SupportLevel,
-    support_structure: SupportStructure,
-    crosslinks: bool,
+    support_authoring: viewport::SupportAuthoringMode,
+    support_symmetry: Option<lumislice_supports::SymmetryAxis>,
+    two_point_start: Option<(SupportSelection, Option<SupportSelection>)>,
     manual_supports: bool,
     selected_support: Option<SupportSelection>,
     job: Option<Arc<PrintJob>>,
@@ -338,7 +339,7 @@ impl LumisliceApp {
             selected_resin,
             selected_vendor: 0,
             print_profile,
-            scene: Scene::default(),
+            scene: Scene::with_support_profile(preferences.support_parameters),
             slice_scope: if preferences.slice_active_only {
                 SliceScope::Active
             } else {
@@ -364,8 +365,9 @@ impl LumisliceApp {
                 .support_level
                 .parse()
                 .unwrap_or(SupportLevel::Medium),
-            support_structure: SupportStructure::Branches,
-            crosslinks: true,
+            support_authoring: viewport::SupportAuthoringMode::Single,
+            support_symmetry: None,
+            two_point_start: None,
             manual_supports: false,
             selected_support: None,
             job: None,
@@ -458,6 +460,7 @@ impl LumisliceApp {
                 SupportLevel::Heavy => "heavy",
             }
             .into(),
+            support_parameters: self.scene.support_profile(),
             overhangs_enabled: self.overhangs_enabled,
             overhang_angle_degrees: self.overhang_angle_degrees,
             slice_active_only: self.slice_scope == SliceScope::Active,
@@ -700,7 +703,8 @@ impl LumisliceApp {
             self.print_profile.settings(),
             self.hollowing_settings(),
             self.support_level,
-            self.support_structure,
+            self.scene.support_profile().structure,
+            self.scene.support_profile(),
             self.slice_scope == SliceScope::Active,
         );
         match result {
@@ -778,7 +782,7 @@ impl LumisliceApp {
         self.drain_diameter = loaded.hollowing.drain_diameter_mm;
         self.infill_density = loaded.hollowing.infill_density_percent;
         self.support_level = loaded.support_level;
-        self.support_structure = loaded.support_structure;
+        self.two_point_start = None;
         self.slice_scope = if loaded.slice_active_only {
             SliceScope::Active
         } else {
@@ -1027,6 +1031,7 @@ impl LumisliceApp {
             Command::ManualSupports => {
                 self.manual_supports = !self.manual_supports;
                 self.selected_support = None;
+                self.two_point_start = None;
                 self.view_mode = ViewMode::Model;
             }
             Command::Slice => self.start_slicing(ctx),
@@ -1248,6 +1253,16 @@ impl LumisliceApp {
         let regeneration_target =
             support_regeneration_target(&self.scene, self.support_level, level);
         self.support_level = level;
+        let previous = self.scene.support_profile();
+        if let Ok(mut profile) = SupportProfile::load(level) {
+            profile.structure = previous.structure;
+            profile.crosslinks = previous.crosslinks;
+            profile.model_clearance_mm = previous.model_clearance_mm;
+            profile.branch_spacing_mm = previous.branch_spacing_mm;
+            profile.branch_diameter_mm = previous.branch_diameter_mm;
+            profile.branch_angle_degrees = previous.branch_angle_degrees;
+            self.scene.set_support_profile(profile);
+        }
         self.invalidate_job();
         if regeneration_target.is_some() {
             self.start_support_generation(ctx);
@@ -1261,11 +1276,12 @@ impl LumisliceApp {
         let id = model.id;
         let mesh = model.world_mesh();
         let level = self.support_level;
+        let profile = self.scene.support_profile();
         let layer_height = self.print_profile.settings().layer_height_mm;
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = run_support_generation(id, mesh, level, layer_height);
+            let result = run_support_generation(id, mesh, level, profile, layer_height);
             let _ = sender.send(result);
             ctx.request_repaint();
         });
@@ -1293,8 +1309,9 @@ impl LumisliceApp {
         let machine = self.machine_profile();
         let settings = self.print_profile.settings().clone();
         let options = engine::SliceOptions {
-            support_structure: self.support_structure,
-            crosslinks: self.crosslinks,
+            support_structure: self.scene.support_profile().structure,
+            crosslinks: self.scene.support_profile().crosslinks,
+            support_parameters: Some(self.scene.support_profile()),
         };
         let revision = self.revision;
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -3487,15 +3504,176 @@ impl LumisliceApp {
         }
     }
 
+    fn symmetry_partner(&self, selection: SupportSelection) -> Option<SupportSelection> {
+        let axis = self.support_symmetry?;
+        let model = self.scene.model(selection.model_id)?;
+        let supports = model.world_supports();
+        let support = supports
+            .iter()
+            .find(|support| support.id == selection.support_id)?;
+        let (lo, hi) = model.world_bounds();
+        let center = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
+        let mirrored = lumislice_supports::mirrored_positions(&[support.position], axis, center);
+        if mirrored.len() < 2 {
+            return None;
+        }
+        let expected = mirrored[1];
+        supports
+            .iter()
+            .find(|candidate| {
+                candidate.id != support.id
+                    && (0..3).all(|axis| (candidate.position[axis] - expected[axis]).abs() < 0.001)
+            })
+            .map(|candidate| SupportSelection {
+                model_id: selection.model_id,
+                support_id: candidate.id,
+            })
+    }
+
+    fn author_supports(
+        &mut self,
+        model_id: ModelId,
+        world_points: &[[f32; 3]],
+        internal_links: &[(usize, usize)],
+        external_links: &[(usize, u64)],
+    ) -> Vec<SupportSelection> {
+        let Some(model) = self.scene.model(model_id) else {
+            return Vec::new();
+        };
+        let center = model.world_bounds();
+        let center = [
+            (center.0[0] + center.1[0]) * 0.5,
+            (center.0[1] + center.1[1]) * 0.5,
+        ];
+        let mut expanded = Vec::new();
+        let mut originals = Vec::new();
+        for (index, point) in world_points.iter().copied().enumerate() {
+            let positions = self.support_symmetry.map_or_else(
+                || vec![point],
+                |axis| lumislice_supports::mirrored_positions(&[point], axis, center),
+            );
+            originals.push((index, expanded.len(), positions.len()));
+            expanded.extend(positions);
+        }
+        let mut links = Vec::new();
+        for &(from, to) in internal_links {
+            if let (Some((_, from_start, from_count)), Some((_, to_start, _))) = (
+                originals
+                    .iter()
+                    .find(|(index, _, _)| *index == from)
+                    .copied(),
+                originals.iter().find(|(index, _, _)| *index == to).copied(),
+            ) {
+                for mirror in 0..from_count {
+                    links.push((from_start + mirror, to_start + mirror));
+                }
+            }
+        }
+        let external_links: Vec<_> = external_links
+            .iter()
+            .copied()
+            .filter(|(index, _)| *index < expanded.len())
+            .collect();
+        let local: Vec<_> = expanded
+            .iter()
+            .map(|point| model.local_point(*point))
+            .collect();
+        let ids = self.scene.add_support_batch_with_external(
+            model_id,
+            &local,
+            self.support_level,
+            &links,
+            &external_links,
+        );
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        self.scene.select(model_id);
+        self.invalidate_job();
+        ids.into_iter()
+            .map(|support_id| SupportSelection {
+                model_id,
+                support_id,
+            })
+            .collect()
+    }
+
+    fn author_surface_point(&mut self, edit: viewport::SupportSurfaceEdit) {
+        let model_id = edit.selection.model_id;
+        if self.support_authoring == viewport::SupportAuthoringMode::TwoPoint {
+            if let Some((start, mirror_start)) = self.two_point_start.take() {
+                if start.model_id == model_id {
+                    let external = if self.support_symmetry.is_some() && mirror_start.is_some() {
+                        vec![(0, start.support_id), (1, mirror_start.unwrap().support_id)]
+                    } else {
+                        vec![(0, start.support_id)]
+                    };
+                    let added = self.author_supports(model_id, &[edit.position], &[], &external);
+                    self.selected_support = added.first().copied();
+                    return;
+                }
+            }
+            let added = self.author_supports(model_id, &[edit.position], &[], &[]);
+            if let Some(start) = added.first().copied() {
+                self.two_point_start = Some((start, added.get(1).copied()));
+                self.selected_support = Some(start);
+            }
+        } else {
+            self.selected_support = self
+                .author_supports(model_id, &[edit.position], &[], &[])
+                .first()
+                .copied();
+        }
+    }
+
+    fn author_stroke(&mut self, stroke: &[viewport::SupportSurfaceEdit]) {
+        let Some(first) = stroke.first() else {
+            return;
+        };
+        let model_id = first.selection.model_id;
+        let Some(model) = self.scene.model(model_id) else {
+            return;
+        };
+        let world: Vec<_> = stroke.iter().map(|edit| edit.position).collect();
+        let spacing = self.scene.support_profile().xy_contact_spacing_mm;
+        let existing: Vec<_> = model
+            .world_supports()
+            .into_iter()
+            .map(|support| support.position)
+            .collect();
+        let points = if self.support_authoring == viewport::SupportAuthoringMode::Contour {
+            let mut closed = world.clone();
+            if closed.len() >= 3 {
+                closed.push(closed[0]);
+            }
+            let mut points = lumislice_supports::resample_stroke(&closed, spacing, &existing);
+            if let Ok(contacts) = lumislice_supports::auto_support_points_with_profile(
+                &model.world_mesh(),
+                self.scene.support_profile(),
+                self.print_profile.settings().layer_height_mm,
+            ) {
+                for contact in lumislice_supports::contacts_in_contour(contacts, &world) {
+                    let mut used = existing.clone();
+                    used.extend(points.iter().copied());
+                    points.extend(lumislice_supports::resample_stroke(
+                        &[contact.position],
+                        spacing,
+                        &used,
+                    ));
+                }
+            }
+            points
+        } else {
+            lumislice_supports::resample_stroke(&world, spacing, &existing)
+        };
+        self.selected_support = self
+            .author_supports(model_id, &points, &[], &[])
+            .first()
+            .copied();
+    }
+
     fn supports_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let light = self.t(Text::Light);
-        let medium = self.t(Text::Medium);
-        let heavy = self.t(Text::Heavy);
-        let pillars = self.t(Text::Pillars);
-        let branches = self.t(Text::Branches);
-        let tree = self.t(Text::Tree);
-        let previous_structure = self.support_structure;
-        let previous_crosslinks = self.crosslinks;
+        let language = self.language;
         let support_count = self
             .scene
             .selected_model()
@@ -3507,67 +3685,26 @@ impl LumisliceApp {
                 ui.add_enabled_ui(self.busy.is_none(), |ui| {
                     egui::ComboBox::from_id_salt("support-level")
                         .selected_text(match selected_level {
-                            SupportLevel::Light => light,
-                            SupportLevel::Medium => medium,
-                            SupportLevel::Heavy => heavy,
+                            SupportLevel::Light => self.t(Text::Light),
+                            SupportLevel::Medium => self.t(Text::Medium),
+                            SupportLevel::Heavy => self.t(Text::Heavy),
                         })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut selected_level,
-                                SupportLevel::Light,
-                                RichText::new(light).color(theme::TEXT),
-                            );
-                            ui.selectable_value(
-                                &mut selected_level,
-                                SupportLevel::Medium,
-                                RichText::new(medium).color(theme::TEXT),
-                            );
-                            ui.selectable_value(
-                                &mut selected_level,
-                                SupportLevel::Heavy,
-                                RichText::new(heavy).color(theme::TEXT),
-                            );
+                            for (level, label) in [
+                                (SupportLevel::Light, self.t(Text::Light)),
+                                (SupportLevel::Medium, self.t(Text::Medium)),
+                                (SupportLevel::Heavy, self.t(Text::Heavy)),
+                            ] {
+                                ui.selectable_value(
+                                    &mut selected_level,
+                                    level,
+                                    RichText::new(label).color(theme::TEXT),
+                                );
+                            }
                         })
                         .response
                         .on_hover_text(self.t(Text::SupportLevelHint));
                 });
-            });
-            ui.end_row();
-            ui.label(self.t(Text::SupportStructure));
-            layout::property_cell(ui, |ui| {
-                egui::ComboBox::from_id_salt("support-structure")
-                    .selected_text(match self.support_structure {
-                        SupportStructure::Pillars => pillars,
-                        SupportStructure::Branches => branches,
-                        SupportStructure::Tree => tree,
-                    })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut self.support_structure,
-                            SupportStructure::Pillars,
-                            RichText::new(pillars).color(theme::TEXT),
-                        );
-                        ui.selectable_value(
-                            &mut self.support_structure,
-                            SupportStructure::Branches,
-                            RichText::new(branches).color(theme::TEXT),
-                        );
-                        ui.selectable_value(
-                            &mut self.support_structure,
-                            SupportStructure::Tree,
-                            RichText::new(tree).color(theme::TEXT),
-                        );
-                    })
-                    .response
-                    .on_hover_text(self.t(Text::SupportStructureHint));
-            });
-            ui.end_row();
-            ui.label(self.t(Text::Crosslinks));
-            layout::property_cell(ui, |ui| {
-                ui.add_enabled(
-                    self.support_structure != SupportStructure::Pillars,
-                    egui::Checkbox::new(&mut self.crosslinks, ""),
-                );
             });
             ui.end_row();
             ui.label(self.t(Text::SupportCount));
@@ -3579,9 +3716,158 @@ impl LumisliceApp {
         if selected_level != self.support_level {
             self.change_support_level(selected_level, ctx);
         }
-        if previous_structure != self.support_structure || previous_crosslinks != self.crosslinks {
-            self.invalidate_job();
+
+        ui.add_enabled_ui(self.busy.is_none(), |ui| {
+            let mut global = self.scene.support_profile();
+            if support_profile_editor(ui, "global-support-parameters", language, &mut global) {
+                let regenerate = self.scene.selected_model().is_some_and(|model| {
+                    model
+                        .supports
+                        .iter()
+                        .any(|support| support.origin == SupportOrigin::Auto)
+                });
+                if self.scene.set_support_profile(global) {
+                    self.invalidate_job();
+                    if regenerate {
+                        self.start_support_generation(ctx);
+                    }
+                }
+            }
+        });
+
+        if let Some(selection) = self.selected_support {
+            if let Some(existing_parameters) = self
+                .scene
+                .model(selection.model_id)
+                .and_then(|model| {
+                    model
+                        .supports
+                        .iter()
+                        .find(|support| support.id == selection.support_id)
+                })
+                .map(|support| support.parameters)
+            {
+                let mut override_enabled = existing_parameters.is_some();
+                let original_enabled = override_enabled;
+                ui.checkbox(
+                    &mut override_enabled,
+                    localized(
+                        language,
+                        "Custom settings for selected contact",
+                        "Свои настройки выбранного контакта",
+                    ),
+                );
+                if override_enabled != original_enabled {
+                    let parameters = override_enabled.then(|| self.scene.support_profile());
+                    self.scene.set_support_parameters(
+                        selection.model_id,
+                        selection.support_id,
+                        parameters,
+                    );
+                    self.invalidate_job();
+                }
+                if override_enabled {
+                    let mut parameters =
+                        existing_parameters.unwrap_or_else(|| self.scene.support_profile());
+                    if support_profile_editor(
+                        ui,
+                        "selected-support-parameters",
+                        language,
+                        &mut parameters,
+                    ) {
+                        self.scene.set_support_parameters(
+                            selection.model_id,
+                            selection.support_id,
+                            Some(parameters),
+                        );
+                        self.invalidate_job();
+                    }
+                }
+            }
         }
+
+        layout::property_grid(ui, "support-authoring-grid", |ui| {
+            ui.label(localized(language, "Authoring", "Создание"));
+            layout::property_cell(ui, |ui| {
+                let previous = self.support_authoring;
+                egui::ComboBox::from_id_salt("support-authoring-mode")
+                    .selected_text(support_authoring_text(self.support_authoring, language))
+                    .show_ui(ui, |ui| {
+                        for mode in [
+                            viewport::SupportAuthoringMode::Single,
+                            viewport::SupportAuthoringMode::Freehand,
+                            viewport::SupportAuthoringMode::Contour,
+                            viewport::SupportAuthoringMode::TwoPoint,
+                        ] {
+                            ui.selectable_value(
+                                &mut self.support_authoring,
+                                mode,
+                                support_authoring_text(mode, language),
+                            );
+                        }
+                    });
+                if previous != self.support_authoring {
+                    self.two_point_start = None;
+                }
+            });
+            ui.end_row();
+            ui.label(localized(language, "Symmetry", "Симметрия"));
+            layout::property_cell(ui, |ui| {
+                egui::ComboBox::from_id_salt("support-symmetry")
+                    .selected_text(match self.support_symmetry {
+                        None => localized(language, "Off", "Выкл."),
+                        Some(lumislice_supports::SymmetryAxis::X) => "X",
+                        Some(lumislice_supports::SymmetryAxis::Y) => "Y",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.support_symmetry,
+                            None,
+                            localized(language, "Off", "Выкл."),
+                        );
+                        ui.selectable_value(
+                            &mut self.support_symmetry,
+                            Some(lumislice_supports::SymmetryAxis::X),
+                            "X",
+                        );
+                        ui.selectable_value(
+                            &mut self.support_symmetry,
+                            Some(lumislice_supports::SymmetryAxis::Y),
+                            "Y",
+                        );
+                    });
+            });
+            ui.end_row();
+        });
+        if self.manual_supports {
+            ui.label(
+                RichText::new(match self.support_authoring {
+                    viewport::SupportAuthoringMode::Single => localized(
+                        language,
+                        "Click the model to add; click a contact to remove",
+                        "Нажмите на модель для добавления; нажмите на контакт для удаления",
+                    ),
+                    viewport::SupportAuthoringMode::Freehand => localized(
+                        language,
+                        "Drag across the model surface",
+                        "Проведите по поверхности модели",
+                    ),
+                    viewport::SupportAuthoringMode::Contour => localized(
+                        language,
+                        "Drag a closed outline around the supported area",
+                        "Обведите область, которую нужно поддержать",
+                    ),
+                    viewport::SupportAuthoringMode::TwoPoint => localized(
+                        language,
+                        "Choose two contacts to connect them",
+                        "Выберите два контакта для соединения",
+                    ),
+                })
+                .color(theme::MUTED)
+                .small(),
+            );
+        }
+
         let full_width = Some(egui::vec2(ui.available_width(), 26.0));
         let manual_response = if self.manual_supports {
             theme::selected_button(
@@ -3629,6 +3915,7 @@ impl LumisliceApp {
             if let Some(id) = self.scene.selected() {
                 if self.scene.clear_supports(id) {
                     self.selected_support = None;
+                    self.two_point_start = None;
                     self.invalidate_job();
                 }
             }
@@ -3977,8 +4264,11 @@ impl LumisliceApp {
             for model in self.scene.models() {
                 triangles.extend(model.world_mesh().tris);
                 for support in model.world_supports() {
-                    let radius = SupportProfile::load(support.level)
-                        .map_or(0.5, |profile| profile.pillar_diameter_mm * 0.5);
+                    let radius = support
+                        .parameters
+                        .unwrap_or_else(|| self.scene.support_profile())
+                        .pillar_diameter_mm
+                        * 0.5;
                     supports.push(crate::mini_view::Support {
                         position: support.position,
                         radius_mm: radius,
@@ -4618,17 +4908,20 @@ impl eframe::App for LumisliceApp {
                         self.transform_mode,
                         &mut self.gizmo_state,
                         self.manual_supports,
+                        self.support_authoring,
                         self.selected_support,
-                        self.support_structure,
-                        self.crosslinks,
                     );
                     if self.busy.is_some() {
                         event.transform = None;
                         event.support_added = None;
+                        event.support_stroke.clear();
+                        event.support_marker_clicked = None;
                         event.support_removed = None;
                         event.support_moved = None;
                     }
-                    self.selected_support = event.support_selected;
+                    if let Some(selection) = event.support_selected {
+                        self.selected_support = Some(selection);
+                    }
                     if let Some(id) = event.selected {
                         self.select_model(id);
                     }
@@ -4648,21 +4941,28 @@ impl eframe::App for LumisliceApp {
                         }
                     }
                     if let Some(edit) = event.support_added {
-                        let model_id = edit.selection.model_id;
-                        let local = self
-                            .scene
-                            .model(model_id)
-                            .map(|model| model.local_point(edit.position));
-                        if let Some(local) = local {
-                            self.scene.select(model_id);
-                            self.selected_support = self
-                                .scene
-                                .add_support(model_id, local, self.support_level)
-                                .map(|support_id| SupportSelection {
-                                    model_id,
-                                    support_id,
-                                });
-                            self.invalidate_job();
+                        self.author_surface_point(edit);
+                    }
+                    if !event.support_stroke.is_empty() {
+                        self.author_stroke(&event.support_stroke);
+                    }
+                    if let Some(target) = event.support_marker_clicked {
+                        if let Some((start, mirror_start)) = self.two_point_start.take() {
+                            if start.model_id == target.model_id && start != target {
+                                let mut pairs = vec![(start.support_id, target.support_id)];
+                                if let (Some(mirror_start), Some(mirror_target)) =
+                                    (mirror_start, self.symmetry_partner(target))
+                                {
+                                    pairs.push((mirror_start.support_id, mirror_target.support_id));
+                                }
+                                if self.scene.link_support_pairs(start.model_id, &pairs) {
+                                    self.invalidate_job();
+                                }
+                            }
+                        } else {
+                            let mirror = self.symmetry_partner(target);
+                            self.two_point_start = Some((target, mirror));
+                            self.selected_support = Some(target);
                         }
                     }
                     if let Some(selection) = event.support_removed {
@@ -4997,6 +5297,203 @@ fn integer_print_field(
     ui.end_row();
 }
 
+fn localized(language: Language, english: &'static str, russian: &'static str) -> &'static str {
+    match language {
+        Language::Russian => russian,
+        Language::English => english,
+    }
+}
+
+fn support_authoring_text(
+    mode: viewport::SupportAuthoringMode,
+    language: Language,
+) -> &'static str {
+    match mode {
+        viewport::SupportAuthoringMode::Single => {
+            localized(language, "Single contact", "Один контакт")
+        }
+        viewport::SupportAuthoringMode::Freehand => {
+            localized(language, "Freehand", "Свободная линия")
+        }
+        viewport::SupportAuthoringMode::Contour => localized(language, "Contour", "Контур"),
+        viewport::SupportAuthoringMode::TwoPoint => {
+            localized(language, "Two-point link", "Две точки")
+        }
+    }
+}
+
+fn support_profile_editor(
+    ui: &mut egui::Ui,
+    id: &'static str,
+    language: Language,
+    profile: &mut SupportProfile,
+) -> bool {
+    let mut changed = false;
+    egui::CollapsingHeader::new(localized(
+        language,
+        "Support parameters",
+        "Параметры поддержек",
+    ))
+    .id_salt(id)
+    .default_open(true)
+    .show(ui, |ui| {
+        layout::property_grid(ui, id, |ui| {
+            ui.label(Text::SupportStructure.get(language));
+            layout::property_cell(ui, |ui| {
+                egui::ComboBox::from_id_salt((id, "structure"))
+                    .selected_text(match profile.structure {
+                        SupportStructure::Pillars => Text::Pillars.get(language),
+                        SupportStructure::Branches => Text::Branches.get(language),
+                        SupportStructure::Tree => Text::Tree.get(language),
+                    })
+                    .show_ui(ui, |ui| {
+                        for (structure, label) in [
+                            (SupportStructure::Pillars, Text::Pillars.get(language)),
+                            (SupportStructure::Branches, Text::Branches.get(language)),
+                            (SupportStructure::Tree, Text::Tree.get(language)),
+                        ] {
+                            changed |= ui
+                                .selectable_value(&mut profile.structure, structure, label)
+                                .changed();
+                        }
+                    });
+            });
+            ui.end_row();
+            ui.label(Text::Crosslinks.get(language));
+            changed |= layout::property_cell(ui, |ui| {
+                ui.add_enabled(
+                    profile.structure != SupportStructure::Pillars,
+                    egui::Checkbox::new(&mut profile.crosslinks, ""),
+                )
+                .changed()
+            })
+            .inner;
+            ui.end_row();
+            for (label, value, range, speed, decimals) in [
+                (
+                    localized(language, "Contact diameter, mm", "Диаметр контакта, мм"),
+                    &mut profile.contact_diameter_mm,
+                    0.05..=10.0,
+                    0.05,
+                    2,
+                ),
+                (
+                    localized(language, "Contact depth, mm", "Глубина контакта, мм"),
+                    &mut profile.contact_depth_mm,
+                    0.0..=3.0,
+                    0.05,
+                    2,
+                ),
+                (
+                    localized(language, "Tip diameter, mm", "Диаметр наконечника, мм"),
+                    &mut profile.contact_tip_diameter_mm,
+                    0.05..=10.0,
+                    0.05,
+                    2,
+                ),
+                (
+                    localized(language, "Tip length, mm", "Длина наконечника, мм"),
+                    &mut profile.contact_tip_length_mm,
+                    0.05..=20.0,
+                    0.1,
+                    2,
+                ),
+                (
+                    localized(language, "Pillar diameter, mm", "Диаметр стойки, мм"),
+                    &mut profile.pillar_diameter_mm,
+                    0.1..=15.0,
+                    0.1,
+                    2,
+                ),
+                (
+                    localized(language, "Raft area, %", "Площадь основания, %"),
+                    &mut profile.raft_area_ratio_percent,
+                    0.0..=500.0,
+                    5.0,
+                    0,
+                ),
+                (
+                    localized(language, "Raft wall, mm", "Стенка основания, мм"),
+                    &mut profile.raft_thickness_mm,
+                    0.0..=10.0,
+                    0.05,
+                    2,
+                ),
+                (
+                    localized(language, "Raft height, mm", "Высота основания, мм"),
+                    &mut profile.raft_height_mm,
+                    0.0..=10.0,
+                    0.1,
+                    2,
+                ),
+                (
+                    localized(language, "Density, %", "Плотность, %"),
+                    &mut profile.density_percent,
+                    0.0..=100.0,
+                    1.0,
+                    0,
+                ),
+                (
+                    localized(language, "Contact spacing, mm", "Шаг контактов, мм"),
+                    &mut profile.xy_contact_spacing_mm,
+                    0.1..=50.0,
+                    0.1,
+                    1,
+                ),
+                (
+                    localized(language, "Overhang angle, °", "Угол нависания, °"),
+                    &mut profile.overhang_angle_degrees,
+                    1.0..=89.0,
+                    1.0,
+                    0,
+                ),
+                (
+                    localized(language, "Model clearance, mm", "Зазор от модели, мм"),
+                    &mut profile.model_clearance_mm,
+                    0.0..=10.0,
+                    0.1,
+                    2,
+                ),
+                (
+                    localized(language, "Branch spacing, mm", "Шаг ветвей, мм"),
+                    &mut profile.branch_spacing_mm,
+                    0.5..=100.0,
+                    0.5,
+                    1,
+                ),
+                (
+                    localized(language, "Branch diameter, mm", "Диаметр ветви, мм"),
+                    &mut profile.branch_diameter_mm,
+                    0.1..=15.0,
+                    0.05,
+                    2,
+                ),
+                (
+                    localized(language, "Branch angle, °", "Угол ветви, °"),
+                    &mut profile.branch_angle_degrees,
+                    5.0..=85.0,
+                    1.0,
+                    0,
+                ),
+            ] {
+                ui.label(label);
+                changed |= layout::property_cell(ui, |ui| {
+                    ui.add(
+                        egui::DragValue::new(value)
+                            .range(range)
+                            .speed(speed)
+                            .fixed_decimals(decimals),
+                    )
+                    .changed()
+                })
+                .inner;
+                ui.end_row();
+            }
+        });
+    });
+    changed
+}
+
 fn support_regeneration_target(
     scene: &Scene,
     current: SupportLevel,
@@ -5017,9 +5514,10 @@ fn run_support_generation(
     id: ModelId,
     mesh: Mesh,
     level: SupportLevel,
+    profile: SupportProfile,
     layer_height: f32,
 ) -> WorkerResult {
-    engine::automatic_supports(&mesh, level, layer_height)
+    engine::automatic_supports_with_profile(&mesh, profile, layer_height)
         .map(|contacts| WorkerResult::SupportsGenerated {
             id,
             contacts,
@@ -5122,6 +5620,7 @@ mod tests {
             id,
             scene.selected_model().unwrap().world_mesh(),
             SupportLevel::Medium,
+            SupportProfile::load(SupportLevel::Medium).unwrap(),
             0.05,
         );
         apply_support_result(&mut scene, medium);
@@ -5149,6 +5648,7 @@ mod tests {
             id,
             scene.selected_model().unwrap().world_mesh(),
             SupportLevel::Light,
+            SupportProfile::load(SupportLevel::Light).unwrap(),
             0.05,
         );
         apply_support_result(&mut scene, light);
@@ -5175,16 +5675,16 @@ mod tests {
             .unwrap();
         let geometry = lumislice_supports::add_support_points_on_platform(
             &cube_at([100.0, 100.0, 0.0], 1.0),
-            &[lumislice_supports::SupportPoint {
-                position: automatic.position,
-                level: automatic.level,
-            }],
+            &[lumislice_supports::SupportPoint::new(
+                automatic.position,
+                automatic.level,
+            )],
             0.0,
         )
         .unwrap();
         let light_profile = SupportProfile::load(SupportLevel::Light).unwrap();
         assert_eq!(light_profile.pillar_diameter_mm, 0.8);
-        assert_eq!(light_profile.contact_tip_diameter_mm, 0.5);
+        assert_eq!(light_profile.contact_diameter_mm, 0.5);
         assert_eq!(light_profile.contact_tip_length_mm, 2.0);
         let tip_start = automatic.position[2] - light_profile.contact_tip_length_mm;
         let tip_end = automatic.position[2] + 0.5;

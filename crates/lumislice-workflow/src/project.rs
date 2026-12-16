@@ -125,6 +125,10 @@ struct ProjectSupport {
     position: Vec3,
     level: SupportProfile,
     origin: ProjectSupportOrigin,
+    #[serde(default)]
+    parameters: Option<lumislice_supports::SupportProfile>,
+    #[serde(default)]
+    link_to: Option<SupportId>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -149,6 +153,8 @@ struct ProjectDocument {
     support_level: SupportProfile,
     #[serde(default)]
     support_structure: SupportStructureProfile,
+    #[serde(default)]
+    support_parameters: Option<lumislice_supports::SupportProfile>,
     slice_active_only: bool,
     selected_model: Option<ModelId>,
     models: Vec<ProjectModel>,
@@ -162,6 +168,7 @@ pub struct LoadedProject {
     pub hollowing: HollowingSettings,
     pub support_level: SupportLevel,
     pub support_structure: SupportStructure,
+    pub support_parameters: lumislice_supports::SupportProfile,
     pub slice_active_only: bool,
 }
 
@@ -181,9 +188,13 @@ pub fn save(
     hollowing: HollowingSettings,
     support_level: SupportLevel,
     support_structure: SupportStructure,
+    support_parameters: lumislice_supports::SupportProfile,
     slice_active_only: bool,
 ) -> Result<(), String> {
     print_settings.validate()?;
+    support_parameters
+        .validate()
+        .map_err(|error| error.to_string())?;
     validate_hollowing(hollowing)?;
     let models: Vec<_> = scene
         .models()
@@ -205,6 +216,8 @@ pub fn save(
                         SupportOrigin::Auto => ProjectSupportOrigin::Auto,
                         SupportOrigin::Manual => ProjectSupportOrigin::Manual,
                     },
+                    parameters: support.parameters,
+                    link_to: support.link_to,
                 })
                 .collect(),
         })
@@ -217,6 +230,7 @@ pub fn save(
         hollowing,
         support_level: support_level.into(),
         support_structure: support_structure.into(),
+        support_parameters: Some(support_parameters),
         slice_active_only,
         selected_model: scene.selected(),
         models,
@@ -282,6 +296,19 @@ pub fn load(path: &Path) -> Result<LoadedProject, String> {
     }
     document.print_settings.validate()?;
     validate_hollowing(document.hollowing)?;
+    let support_parameters = match document.support_parameters {
+        Some(profile) => {
+            profile.validate().map_err(|error| error.to_string())?;
+            profile
+        }
+        None => {
+            let mut profile =
+                lumislice_supports::SupportProfile::load(document.support_level.into())
+                    .map_err(|error| error.to_string())?;
+            profile.structure = document.support_structure.into();
+            profile
+        }
+    };
     let printer = document.printer;
     PrinterDatabase::new(vec![printer.clone()]).map_err(|error| error.to_string())?;
     let mut models = Vec::with_capacity(document.models.len());
@@ -312,6 +339,8 @@ pub fn load(path: &Path) -> Result<LoadedProject, String> {
                     ProjectSupportOrigin::Auto => SupportOrigin::Auto,
                     ProjectSupportOrigin::Manual => SupportOrigin::Manual,
                 },
+                parameters: support.parameters,
+                link_to: support.link_to,
             })
             .collect();
         models.push(SceneModel {
@@ -324,6 +353,7 @@ pub fn load(path: &Path) -> Result<LoadedProject, String> {
         });
     }
     let mut scene = Scene::default();
+    scene.replace_support_profile(support_parameters);
     scene.replace_models(models, document.selected_model)?;
     let print_profile =
         ProjectPrintProfile::from_parts(&printer, document.resin_id, document.print_settings);
@@ -334,6 +364,7 @@ pub fn load(path: &Path) -> Result<LoadedProject, String> {
         hollowing: document.hollowing,
         support_level: document.support_level.into(),
         support_structure: document.support_structure.into(),
+        support_parameters,
         slice_active_only: document.slice_active_only,
     })
 }
@@ -465,7 +496,23 @@ mod tests {
         transform.rotation_deg = [10.0, 20.0, 30.0];
         transform.scale_percent = [50.0, 60.0, 70.0];
         scene.set_transform(id, transform).unwrap();
-        scene.add_support(id, [2.0, 3.0, 4.0], SupportLevel::Heavy);
+        let first_support = scene
+            .add_support(id, [2.0, 3.0, 4.0], SupportLevel::Heavy)
+            .unwrap();
+        let second_support = scene
+            .add_support(id, [4.0, 3.0, 4.0], SupportLevel::Heavy)
+            .unwrap();
+        assert!(scene.link_supports(id, second_support, first_support));
+        let mut support_parameters =
+            lumislice_supports::SupportProfile::load(SupportLevel::Heavy).unwrap();
+        support_parameters.structure = SupportStructure::Tree;
+        support_parameters.pillar_diameter_mm = 2.1;
+        support_parameters.branch_spacing_mm = 6.0;
+        let mut override_parameters = support_parameters;
+        override_parameters.structure = SupportStructure::Pillars;
+        override_parameters.contact_diameter_mm = 1.3;
+        assert!(scene.set_support_parameters(id, second_support, Some(override_parameters)));
+        assert!(scene.set_support_profile(support_parameters));
         let mut settings = PrintSettings::from_profiles(&printer, None);
         settings.layer_height_mm = 0.25;
         settings.exposure_s = 3.25;
@@ -489,6 +536,7 @@ mod tests {
             hollowing,
             SupportLevel::Heavy,
             SupportStructure::Tree,
+            support_parameters,
             false,
         )
         .unwrap();
@@ -501,6 +549,8 @@ mod tests {
         assert_eq!(loaded.hollowing, hollowing);
         assert_eq!(loaded.support_level, SupportLevel::Heavy);
         assert_eq!(loaded.support_structure, SupportStructure::Tree);
+        assert_eq!(loaded.support_parameters, support_parameters);
+        assert_eq!(loaded.scene.support_profile(), support_parameters);
         assert_eq!(loaded.scene.models().len(), 1);
         let restored = loaded.scene.model(id).unwrap();
         assert_eq!(restored.mesh.tris, scene.model(id).unwrap().mesh.tris);

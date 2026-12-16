@@ -6,11 +6,14 @@ use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 mod advanced;
+mod authoring;
 
 pub use advanced::{
-    add_advanced_supports_on_platform, build_support_network, AdvancedSupportOptions,
-    SupportNetwork, SupportSegment, SupportSegmentKind, SupportStructure,
+    add_advanced_supports_on_platform, add_advanced_supports_with_profile, build_support_network,
+    build_support_network_with_profile, AdvancedSupportOptions, SupportNetwork, SupportSegment,
+    SupportSegmentKind, SupportStructure,
 };
+pub use authoring::{contacts_in_contour, mirrored_positions, resample_stroke, SymmetryAxis};
 
 const PROFILE_DATA: &str = include_str!("../../lumislice-core/data/supports/profiles.toml");
 
@@ -46,8 +49,11 @@ impl FromStr for SupportLevel {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
 pub struct SupportProfile {
+    pub contact_diameter_mm: f32,
+    pub contact_depth_mm: f32,
     pub contact_tip_diameter_mm: f32,
     pub contact_tip_length_mm: f32,
     pub pillar_diameter_mm: f32,
@@ -57,9 +63,69 @@ pub struct SupportProfile {
     pub raft_area_ratio_percent: f32,
     pub raft_thickness_mm: f32,
     pub raft_height_mm: f32,
+    pub structure: SupportStructure,
+    pub crosslinks: bool,
+    pub model_clearance_mm: f32,
+    pub branch_spacing_mm: f32,
+    pub branch_diameter_mm: f32,
+    pub branch_angle_degrees: f32,
+}
+
+impl Default for SupportProfile {
+    fn default() -> Self {
+        Self::load(SupportLevel::Medium).expect("embedded medium support profile")
+    }
 }
 
 impl SupportProfile {
+    pub fn advanced_options(self) -> AdvancedSupportOptions {
+        AdvancedSupportOptions {
+            structure: self.structure,
+            crosslinks: self.crosslinks,
+            model_clearance_mm: self.model_clearance_mm,
+            branch_spacing_mm: self.branch_spacing_mm,
+            branch_diameter_mm: self.branch_diameter_mm,
+            branch_angle_degrees: self.branch_angle_degrees,
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let positive = [
+            self.contact_diameter_mm,
+            self.contact_tip_diameter_mm,
+            self.contact_tip_length_mm,
+            self.pillar_diameter_mm,
+            self.xy_contact_spacing_mm,
+            self.branch_spacing_mm,
+            self.branch_diameter_mm,
+        ];
+        if positive
+            .iter()
+            .any(|value| !value.is_finite() || *value <= 0.0)
+            || !self.contact_depth_mm.is_finite()
+            || self.contact_depth_mm < 0.0
+            || !self.overhang_angle_degrees.is_finite()
+            || !(0.0..90.0).contains(&self.overhang_angle_degrees)
+            || !self.density_percent.is_finite()
+            || !(0.0..=100.0).contains(&self.density_percent)
+            || !self.raft_area_ratio_percent.is_finite()
+            || self.raft_area_ratio_percent < 0.0
+            || !self.raft_thickness_mm.is_finite()
+            || self.raft_thickness_mm < 0.0
+            || !self.raft_height_mm.is_finite()
+            || self.raft_height_mm < 0.0
+            || !self.model_clearance_mm.is_finite()
+            || self.model_clearance_mm < 0.0
+            || !self.branch_angle_degrees.is_finite()
+            || !(5.0..=85.0).contains(&self.branch_angle_degrees)
+        {
+            return Err(Error::Invalid(
+                "support parameters are outside their valid ranges".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub fn load(level: SupportLevel) -> Result<Self> {
         let document = PROFILE_DATA.parse::<toml::Value>().map_err(|error| {
             Error::Invalid(format!("failed to parse support profiles: {error}"))
@@ -91,10 +157,13 @@ impl SupportProfile {
                 .map(|value| value as f32)
                 .ok_or_else(|| Error::Invalid(format!("support profile value {index} is invalid")))
         };
+        let pillar_diameter_mm = number(7)?;
         Ok(Self {
-            contact_tip_diameter_mm: number(70)?,
+            contact_diameter_mm: number(70)?,
+            contact_depth_mm: 0.5,
+            contact_tip_diameter_mm: pillar_diameter_mm,
             contact_tip_length_mm: number(66)?,
-            pillar_diameter_mm: number(7)?,
+            pillar_diameter_mm,
             overhang_angle_degrees: number(28)?,
             density_percent: number(53)?,
             xy_contact_spacing_mm: match level {
@@ -105,6 +174,12 @@ impl SupportProfile {
             raft_area_ratio_percent: number(20)?,
             raft_thickness_mm: number(25)?,
             raft_height_mm: number(23)?,
+            structure: SupportStructure::Branches,
+            crosslinks: true,
+            model_clearance_mm: 0.4,
+            branch_spacing_mm: 8.0,
+            branch_diameter_mm: 0.85,
+            branch_angle_degrees: 45.0,
         })
     }
 }
@@ -322,6 +397,27 @@ fn z_on_triangle_xy(triangle: &Tri, point: [f32; 2]) -> Option<f32> {
 pub struct SupportPoint {
     pub position: [f32; 3],
     pub level: SupportLevel,
+    pub parameters: Option<SupportProfile>,
+    pub link_to: Option<usize>,
+}
+
+impl SupportPoint {
+    pub fn new(position: [f32; 3], level: SupportLevel) -> Self {
+        Self {
+            position,
+            level,
+            parameters: None,
+            link_to: None,
+        }
+    }
+
+    pub fn profile(self, global: Option<&SupportProfile>) -> Result<SupportProfile> {
+        match (self.parameters, global) {
+            (Some(profile), _) => Ok(profile),
+            (None, Some(profile)) => Ok(*profile),
+            (None, None) => SupportProfile::load(self.level),
+        }
+    }
 }
 
 pub fn auto_support_points(
@@ -329,7 +425,15 @@ pub fn auto_support_points(
     level: SupportLevel,
     layer_height_mm: f32,
 ) -> Result<Vec<ContactPoint>> {
-    let profile = SupportProfile::load(level)?;
+    auto_support_points_with_profile(mesh, SupportProfile::load(level)?, layer_height_mm)
+}
+
+pub fn auto_support_points_with_profile(
+    mesh: &Mesh,
+    profile: SupportProfile,
+    layer_height_mm: f32,
+) -> Result<Vec<ContactPoint>> {
+    profile.validate()?;
     let components = connected_components(mesh);
     let platform_z = components
         .iter()
@@ -341,18 +445,28 @@ pub fn auto_support_points(
         .filter(|component| is_island(component, platform_z, layer_height_mm))
         .flat_map(|component| component.bottom.iter().copied())
         .collect();
+    let density_scale = if profile.density_percent <= 0.0 {
+        f32::INFINITY
+    } else {
+        (50.0 / profile.density_percent).sqrt()
+    };
+    let spacing = profile.xy_contact_spacing_mm * density_scale;
     let patches = connected_overhang_patches(mesh, profile.overhang_angle_degrees, &island_bottoms);
-    let mut contacts: Vec<_> = patches
-        .iter()
-        .flat_map(|patch| sample_patch_xy(mesh, patch, profile.xy_contact_spacing_mm))
-        .collect();
+    let mut contacts: Vec<_> = if profile.density_percent <= 0.0 {
+        Vec::new()
+    } else {
+        patches
+            .iter()
+            .flat_map(|patch| sample_patch_xy(mesh, patch, spacing))
+            .collect()
+    };
     contacts.sort_by(|left, right| {
         left.position[0]
             .total_cmp(&right.position[0])
             .then_with(|| left.position[1].total_cmp(&right.position[1]))
             .then_with(|| left.position[2].total_cmp(&right.position[2]))
     });
-    let mut selected = select_spaced(islands, contacts, profile.xy_contact_spacing_mm);
+    let mut selected = select_spaced(islands, contacts, spacing);
     let index = VerticalTriangleIndex::new(mesh);
     let build_plate_z = mesh.bounds().0[2];
     selected.retain(|contact| {
@@ -585,6 +699,25 @@ pub fn add_support_points_on_platform(
     points: &[SupportPoint],
     platform_z: f32,
 ) -> Result<Mesh> {
+    add_support_points_impl(mesh, points, platform_z, None)
+}
+
+pub fn add_support_points_with_profile(
+    mesh: &Mesh,
+    points: &[SupportPoint],
+    platform_z: f32,
+    profile: SupportProfile,
+) -> Result<Mesh> {
+    profile.validate()?;
+    add_support_points_impl(mesh, points, platform_z, Some(profile))
+}
+
+fn add_support_points_impl(
+    mesh: &Mesh,
+    points: &[SupportPoint],
+    platform_z: f32,
+    global_profile: Option<SupportProfile>,
+) -> Result<Mesh> {
     if points.is_empty() {
         return Ok(mesh.clone());
     }
@@ -594,13 +727,15 @@ pub fn add_support_points_on_platform(
     {
         return Err(Error::Invalid("support position must be finite".into()));
     }
-    let mut profiles: Vec<(SupportLevel, SupportProfile)> = Vec::new();
+    let mut profiles: Vec<SupportProfile> = Vec::new();
     let mut profile_of_point = Vec::with_capacity(points.len());
     for point in points {
-        let index = match profiles.iter().position(|(level, _)| *level == point.level) {
+        let profile = point.profile(global_profile.as_ref())?;
+        profile.validate()?;
+        let index = match profiles.iter().position(|candidate| *candidate == profile) {
             Some(index) => index,
             None => {
-                profiles.push((point.level, SupportProfile::load(point.level)?));
+                profiles.push(profile);
                 profiles.len() - 1
             }
         };
@@ -635,7 +770,7 @@ pub fn add_support_points_on_platform(
                         let profile_index = profile_of_point[index];
                         let column = builder.column(
                             profile_index,
-                            &profiles[profile_index].1,
+                            &profiles[profile_index],
                             platform_z,
                             points[index].position,
                         );
@@ -671,10 +806,7 @@ pub fn add_support_points_on_platform(
 pub fn add_supports(mesh: &Mesh, level: SupportLevel) -> Result<Mesh> {
     let points: Vec<_> = auto_support_points(mesh, level, 0.05)?
         .into_iter()
-        .map(|contact| SupportPoint {
-            position: contact.position,
-            level,
-        })
+        .map(|contact| SupportPoint::new(contact.position, level))
         .collect();
     add_support_points(mesh, &points)
 }
@@ -838,11 +970,10 @@ impl ColumnBuilder {
         platform_z: f32,
         contact: [f32; 3],
     ) -> Manifold {
-        const CONTACT_EMBED_MM: f32 = 0.5;
-
         let pillar_radius = profile.pillar_diameter_mm * 0.5;
         let tip_radius = profile.contact_tip_diameter_mm * 0.5;
-        let tip_end = contact[2] + CONTACT_EMBED_MM;
+        let contact_radius = profile.contact_diameter_mm * 0.5;
+        let tip_end = contact[2] + profile.contact_depth_mm;
         // A contact closer to the platform than the tip length must not push
         // the cone through the build plate.
         let tip_start = contact[2] - profile.contact_tip_length_mm;
@@ -859,8 +990,8 @@ impl ColumnBuilder {
             .or_insert_with(|| {
                 Manifold::cylinder_centered(
                     f64::from(tip_height),
-                    f64::from(pillar_radius),
                     f64::from(tip_radius),
+                    f64::from(contact_radius),
                     64,
                     true,
                 )
@@ -960,7 +1091,8 @@ mod tests {
     #[test]
     fn medium_profile_comes_from_embedded_data() {
         let profile = SupportProfile::load(SupportLevel::Medium).unwrap();
-        assert_eq!(profile.contact_tip_diameter_mm, 0.8);
+        assert_eq!(profile.contact_diameter_mm, 0.8);
+        assert_eq!(profile.contact_tip_diameter_mm, 1.2);
         assert_eq!(profile.pillar_diameter_mm, 1.2);
         assert_eq!(profile.overhang_angle_degrees, 45.0);
         assert_eq!(profile.density_percent, 50.0);
@@ -1263,6 +1395,82 @@ mod tests {
         let mesh = lumislice_slice::stl::load_stl(path).unwrap();
         let contacts = auto_support_points(&mesh, SupportLevel::Medium, 0.05).unwrap();
         assert!(contacts.len() <= 350, "{} Medium contacts", contacts.len());
+    }
+
+    #[test]
+    fn edited_contact_tip_pillar_and_raft_values_change_geometry() {
+        let radius_at = |mesh: &Mesh, contact: [f32; 3], z: f32| {
+            mesh.tris
+                .iter()
+                .flatten()
+                .filter(|vertex| (vertex[2] - z).abs() < 0.0001)
+                .map(|vertex| (vertex[0] - contact[0]).hypot(vertex[1] - contact[1]))
+                .fold(0.0_f32, f32::max)
+        };
+        let mesh_at = |profile: SupportProfile, contact| {
+            from_manifold(&support_column(&profile, 0.0, contact), "profile geometry").unwrap()
+        };
+        let contact = [20.0, 20.0, 8.0];
+        let mut base = SupportProfile::load(SupportLevel::Medium).unwrap();
+        base.raft_height_mm = 0.0;
+        let base_mesh = mesh_at(base, contact);
+        let mut changed = base;
+        changed.contact_diameter_mm = base.contact_diameter_mm * 2.0;
+        changed.contact_depth_mm = 0.9;
+        let changed_mesh = mesh_at(changed, contact);
+        assert!((changed_mesh.bounds().1[2] - 8.9).abs() < 0.0001);
+        assert!(radius_at(&changed_mesh, contact, 8.9) > radius_at(&base_mesh, contact, 8.5));
+
+        changed = base;
+        changed.contact_tip_length_mm = base.contact_tip_length_mm + 1.0;
+        changed.contact_tip_diameter_mm = base.contact_tip_diameter_mm * 1.5;
+        changed.pillar_diameter_mm = base.pillar_diameter_mm * 2.0;
+        let changed_mesh = mesh_at(changed, contact);
+        let base_tip_start = contact[2] - base.contact_tip_length_mm;
+        let changed_tip_start = contact[2] - changed.contact_tip_length_mm;
+        assert!(changed_tip_start < base_tip_start);
+        assert!(
+            radius_at(&changed_mesh, contact, changed_tip_start)
+                > radius_at(&base_mesh, contact, base_tip_start)
+        );
+        assert!(radius_at(&changed_mesh, contact, 0.0) > radius_at(&base_mesh, contact, 0.0));
+
+        changed = base;
+        changed.raft_area_ratio_percent = 180.0;
+        changed.raft_thickness_mm = 0.3;
+        changed.raft_height_mm = 1.0;
+        let raft = mesh_at(changed, contact);
+        assert!(radius_at(&raft, contact, 0.0) > base.pillar_diameter_mm * 0.5);
+        assert!((raft.bounds().0[2]).abs() < 0.0001);
+    }
+
+    #[test]
+    fn density_spacing_and_overhang_angle_change_auto_contacts() {
+        let mesh = sloped_sheet(12, 8);
+        let base = SupportProfile::load(SupportLevel::Medium).unwrap();
+        let baseline = auto_support_points_with_profile(&mesh, base, 0.05).unwrap();
+        let mut dense = base;
+        dense.density_percent = 100.0;
+        dense.xy_contact_spacing_mm = 2.0;
+        let denser = auto_support_points_with_profile(&mesh, dense, 0.05).unwrap();
+        assert!(denser.len() > baseline.len());
+        let mut sparse = base;
+        sparse.density_percent = 20.0;
+        sparse.xy_contact_spacing_mm = 4.0;
+        assert!(
+            auto_support_points_with_profile(&mesh, sparse, 0.05)
+                .unwrap()
+                .len()
+                < baseline.len()
+        );
+        let mut shallow = base;
+        shallow.overhang_angle_degrees = 5.0;
+        assert!(
+            auto_support_points_with_profile(&mesh, shallow, 0.05)
+                .unwrap()
+                .len()
+                < baseline.len()
+        );
     }
 
     #[test]

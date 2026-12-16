@@ -4,9 +4,7 @@ use crate::theme;
 use eframe::egui::{self, PaintCallbackInfo};
 use eframe::egui_wgpu::{self, wgpu};
 use lumislice_core::MachineProfile;
-use lumislice_supports::{
-    AdvancedSupportOptions, SupportProfile, SupportSegment, SupportStructure,
-};
+use lumislice_supports::{SupportProfile, SupportSegment, SupportStructure};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 use wgpu::util::DeviceExt as _;
@@ -44,6 +42,15 @@ pub struct TransformEdit {
     pub transform: Transform,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SupportAuthoringMode {
+    #[default]
+    Single,
+    Freehand,
+    Contour,
+    TwoPoint,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SupportSelection {
     pub model_id: ModelId,
@@ -56,12 +63,14 @@ pub struct SupportSurfaceEdit {
     pub position: [f32; 3],
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ViewportEvent {
     pub rect: egui::Rect,
     pub selected: Option<ModelId>,
     pub transform: Option<TransformEdit>,
     pub support_added: Option<SupportSurfaceEdit>,
+    pub support_stroke: Vec<SupportSurfaceEdit>,
+    pub support_marker_clicked: Option<SupportSelection>,
     pub support_removed: Option<SupportSelection>,
     pub support_moved: Option<SupportSurfaceEdit>,
     pub support_selected: Option<SupportSelection>,
@@ -74,6 +83,8 @@ impl Default for ViewportEvent {
             selected: None,
             transform: None,
             support_added: None,
+            support_stroke: Vec::new(),
+            support_marker_clicked: None,
             support_removed: None,
             support_moved: None,
             support_selected: None,
@@ -115,6 +126,7 @@ enum GizmoDrag {
 pub struct GizmoState {
     drag: Option<GizmoDrag>,
     support_drag: Option<SupportSelection>,
+    support_stroke: Vec<SupportSurfaceEdit>,
 }
 
 #[repr(C)]
@@ -252,9 +264,8 @@ pub fn show(
     mode: GizmoMode,
     state: &mut GizmoState,
     manual_supports: bool,
+    authoring_mode: SupportAuthoringMode,
     selected_support: Option<SupportSelection>,
-    support_structure: SupportStructure,
-    crosslinks: bool,
 ) -> ViewportEvent {
     let geometry = ViewGeometry::from(machine);
     let available = ui.available_size().max(egui::vec2(240.0, 240.0));
@@ -346,6 +357,24 @@ pub fn show(
                     .as_deref()
                     .and_then(|markers| pick_support(markers, position));
                 event.support_selected = state.support_drag;
+                if state.support_drag.is_none()
+                    && matches!(
+                        authoring_mode,
+                        SupportAuthoringMode::Freehand | SupportAuthoringMode::Contour
+                    )
+                {
+                    state.support_stroke = pick_surface(scene.models(), &camera, rect, position)
+                        .map(|hit| {
+                            vec![SupportSurfaceEdit {
+                                selection: SupportSelection {
+                                    model_id: hit.model_id,
+                                    support_id: 0,
+                                },
+                                position: hit.position,
+                            }]
+                        })
+                        .unwrap_or_default();
+                }
             }
         }
         if response.dragged_by(egui::PointerButton::Primary) {
@@ -360,6 +389,21 @@ pub fn show(
                         position: hit.position,
                     });
                 }
+            } else if !state.support_stroke.is_empty() {
+                if let Some(position) = response.interact_pointer_pos() {
+                    let model_id = state.support_stroke[0].selection.model_id;
+                    if let Some(hit) = pick_surface(scene.models(), &camera, rect, position)
+                        .filter(|hit| hit.model_id == model_id)
+                    {
+                        state.support_stroke.push(SupportSurfaceEdit {
+                            selection: SupportSelection {
+                                model_id,
+                                support_id: 0,
+                            },
+                            position: hit.position,
+                        });
+                    }
+                }
             }
         }
         if response.clicked() {
@@ -368,7 +412,11 @@ pub fn show(
                     .as_deref()
                     .and_then(|markers| pick_support(markers, position))
                 {
-                    event.support_removed = Some(selection);
+                    if authoring_mode == SupportAuthoringMode::TwoPoint {
+                        event.support_marker_clicked = Some(selection);
+                    } else {
+                        event.support_removed = Some(selection);
+                    }
                 } else if let Some(hit) = pick_surface(scene.models(), &camera, rect, position) {
                     event.support_added = Some(SupportSurfaceEdit {
                         selection: SupportSelection {
@@ -410,6 +458,9 @@ pub fn show(
     if response.drag_stopped_by(egui::PointerButton::Primary) {
         state.drag = None;
         state.support_drag = None;
+        if !state.support_stroke.is_empty() {
+            event.support_stroke = std::mem::take(&mut state.support_stroke);
+        }
     }
 
     ui.painter().rect_filled(rect, 10.0, theme::VIEWPORT);
@@ -428,8 +479,7 @@ pub fn show(
             // Support columns are shown whenever they exist; the editable markers
             // stay exclusive to the manual-supports mode.
             show_supports: manual_supports || scene.models().iter().any(|m| !m.supports.is_empty()),
-            support_structure,
-            crosslinks,
+            support_profile: scene.support_profile(),
         },
     ));
     if let Some(gizmo) = gizmo {
@@ -456,8 +506,7 @@ struct ViewportCallback {
     orbit: Orbit,
     aspect: f32,
     show_supports: bool,
-    support_structure: SupportStructure,
-    crosslinks: bool,
+    support_profile: SupportProfile,
 }
 
 impl egui_wgpu::CallbackTrait for ViewportCallback {
@@ -493,8 +542,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             &camera,
             self.show_supports,
             self.selected_support,
-            self.support_structure,
-            self.crosslinks,
+            self.support_profile,
         );
         if !vertices.is_empty() {
             let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1295,8 +1343,7 @@ fn build_vertices(
     camera: &Camera,
     show_supports: bool,
     selected_support: Option<SupportSelection>,
-    support_structure: SupportStructure,
-    crosslinks: bool,
+    support_profile: SupportProfile,
 ) -> Vec<Vertex> {
     let mut vertices = Vec::new();
     push_build_volume(&mut vertices, plate, build_height_mm);
@@ -1331,7 +1378,30 @@ fn build_vertices(
         }
         if show_supports {
             let supports = model.world_supports();
-            if support_structure == SupportStructure::Pillars && !crosslinks {
+            let points: Vec<_> = supports
+                .iter()
+                .enumerate()
+                .map(|(index, support)| lumislice_supports::SupportPoint {
+                    position: support.position,
+                    level: support.level,
+                    parameters: support.parameters,
+                    link_to: support.link_to.and_then(|target| {
+                        supports
+                            .iter()
+                            .position(|candidate| candidate.id == target)
+                            .filter(|target| *target != index)
+                    }),
+                })
+                .collect();
+            if support_profile.structure == SupportStructure::Pillars
+                && !support_profile.crosslinks
+                && !points.iter().any(|point| {
+                    point.link_to.is_some()
+                        || point
+                            .parameters
+                            .is_some_and(|profile| profile.structure != SupportStructure::Pillars)
+                })
+            {
                 for support in supports {
                     let selection = SupportSelection {
                         model_id: model.id,
@@ -1345,34 +1415,23 @@ fn build_vertices(
                             SupportOrigin::Manual => [0.65, 0.52, 0.72, 1.0],
                         }
                     };
-                    push_support_preview(&mut triangles, camera, &support, 0.0, color);
+                    push_support_preview(
+                        &mut triangles,
+                        camera,
+                        &support,
+                        support_profile,
+                        0.0,
+                        color,
+                    );
                 }
-            } else {
-                let points: Vec<_> = supports
-                    .iter()
-                    .map(|support| lumislice_supports::SupportPoint {
-                        position: support.position,
-                        level: support.level,
-                    })
-                    .collect();
-                if let Ok(network) = lumislice_supports::build_support_network(
-                    &world_mesh,
-                    &points,
-                    0.0,
-                    AdvancedSupportOptions {
-                        structure: support_structure,
-                        crosslinks,
-                        ..AdvancedSupportOptions::default()
-                    },
-                ) {
-                    for segment in network.segments {
-                        push_segment_preview(
-                            &mut triangles,
-                            camera,
-                            segment,
-                            [0.60, 0.36, 0.78, 1.0],
-                        );
-                    }
+            } else if let Ok(network) = lumislice_supports::build_support_network_with_profile(
+                &world_mesh,
+                &points,
+                0.0,
+                support_profile,
+            ) {
+                for segment in network.segments {
+                    push_segment_preview(&mut triangles, camera, segment, [0.60, 0.36, 0.78, 1.0]);
                 }
             }
         }
@@ -1410,12 +1469,11 @@ fn push_support_preview(
     triangles: &mut Vec<RenderTriangle>,
     camera: &Camera,
     support: &SceneSupport,
+    global_profile: SupportProfile,
     platform_z: f32,
     color: [f32; 4],
 ) {
-    let Ok(profile) = SupportProfile::load(support.level) else {
-        return;
-    };
+    let profile = support.parameters.unwrap_or(global_profile);
     let tip_start = (support.position[2] - profile.contact_tip_length_mm).max(platform_z);
     push_frustum(
         triangles,
@@ -1432,9 +1490,9 @@ fn push_support_preview(
         camera,
         support.position,
         tip_start,
-        support.position[2],
-        profile.pillar_diameter_mm * 0.5,
+        support.position[2] + profile.contact_depth_mm,
         profile.contact_tip_diameter_mm * 0.5,
+        profile.contact_diameter_mm * 0.5,
         color,
     );
 }
