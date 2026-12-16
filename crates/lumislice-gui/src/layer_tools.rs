@@ -472,7 +472,9 @@ mod tests {
             lumislice_fileformats::output::OutputFormat::for_profile("ctb", Some(4), Some(false));
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("edited.ctb");
-        crate::engine::export_with_options(&job, &path, &format, None).unwrap();
+        let database = lumislice_core::PrinterDatabase::built_in().unwrap();
+        let printer = database.get("elegoo-mars-3-pro").unwrap();
+        crate::engine::export_with_options(&job, printer, &path, &format, None).unwrap();
         let decoded = lumislice_fileformats::inspect::read_path(&path).unwrap();
         assert_eq!(decoded.job.layers[0].image.width, 8);
         assert_eq!(decoded.job.layers[0].image.height, 6);

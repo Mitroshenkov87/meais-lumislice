@@ -5,7 +5,7 @@ This document describes how Lumislice is organised, which parts exist today, and
 ## Goals
 
 - Pick a printer from the built-in list and print: no manual parameter entry.
-- Write the files the printers read as-is: CTB v4, encrypted CTB v5, CBDDLP, and later other resin formats.
+- Write the files the printers read as-is through the native format registry, covering 184 built-in defaults and explicitly blocking the 14 defaults without an implemented writer.
 - One engine shared by the command-line tool and the desktop application.
 - Slicing on the CPU by default, with an optional GPU mode.
 
@@ -17,7 +17,7 @@ Existing crates:
 | --- | --- |
 | `lumislice-core` | Shared data model: `PrintJob`, `Layer`, `LayerImage`, `LayerParams`, print settings. |
 | `lumislice-slice` | STL loading, plane/mesh intersection (`slice_at_z`), rasterisation of contours into layer images. |
-| `lumislice-fileformats` | Readers and writers: CTB v4, encrypted CTB v5, CBDDLP, Anycubic ZIP, layer RLE, previews. |
+| `lumislice-fileformats` | Native readers/writers, machine-aware dispatch, archive and binary containers, layer codecs, previews, and sliced-file inspection. |
 | `lumislice-mesh-ops` | Manifold mesh import/export, hollowing and drain holes through `manifold-rust`. |
 | `lumislice-supports` | Overhang/island detection, profile-driven support geometry and boolean union. |
 | `lumislice-cli` | Command-line front end. |
@@ -56,7 +56,7 @@ model file ─► import ─► repair ─► scale ─► orient
 10. **Slice.** Intersect the mesh with each layer plane at mid-height, build contours, rasterise to a grayscale layer image. Exists on the CPU.
 11. **Anti-aliasing.** Grayscale edge coverage, level selectable (the `--anti-alias-level` option exists).
 12. **Previews.** 200×125 and 400×300 preview images in the file (exists).
-13. **File writer.** CTB v4, encrypted CTB v5, CBDDLP, and Anycubic ZIP (exists), chosen through the format-writer registry below.
+13. **File writer.** The central registry selects the printer's native writer and supplies its actual ID/name/profile to machine-specific formats. Native coverage is 184 defaults; 12 `crmaslice` and 2 `cxline` defaults remain explicitly blocked.
 
 ## Slicing: CPU reference and optional GPU mode
 
@@ -70,14 +70,15 @@ model file ─► import ─► repair ─► scale ─► orient
 - Open data files in the repository (TOML, one per vendor), embedded in the binary so the tools work offline.
 - Entry fields: id, vendor, model, resolution X/Y, display size X/Y in mm, build height, output format and version, encryption required, mirror, default exposure/lift values where known, and the source of the entry.
 - `--printer "<model>"` fills all machine parameters; `--list-printers` lists the database; explicit flags override.
-- Import of machine parameters from an existing .ctb/.cbddlp file.
+- Import of machine parameters from any implemented sliced-file reader.
 
 ## Format-writer registry
 
 Each printer database entry lists the output formats that model accepts. Lumislice keeps a registry that maps a format name to the writer that produces it, so the writer is chosen from the printer, not from a file extension guessed at write time.
 
 - The selected printer entry carries its allowed output formats and a default format.
-- The registry resolves that format name, plus any aliases, to one writer (for example `ctb` to the encrypted CTB v5 writer, `cbddlp` to the CBDDLP writer, and `pm4u` to the Anycubic ZIP writer).
+- The registry resolves that format name, plus any declared implemented alternates, to one writer (for example `ctb` to CTB v4 or encrypted v5 according to the profile, `cbddlp` to CBDDLP, `pm4u` to Anycubic ZIP, and `pws` to the binary Anycubic writer).
+- Machine-aware formats receive the selected printer's full name or stable ID, so GOO/PRZ/CXDLPv4 profile selection and CWS/printer-ZIP layout selection do not depend on a generic job label.
 - Adding a format means registering a new writer under its name; callers do not change.
 - When a printer accepts several formats, the default is used unless the caller asks for another allowed one.
 

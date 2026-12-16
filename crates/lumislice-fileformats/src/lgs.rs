@@ -550,7 +550,7 @@ mod tests {
             assert_eq!(u32_at(&bytes, 0xA4).unwrap(), 2);
             assert_eq!(u32_at(&bytes, 0xAC).unwrap(), 120);
             assert_eq!(u32_at(&bytes, 0xB0).unwrap(), 150);
-            assert_eq!(bytes.len() > HEADER_LEN + 120 * 150 * 2, true);
+            assert!(bytes.len() > HEADER_LEN + 120 * 150 * 2);
             let (decoded, decoded_suffix) = read(&bytes).unwrap();
             assert_eq!(decoded_suffix, suffix);
             assert_eq!(decoded.resolution, job.resolution);

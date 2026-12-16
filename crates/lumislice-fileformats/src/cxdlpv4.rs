@@ -562,6 +562,10 @@ fn append_layer_ex(out: &mut Vec<u8>, params: &LayerParams) {
 
 /// Serialize a print job. Layer streams are written without encryption.
 pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
+    write_for_machine(job, &job.machine_name)
+}
+
+pub fn write_for_machine(job: &PrintJob, machine_name: &str) -> Result<Vec<u8>> {
     if job.layers.is_empty() {
         return Err(invalid("CXDLPv4 requires at least one layer"));
     }
@@ -602,7 +606,7 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
     validate_params(&job.normal, "normal")?;
     validate_params(&job.bottom, "bottom")?;
 
-    let machine_name = canonical_machine_name(&job.machine_name);
+    let machine_name = canonical_machine_name(machine_name);
     if machine_name.as_bytes().contains(&0) {
         return Err(invalid("CXDLPv4 machine name contains a NUL byte"));
     }
@@ -1181,7 +1185,7 @@ mod tests {
         assert_eq!(long, [0xBF, 0x01, 0x01]);
         assert_eq!(decode_pixel_pairs(&long, 260, 1).unwrap(), vec![255; 260]);
 
-        let rows = encode_pixel_pairs(&vec![255; 8], 4, 2).unwrap();
+        let rows = encode_pixel_pairs(&[255; 8], 4, 2).unwrap();
         assert_eq!(rows, [0xBF, 0x01, 0xBF, 0x01]);
         assert!(pixel_pairs_match(&rows, 4, 2));
         assert!(!pixel_pairs_match(&rows, 4, 1));

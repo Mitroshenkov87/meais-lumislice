@@ -40,9 +40,9 @@ Select a printer by id or by its vendor and model. Names are case-insensitive an
 cargo run --release -p lumislice-cli -- assets/cube.stl cube.ctb --printer "Elegoo Mars 5 Ultra"
 ```
 
-The printer entry supplies machine geometry, output format, and available exposure, motion, and resin defaults. Explicit options such as `--resolution-x`, `--exposure`, and `--format` override the selected entry. The database also records native formats beyond Lumislice's current writers; choose `--format ctb`, `--format ctb-encrypted`, or `--format cbddlp` for those machines.
+The printer entry supplies machine geometry, output format, and available exposure, motion, and resin defaults. Explicit options such as `--resolution-x`, `--exposure`, and `--format` override the selected entry. Native writers cover 184 of the 198 default profiles; the 12 `crmaslice` and 2 `cxline` defaults remain explicitly blocked. `--format` accepts implemented suffixes declared by the selected printer, including the Photon's `pws` alternate. Undeclared or unimplemented formats fail before model loading and slicing.
 
-Read the machine profile from an existing CTB, encrypted CTB, or CBDDLP file:
+Read the machine profile from any implemented sliced-file reader, including CTB, encrypted CTB, CBDDLP, Anycubic, CXDLP, CWS, GOO/PRZ, FDG, LGS, printer ZIP, SVGX, WOW/FHD, and QDX files:
 
 ```sh
 cargo run --release -p lumislice-cli -- assets/cube.stl cube.ctb --printer-file existing.ctb

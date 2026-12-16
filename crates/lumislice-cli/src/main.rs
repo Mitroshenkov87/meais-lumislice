@@ -901,15 +901,25 @@ mod tests {
     }
 
     #[test]
-    fn native_format_requires_an_explicit_writable_format() {
-        let error = parse_args([
+    fn native_format_accepts_registered_writers_and_blocks_unimplemented() {
+        let native = parse_args([
             "in.stl".into(),
             "out.pm5".into(),
             "--printer".into(),
             "Anycubic Photon Mono M5".into(),
         ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(native.format, OutputFormat::AnycubicBinary("pm5"));
+
+        let error = parse_args([
+            "in.stl".into(),
+            "out.crmaslice".into(),
+            "--printer".into(),
+            "Carima DM400".into(),
+        ])
         .unwrap_err();
-        assert!(error.contains(".pm5"));
+        assert!(error.contains(".crmaslice"));
 
         let configured = parse_args([
             "in.stl".into(),

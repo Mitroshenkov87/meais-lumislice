@@ -18,13 +18,11 @@ pub fn is_supported(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            [
-                "stl", "3mf", "obj", "glb", "lmsproj", "ctb", "cbddlp", "pm4u", "pm7", "pm7m",
-                "pwsz", "pp1", "pp1m",
-            ]
-            .iter()
-            .any(|supported| extension.eq_ignore_ascii_case(supported))
+            ["stl", "3mf", "obj", "glb", "lmsproj"]
+                .iter()
+                .any(|supported| extension.eq_ignore_ascii_case(supported))
         })
+        || lumislice_fileformats::inspect::is_supported_path(path)
 }
 
 pub fn config_dir() -> Option<PathBuf> {

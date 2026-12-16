@@ -52,8 +52,16 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
     write_with_profile(job, profile_for_machine(&job.machine_name)?)
 }
 
-pub fn write_with_profile(job: &PrintJob, _profile: PrzProfile) -> Result<Vec<u8>> {
-    goo::write_v3(job, false, true)
+pub fn write_with_profile(job: &PrintJob, profile: PrzProfile) -> Result<Vec<u8>> {
+    write_with_profile_and_machine(job, profile, &job.machine_name)
+}
+
+pub fn write_with_profile_and_machine(
+    job: &PrintJob,
+    _profile: PrzProfile,
+    machine_name: &str,
+) -> Result<Vec<u8>> {
+    goo::write_v3_for_machine(job, false, true, machine_name)
 }
 
 pub fn read(data: &[u8]) -> Result<PrintJob> {

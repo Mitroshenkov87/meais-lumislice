@@ -295,6 +295,38 @@ pub fn read(data: &[u8], machine: CwsMachine) -> Result<PrintJob> {
     Ok(job)
 }
 
+pub fn read_auto(data: &[u8]) -> Result<PrintJob> {
+    let mut input = archive::open_archive(data, "CWS")?;
+    let is_xml = input
+        .file_names()
+        .any(|name| name.is_ok_and(|name| name == "manifest.xml"));
+    let machine = if is_xml {
+        CwsMachine::CarimaLm1
+    } else {
+        let bytes = archive::read_entry(&mut input, "slice.conf", MAX_CONFIG_BYTES, "CWS")?;
+        let config = String::from_utf8(bytes)
+            .map_err(|_| Error::Invalid("CWS slice.conf is not UTF-8".into()))?;
+        let resolution = (config_u32(&config, "xres")?, config_u32(&config, "yres")?);
+        let database = PrinterDatabase::built_in()?;
+        MACHINES
+            .iter()
+            .copied()
+            .find(|machine| {
+                *machine != CwsMachine::CarimaLm1
+                    && database.get(machine.printer_id()).is_some_and(|printer| {
+                        (printer.resolution_x, printer.resolution_y) == resolution
+                    })
+            })
+            .ok_or_else(|| {
+                Error::Invalid(format!(
+                    "CWS resolution {}x{} does not identify a supported machine",
+                    resolution.0, resolution.1
+                ))
+            })?
+    };
+    read(data, machine)
+}
+
 fn layer_name(index: usize) -> String {
     format!("{PREFIX}{index:0LAYER_DIGITS$}.png")
 }

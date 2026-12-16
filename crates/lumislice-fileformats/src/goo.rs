@@ -129,9 +129,19 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
 }
 
 pub fn write_with_profile(job: &PrintJob, profile: GooProfile) -> Result<Vec<u8>> {
+    write_with_profile_and_machine(job, profile, &job.machine_name)
+}
+
+pub fn write_with_profile_and_machine(
+    job: &PrintJob,
+    profile: GooProfile,
+    machine_name: &str,
+) -> Result<Vec<u8>> {
     match profile.version() {
-        GooVersion::V3 => write_v3(job, true, profile != GooProfile::Mars4Dlp),
-        GooVersion::V5_1 => write_v5(job),
+        GooVersion::V3 => {
+            write_v3_for_machine(job, true, profile != GooProfile::Mars4Dlp, machine_name)
+        }
+        GooVersion::V5_1 => write_v5(job, machine_name),
     }
 }
 
@@ -408,16 +418,21 @@ fn write_layer_def(out: &mut Vec<u8>, job: &PrintJob, layer: &Layer, v3_data_len
     }
 }
 
-pub(crate) fn write_v3(job: &PrintJob, color_difference: bool, mirror_x: bool) -> Result<Vec<u8>> {
+pub(crate) fn write_v3_for_machine(
+    job: &PrintJob,
+    color_difference: bool,
+    mirror_x: bool,
+    machine_name: &str,
+) -> Result<Vec<u8>> {
     validate_job(job, false)?;
     let (small, large) = preview_words(job, false);
-    let machine_name = if job.machine_name.len() >= 32 {
-        job.machine_name
+    let machine_name = if machine_name.len() >= 32 {
+        machine_name
             .strip_prefix("Phrozen ")
-            .or_else(|| job.machine_name.strip_prefix("Elegoo "))
-            .unwrap_or(&job.machine_name)
+            .or_else(|| machine_name.strip_prefix("Elegoo "))
+            .unwrap_or(machine_name)
     } else {
-        &job.machine_name
+        machine_name
     };
     let mut out = write_header(
         job,
@@ -452,7 +467,7 @@ fn resin_definition(job: &PrintJob) -> Vec<u8> {
     out
 }
 
-fn write_v5(job: &PrintJob) -> Result<Vec<u8>> {
+fn write_v5(job: &PrintJob, machine_name: &str) -> Result<Vec<u8>> {
     validate_job(job, true)?;
     let layer_count = job.layers.len();
     let image_count = layer_count
@@ -479,7 +494,7 @@ fn write_v5(job: &PrintJob) -> Result<Vec<u8>> {
     let (small, large) = preview_words(job, true);
     let mut out = write_header(
         job,
-        &job.machine_name,
+        machine_name,
         GooVersion::V5_1,
         &small,
         &large,
@@ -1241,7 +1256,7 @@ fn read_v3(data: &[u8]) -> Result<PrintJob> {
         ));
     }
     let footer_len = 11usize;
-    if data.len() < V3_HEADER_LEN + footer_len || &data[data.len() - 8..] != MAGIC {
+    if data.len() < V3_HEADER_LEN + footer_len || data[data.len() - 8..] != MAGIC {
         return Err(invalid("V3 footer is missing or invalid"));
     }
     let content_end = data.len() - footer_len;
@@ -1597,9 +1612,9 @@ mod tests {
         let mut pixels = vec![0u8; (resolution.0 * resolution.1) as usize];
         for (index, pixel) in pixels.iter_mut().enumerate() {
             *pixel = match index % 11 {
-                0 | 1 | 2 => 0,
+                0..=2 => 0,
                 3 | 4 => 255,
-                5 | 6 | 7 => 128,
+                5..=7 => 128,
                 8 => 32,
                 _ => 16,
             };

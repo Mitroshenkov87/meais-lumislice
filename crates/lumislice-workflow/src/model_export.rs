@@ -29,17 +29,7 @@ pub struct SeparateExportOptions<'a> {
 }
 
 pub fn supported_formats() -> Vec<OutputFormat> {
-    vec![
-        OutputFormat::Ctb,
-        OutputFormat::CtbEncrypted,
-        OutputFormat::Cbddlp,
-        OutputFormat::Anycubic("pm4u"),
-        OutputFormat::Anycubic("pm7"),
-        OutputFormat::Anycubic("pm7m"),
-        OutputFormat::Anycubic("pwsz"),
-        OutputFormat::Anycubic("pp1"),
-        OutputFormat::Anycubic("pp1m"),
-    ]
+    OutputFormat::implemented()
 }
 
 pub fn export_models_separately(
@@ -68,7 +58,7 @@ pub fn export_models_separately(
         .and_then(|job| {
             let estimate = PrintEstimate::from_job(&job);
             let layers = job.layers.len();
-            engine::export_with_options(&job, &path, options.format, None).map(|bytes| {
+            engine::export_with_options(&job, printer, &path, options.format, None).map(|bytes| {
                 ModelExport {
                     bytes,
                     layers,

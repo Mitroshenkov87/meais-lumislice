@@ -162,15 +162,27 @@ mod tests {
             resolve_output_format(&catalog, printer, Some("ctb-encrypted")).unwrap(),
             OutputFormat::CtbEncrypted
         );
+
+        let photon = database.get("anycubic-photon").unwrap();
+        let choices = declared_output_formats(&catalog, photon);
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[0].format, OutputFormat::Photon);
+        assert_eq!(choices[1].suffix, "pws");
+        assert_eq!(choices[1].format, OutputFormat::AnycubicBinary("pws"));
+        assert_eq!(
+            resolve_output_format(&catalog, photon, Some("pws")).unwrap(),
+            OutputFormat::AnycubicBinary("pws")
+        );
     }
 
     #[test]
     fn unsupported_and_undeclared_formats_remain_explicitly_blocked() {
         let database = PrinterDatabase::built_in().unwrap();
         let catalog = OutputFormatCatalog::built_in().unwrap();
-        let goo = database.get("elegoo-mars-4").unwrap();
-        let error = validate_output_format(&catalog, goo, &OutputFormat::native(goo)).unwrap_err();
-        assert!(error.contains(".goo export is unavailable"));
+        let blocked = database.get("carima-dm400").unwrap();
+        let error =
+            validate_output_format(&catalog, blocked, &OutputFormat::native(blocked)).unwrap_err();
+        assert!(error.contains(".crmaslice export is unavailable"));
         assert!(error.contains("writer is not implemented"));
 
         let ctb_only = database.get("elegoo-mars-3-pro").unwrap();

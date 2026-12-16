@@ -1,6 +1,8 @@
 # Format writer limitations
 
-Research result: **1 of 3 requested formats is implementable (1 printer)** and **2 remain blocked (14 printers)**. QDX is implemented as `lumislice_fileformats::qdx`; this module is not connected to central dispatch.
+Final integrated result: **78 additional native defaults are implemented**, on top of the previous 106, so **184 of 198 built-in profiles write and read their native format**. **Exactly 14 defaults remain explicitly blocked: 12 `crmaslice` and 2 `cxline`.** QDX is implemented as `lumislice_fileformats::qdx` and registered in central parsing, writing, inspection, workflow export, and GUI/recent-file filters.
+
+The counts are enforced by the [all-profile writer/reader and exact-block test](../crates/lumislice-fileformats/src/output.rs) against the 198 [default-format declarations](../crates/lumislice-core/data/output-formats.toml). The [central registry](../crates/lumislice-fileformats/src/output.rs) also includes the declared, implemented `pws` alternate; it does not treat the declared but unimplemented `qdt` or `slc` alternates as supported.
 
 ## Search coverage
 

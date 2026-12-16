@@ -212,6 +212,55 @@ pub fn read(data: &[u8], machine: ZipMachine) -> Result<PrintJob> {
     Ok(job)
 }
 
+pub fn read_auto(data: &[u8]) -> Result<PrintJob> {
+    let mut input = archive::open_archive(data, "printer ZIP")?;
+    let has_gcode = input
+        .file_names()
+        .any(|name| name.is_ok_and(|name| name == GCODE_FILE));
+    let machine = if has_gcode {
+        let bytes = archive::read_entry(&mut input, GCODE_FILE, MAX_GCODE_BYTES, "printer ZIP")?;
+        let gcode = String::from_utf8(bytes)
+            .map_err(|_| Error::Invalid("printer ZIP run.gcode is not UTF-8".into()))?;
+        let name = header_value(&gcode, "machineType").unwrap_or_default();
+        let by_name = MACHINES.iter().copied().find(|machine| {
+            machine.has_gcode() && machine.machine_name().eq_ignore_ascii_case(name)
+        });
+        if let Some(machine) = by_name {
+            machine
+        } else {
+            let resolution = (
+                header_u32(&gcode, "resolutionX")?,
+                header_u32(&gcode, "resolutionY")?,
+            );
+            machine_for_resolution(resolution, true)?
+        }
+    } else {
+        let first = archive::read_entry(&mut input, "1.png", 1024 * 1024 * 1024, "printer ZIP")?;
+        let resolution = archive::png_dimensions(&first)?;
+        machine_for_resolution(resolution, false)?
+    };
+    read(data, machine)
+}
+
+fn machine_for_resolution(resolution: (u32, u32), has_gcode: bool) -> Result<ZipMachine> {
+    let database = PrinterDatabase::built_in()?;
+    MACHINES
+        .iter()
+        .copied()
+        .find(|machine| {
+            machine.has_gcode() == has_gcode
+                && database.get(machine.printer_id()).is_some_and(|printer| {
+                    (printer.resolution_x, printer.resolution_y) == resolution
+                })
+        })
+        .ok_or_else(|| {
+            Error::Invalid(format!(
+                "printer ZIP resolution {}x{} does not identify a supported machine",
+                resolution.0, resolution.1
+            ))
+        })
+}
+
 fn read_zip_layer(
     input: &mut zip::ZipArchive<Cursor<&[u8]>>,
     number: usize,

@@ -800,7 +800,8 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
                         .map_err(|error| error.to_string())
                 })
                 .transpose()?;
-            let bytes = engine::export_with_options(&job, &path, &format, material.as_ref())?;
+            let bytes =
+                engine::export_with_options(&job, &printer, &path, &format, material.as_ref())?;
             Some((path, bytes))
         }
         None => None,
@@ -1091,7 +1092,7 @@ mod tests {
     #[test]
     fn unsupported_native_export_is_blocked_before_model_loading_or_slicing() {
         let mut printer = small_printer();
-        printer.file_format = "fdg".into();
+        printer.file_format = "crmaslice".into();
         let config = Config {
             models: vec![PathBuf::from("/tmp/lumislice-file-that-does-not-exist.stl")],
             inspect: None,
@@ -1101,13 +1102,13 @@ mod tests {
             supports: None,
             hollow: false,
             slice: true,
-            export: Some(output_path("fdg")),
+            export: Some(output_path("crmaslice")),
             layer_height_mm: None,
             drain_diameter_mm: None,
             ..Config::default()
         };
         let error = run_with_printer(&config, &printer).unwrap_err();
-        assert!(error.contains(".fdg export is unavailable"));
+        assert!(error.contains(".crmaslice export is unavailable"));
         assert!(error.contains("writer is not implemented"));
         assert!(!error.contains("No such file"));
     }
@@ -1122,8 +1123,8 @@ mod tests {
                 "not declared",
             ),
             (
-                "elegoo-mars-4-ultra",
-                engine::OutputFormat::parse("goo"),
+                "carima-dm400",
+                engine::OutputFormat::parse("crmaslice"),
                 "writer is not implemented",
             ),
         ] {

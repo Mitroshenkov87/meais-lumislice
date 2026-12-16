@@ -1,6 +1,6 @@
 use crate::scene::{ModelId, Scene, SceneModel};
 use lumislice_core::{Layer, MachineProfile, PrintJob, Printer};
-use lumislice_fileformats::{anycubic, cbddlp, ctb, ctb_encrypted};
+use lumislice_fileformats::{ctb_encrypted, output};
 use lumislice_slice::{rasterize, slice_at_z, Mesh};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -918,46 +918,18 @@ pub fn native_export_path(mut path: PathBuf, printer: &Printer) -> PathBuf {
 }
 
 pub fn export_native(job: &PrintJob, printer: &Printer, path: &Path) -> Result<usize, String> {
-    export_with_options(job, path, &OutputFormat::native(printer), None)
+    export_with_options(job, printer, path, &OutputFormat::native(printer), None)
 }
 
 pub fn export_with_options(
     job: &PrintJob,
+    printer: &Printer,
     path: &Path,
     format: &OutputFormat,
     encryption_material: Option<&ctb_encrypted::EncryptionMaterial>,
 ) -> Result<usize, String> {
-    if encryption_material.is_some() && !matches!(format, OutputFormat::CtbEncrypted) {
-        return Err("Encryption material is only valid for encrypted CTB output".into());
-    }
-    let bytes = match format {
-        OutputFormat::Ctb => ctb::write(job),
-        OutputFormat::CtbEncrypted => {
-            let default_material;
-            let material = match encryption_material {
-                Some(material) => material,
-                None => {
-                    default_material = ctb_encrypted::EncryptionMaterial::uvtools_compatible();
-                    &default_material
-                }
-            };
-            ctb_encrypted::write(job, material)
-        }
-        OutputFormat::Cbddlp => {
-            if job.layers.iter().any(|layer| layer.params.has_extended_motion()) {
-                return Err(
-                    "CBDDLP export does not support rest-time, two-stage motion, or PWM settings; use CTB or an Anycubic archive"
-                        .into(),
-                );
-            }
-            cbddlp::write(job)
-        }
-        OutputFormat::Anycubic(extension) => anycubic::write(job, extension),
-        OutputFormat::Unsupported(extension) => {
-            return Err(format!("The native .{extension} writer is not implemented"))
-        }
-    }
-    .map_err(|error| error.to_string())?;
+    let bytes = output::write_with_options(job, printer, format, encryption_material)
+        .map_err(|error| error.to_string())?;
     std::fs::write(path, &bytes).map_err(|error| error.to_string())?;
     Ok(bytes.len())
 }
@@ -966,6 +938,7 @@ pub fn export_with_options(
 mod tests {
     use super::*;
     use crate::scene::Scene;
+    use lumislice_fileformats::anycubic;
     use lumislice_supports::SupportLevel;
     use std::sync::Arc;
 
@@ -1840,9 +1813,11 @@ mod tests {
         printer.file_format = "cbddlp".into();
         assert_eq!(OutputFormat::native(&printer), OutputFormat::Cbddlp);
         printer.file_format = "goo".into();
+        assert_eq!(OutputFormat::native(&printer), OutputFormat::Goo);
+        printer.file_format = "crmaslice".into();
         assert_eq!(
             OutputFormat::native(&printer),
-            OutputFormat::Unsupported("goo".into())
+            OutputFormat::Unsupported("crmaslice".into())
         );
         printer.file_format = "ctb".into();
         printer.format_version = Some(5);

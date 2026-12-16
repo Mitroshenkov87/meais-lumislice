@@ -938,9 +938,7 @@ impl LumisliceApp {
             .add_filter(self.t(Text::ModelFiles), &["stl", "3mf", "obj", "glb"])
             .add_filter(
                 self.t(Text::SlicedFiles),
-                &[
-                    "ctb", "cbddlp", "pm4u", "pm7", "pm7m", "pwsz", "pp1", "pp1m",
-                ],
+                lumislice_fileformats::inspect::SLICED_FILE_EXTENSIONS,
             )
             .pick_files();
         if let Some(paths) = paths {
@@ -1946,8 +1944,9 @@ impl LumisliceApp {
         }
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
+        let printer = self.printer().clone();
         std::thread::spawn(move || {
-            let result = match engine::export_with_options(&job, &path, &format, None) {
+            let result = match engine::export_with_options(&job, &printer, &path, &format, None) {
                 Ok(bytes) => WorkerResult::Exported { bytes, path },
                 Err(error) => WorkerResult::Failed { error },
             };
@@ -6212,9 +6211,7 @@ impl LumisliceApp {
         let path = rfd::FileDialog::new()
             .add_filter(
                 self.t(Text::SlicedFiles),
-                &[
-                    "ctb", "cbddlp", "pm4u", "pm7", "pm7m", "pwsz", "pp1", "pp1m",
-                ],
+                lumislice_fileformats::inspect::SLICED_FILE_EXTENSIONS,
             )
             .pick_file();
         let Some(path) = path else {

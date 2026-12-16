@@ -204,9 +204,9 @@ fn svg_document(job: &PrintJob) -> Result<String> {
     svg.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     svg.push_str("<svg version=\"1.1\" xmlns=\"http://www.w3.org/2000/svg\">\n");
     let volume = resin_estimates(job).0;
-    let _ = write!(
+    let _ = writeln!(
         svg,
-        "<printparams machinename=\"{}\" materialname=\"Unknown\" layerheight=\"{}\" volume=\"{}\" layercount=\"{}\" lightintensity=\"{}\" resolutionx=\"{}\" resolutiony=\"{}\" displaywidth=\"{}\" displayheight=\"{}\" machinez=\"{}\">\n",
+        "<printparams machinename=\"{}\" materialname=\"Unknown\" layerheight=\"{}\" volume=\"{}\" layercount=\"{}\" lightintensity=\"{}\" resolutionx=\"{}\" resolutiony=\"{}\" displaywidth=\"{}\" displayheight=\"{}\" machinez=\"{}\">",
         xml_escape(&job.machine_name),
         job.layer_height_mm,
         volume,
@@ -218,15 +218,15 @@ fn svg_document(job: &PrintJob) -> Result<String> {
         job.display_mm.1,
         job.machine_z_mm
     );
-    let _ = write!(
+    let _ = writeln!(
         svg,
-        "<projectiontime attachlayer=\"{}\" buildinlayer=\"{}\" attachtime=\"{}\" basetime=\"{}\" />\n",
+        "<projectiontime attachlayer=\"{}\" buildinlayer=\"{}\" attachtime=\"{}\" basetime=\"{}\" />",
         job.bottom_layers, job.transition_layers, job.bottom.exposure_s, job.normal.exposure_s
     );
     svg.push_str("<projectionadjust x=\"100\" y=\"100\" />\n");
-    let _ = write!(
+    let _ = writeln!(
         svg,
-        "<printrange minx=\"{}\" miny=\"{}\" minz=\"0\" maxx=\"{}\" maxy=\"{}\" maxz=\"{}\" />\n",
+        "<printrange minx=\"{}\" miny=\"{}\" minz=\"0\" maxx=\"{}\" maxy=\"{}\" maxz=\"{}\" />",
         -job.display_mm.0 / 2.0,
         -job.display_mm.1 / 2.0,
         job.display_mm.0 / 2.0,
@@ -235,12 +235,12 @@ fn svg_document(job: &PrintJob) -> Result<String> {
     );
     svg.push_str("</printparams>\n<g id=\"background\" area=\"0\" perimeter=\"0\">\n</g>\n");
     for (index, layer) in job.layers.iter().enumerate() {
-        let _ = write!(svg, "<g id=\"layer-{index}\" area=\"0\" perimeter=\"0\">\n");
+        let _ = writeln!(svg, "<g id=\"layer-{index}\" area=\"0\" perimeter=\"0\">");
         let path = layer_path(&layer.image, job.resolution, job.display_mm);
         if !path.is_empty() {
-            let _ = write!(
+            let _ = writeln!(
                 svg,
-                "<path d=\"{}\" style=\"fill:white\" fill-rule=\"evenodd\" />\n",
+                "<path d=\"{}\" style=\"fill:white\" fill-rule=\"evenodd\" />",
                 path
             );
         }
@@ -976,7 +976,7 @@ mod tests {
             pixels: pixels.into(),
         };
         assert_eq!(image.nonzero(), 12);
-        assert_eq!(image.pixels[1 * 4 + 1], 0);
+        assert_eq!(image.pixels[5], 0);
         assert_eq!(image.pixels[0], 255);
     }
 
