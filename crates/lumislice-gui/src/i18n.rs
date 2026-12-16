@@ -1113,7 +1113,7 @@ impl Text {
             Self::LightingIntensity => "Интенсивность света",
             Self::ResetViewportSettings => "Сбросить настройки 3D-вида",
             Self::ResetViewportSettingsHint => {
-                "Восстановить исходные цвета, сетку и освещение темы Маракуя"
+                "Восстановить исходные цвета, сетку и освещение темы «Тёмный уголь»"
             }
             Self::BestOrientation => "Автоориентация",
             Self::BestOrientationHint => "Уменьшить площадь нависаний и необходимое число поддержек",
@@ -1363,7 +1363,7 @@ impl Text {
             Self::UnsupportedExportHint => "Экспорт в формат выбранного принтера пока не поддерживается",
             Self::About => "О программе",
             Self::AboutHint => "Показать название и версию приложения",
-            Self::Theme => "Маракуя",
+            Self::Theme => "Тёмный уголь",
             Self::LanguageHint => "Переключить язык интерфейса",
             Self::ResetView => "Сбросить вид",
             Self::ResetViewHint => "Вернуть исходный ракурс и масштаб вида",
@@ -1658,7 +1658,7 @@ impl Text {
             Self::LightingIntensity => "Lighting intensity",
             Self::ResetViewportSettings => "Reset viewport settings",
             Self::ResetViewportSettingsHint => {
-                "Restore the default Passion Fruit viewport colors, grid and lighting"
+                "Restore the default Dark Charcoal viewport colors, grid and lighting"
             }
             Self::BestOrientation => "Auto-orient",
             Self::BestOrientationHint => "Reduce overhang area and the number of supports required",
@@ -1906,7 +1906,7 @@ impl Text {
             Self::UnsupportedExportHint => "Export to the selected printer's format is not supported yet",
             Self::About => "About",
             Self::AboutHint => "Show the application name and version",
-            Self::Theme => "Passion Fruit",
+            Self::Theme => "Dark Charcoal",
             Self::LanguageHint => "Switch the interface language",
             Self::ResetView => "Reset view",
             Self::ResetViewHint => "Restore the default camera angle and view scale",
