@@ -23,6 +23,7 @@ pub mod photons;
 pub mod phz;
 pub mod profile;
 pub mod prz;
+pub mod qdt;
 pub mod qdx;
 pub mod rle;
 pub mod svgx;

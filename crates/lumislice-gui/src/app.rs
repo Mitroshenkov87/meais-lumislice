@@ -13,8 +13,7 @@ use crate::platform::{Platform, PlatformId, PlatformRevision, Platforms, SliceCo
 use crate::print_settings::{LayerEdit, PrintSettings, ProjectPrintProfile, VariableLayerHeight};
 use crate::scene::{ModelId, Scene, SceneModel, SupportOrigin};
 use crate::tools::{
-    Command, ToolbarTool, ViewMode, WorkspaceTab, TOOLBAR_GROUPS, TOOLBAR_GROUP_SIZES,
-    VIEWPORT_TOOLS,
+    tool_is_visible, Command, ToolbarTool, ViewMode, WorkspaceTab, TOOLBAR_GROUPS, VIEWPORT_TOOLS,
 };
 use crate::viewport::SupportSelection;
 use crate::{branding, custom_printer, custom_resin, engine, icons, layout, theme, viewport};
@@ -99,6 +98,7 @@ enum WorkerResult {
         revision: u64,
     },
     ThicknessChecked {
+        id: ModelId,
         report: lumislice_mesh_ops::ThicknessReport,
     },
     Prepared {
@@ -231,6 +231,8 @@ pub struct LumisliceApp {
     thickness_threshold: f32,
     mesh_report: Option<lumislice_mesh_ops::MeshReport>,
     thickness_report: Option<lumislice_mesh_ops::ThicknessReport>,
+    thickness_model: Option<ModelId>,
+    thickness_heatmap: Option<Arc<crate::analysis::ThicknessHeatMap>>,
     collision_report: Option<crate::collision::CollisionReport>,
     collision_highlights: Arc<crate::collision::CollisionHighlightMap>,
     measurement: crate::measurement::Measurement,
@@ -241,6 +243,7 @@ pub struct LumisliceApp {
     drain_direction: [f32; 3],
     drain_length: f32,
     drain_placement: bool,
+    base_face_placement: bool,
     support_level: SupportLevel,
     support_authoring: viewport::SupportAuthoringMode,
     support_symmetry: Option<lumislice_supports::SymmetryAxis>,
@@ -534,6 +537,8 @@ impl LumisliceApp {
             thickness_threshold: 1.0,
             mesh_report: None,
             thickness_report: None,
+            thickness_model: None,
+            thickness_heatmap: None,
             collision_report: None,
             collision_highlights: Arc::new(crate::collision::CollisionHighlightMap::new()),
             measurement: crate::measurement::Measurement::default(),
@@ -544,6 +549,7 @@ impl LumisliceApp {
             drain_direction: [1.0, 0.0, 0.0],
             drain_length: 10.0,
             drain_placement: false,
+            base_face_placement: false,
             support_level: preferences
                 .support_level
                 .parse()
@@ -664,6 +670,7 @@ impl LumisliceApp {
                 self.view_mode = ViewMode::Layers;
                 self.manual_supports = false;
                 self.drain_placement = false;
+                self.base_face_placement = false;
                 self.measurement.set_kind(None);
             }
         }
@@ -858,6 +865,8 @@ impl LumisliceApp {
         self.two_point_start = None;
         self.mesh_report = None;
         self.thickness_report = None;
+        self.thickness_model = None;
+        self.thickness_heatmap = None;
         self.transform_edit_active = false;
         self.out_of_bounds = self
             .scene
@@ -1025,6 +1034,8 @@ impl LumisliceApp {
             .scene
             .out_of_bounds_model_ids(self.machine_profile().build_volume_mm());
         self.collision_report = None;
+        self.thickness_model = None;
+        self.thickness_heatmap = None;
         self.collision_highlights = Arc::new(crate::collision::CollisionHighlightMap::new());
         self.measurement.clear();
         self.invalidate_highlights();
@@ -1504,6 +1515,7 @@ impl LumisliceApp {
             Command::ManualSupports => {
                 self.manual_supports = !self.manual_supports;
                 self.drain_placement = false;
+                self.base_face_placement = false;
                 self.measurement.set_kind(None);
                 self.selected_support = None;
                 self.two_point_start = None;
@@ -1682,6 +1694,10 @@ impl LumisliceApp {
             return;
         };
         let id = model.id;
+        if operation == Operation::Thickness {
+            self.thickness_model = None;
+            self.thickness_heatmap = None;
+        }
         let mesh = match operation {
             Operation::Hollow => model.preparation_base_mesh.as_ref().clone(),
             Operation::DrainManual if model.hollowing_recipe.is_some() => {
@@ -1775,7 +1791,7 @@ impl LumisliceApp {
                         ..Default::default()
                     },
                 )
-                .map(|report| WorkerResult::ThicknessChecked { report }),
+                .map(|report| WorkerResult::ThicknessChecked { id, report }),
                 Operation::Prepare => engine::prepare_model(
                     &mesh,
                     lumislice_mesh_ops::PrepOptions {
@@ -2533,13 +2549,19 @@ impl LumisliceApp {
                     self.status_is_error = false;
                 }
             }
-            WorkerResult::ThicknessChecked { report } => {
+            WorkerResult::ThicknessChecked { id, report } => {
                 self.status = format!(
                     "{}: {}",
                     self.t(Text::ThicknessDone),
                     report.violation_count
                 );
                 self.status_is_error = false;
+                self.thickness_model = Some(id);
+                self.thickness_heatmap = Some(Arc::new(crate::analysis::ThicknessHeatMap::new(
+                    id,
+                    &report,
+                    self.thickness_threshold,
+                )));
                 self.thickness_report = Some(report);
             }
             WorkerResult::Prepared { id, mesh, report } => {
@@ -2734,35 +2756,40 @@ impl LumisliceApp {
         ctx.request_repaint_after(Duration::from_millis(16));
     }
 
-    fn workspace_tabs(&mut self, ui: &mut egui::Ui) {
-        let mut selected = None;
-        layout::workspace_tabs().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let tabs_width = 3.0 * 120.0 + 2.0 * 8.0;
-                ui.add_space(((ui.available_width() - tabs_width) * 0.5).max(0.0));
-                for tab in WorkspaceTab::ALL {
-                    let text = RichText::new(self.t(tab.label()))
-                        .size(14.0)
-                        .color(theme::TEXT)
-                        .strong();
-                    let response = if self.workspace_tab == tab {
-                        theme::selected_button(ui, text, true, Some(egui::vec2(120.0, 30.0)))
-                    } else {
-                        theme::secondary_button(ui, text, true, Some(egui::vec2(120.0, 30.0)))
-                    };
-                    if response.clicked() {
-                        selected = Some(tab);
-                    }
-                }
-            });
-        });
-        if let Some(tab) = selected {
-            self.set_workspace_tab(tab);
+    fn workspace_tab_button(&self, ui: &mut egui::Ui, tab: WorkspaceTab) -> Option<WorkspaceTab> {
+        let active = self.workspace_tab == tab;
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(136.0, 32.0), egui::Sense::click());
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.hovered() {
+            ui.painter().rect_filled(rect, 3.0, theme::PANEL_ALT);
         }
+        let color = if active { theme::ACCENT } else { theme::TEXT };
+        let icon_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 18.0, rect.center().y - 1.0),
+            egui::vec2(18.0, 18.0),
+        );
+        icons::paint_workspace(ui.painter(), tab, icon_rect, color);
+        ui.painter().text(
+            egui::pos2(rect.left() + 34.0, rect.center().y - 1.0),
+            egui::Align2::LEFT_CENTER,
+            self.t(tab.label()),
+            egui::FontId::proportional(13.0),
+            color,
+        );
+        if active {
+            ui.painter().line_segment(
+                [
+                    egui::pos2(rect.left() + 8.0, rect.bottom() - 1.0),
+                    egui::pos2(rect.right() - 8.0, rect.bottom() - 1.0),
+                ],
+                egui::Stroke::new(2.0, theme::ACCENT),
+            );
+        }
+        response.clicked().then_some(tab)
     }
 
-    fn platform_tabs(&mut self, ui: &mut egui::Ui) {
+    fn platform_menu(&mut self, ui: &mut egui::Ui) {
         let idle = self.busy.is_none() && !self.generation.is_active();
         let can_switch = !self.generation.is_active()
             && (self.busy.is_none() || self.busy == Some(Operation::Slice));
@@ -2777,9 +2804,11 @@ impl LumisliceApp {
         let mut duplicate = false;
         let mut rename = false;
         let mut delete = false;
-        layout::platform_tabs().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(self.t(Text::Platforms)).color(theme::MUTED));
+        let active_name = self.platforms.active().name.clone();
+        egui::ComboBox::from_id_salt("platform-menu")
+            .selected_text(active_name)
+            .width(140.0)
+            .show_ui(ui, |ui| {
                 for (id, name) in platforms {
                     let response = ui.add_enabled(
                         can_switch,
@@ -2790,49 +2819,42 @@ impl LumisliceApp {
                     );
                     if response.clicked() {
                         switch = Some(id);
-                    }
-                    if idle && response.double_clicked() {
-                        rename = true;
+                        ui.close();
                     }
                 }
+                ui.separator();
                 if ui
-                    .add_enabled(idle, egui::Button::new("+"))
-                    .on_hover_text(self.t(Text::AddPlatform))
+                    .add_enabled(idle, egui::Button::new(self.t(Text::AddPlatform)))
                     .clicked()
                 {
                     add = true;
+                    ui.close();
                 }
-                ui.separator();
-                ui.menu_button(RichText::new("...").size(14.0), |ui| {
-                    if ui
-                        .add_enabled(idle, egui::Button::new(self.t(Text::DuplicatePlatform)))
-                        .clicked()
-                    {
-                        duplicate = true;
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(idle, egui::Button::new(self.t(Text::RenamePlatform)))
-                        .clicked()
-                    {
-                        rename = true;
-                        ui.close();
-                    }
-                    if ui
-                        .add_enabled(
-                            idle && self.platforms.len() > 1,
-                            egui::Button::new(self.t(Text::DeletePlatform)),
-                        )
-                        .clicked()
-                    {
-                        delete = true;
-                        ui.close();
-                    }
-                })
-                .response
-                .on_hover_text(self.t(Text::Overflow));
+                if ui
+                    .add_enabled(idle, egui::Button::new(self.t(Text::DuplicatePlatform)))
+                    .clicked()
+                {
+                    duplicate = true;
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(idle, egui::Button::new(self.t(Text::RenamePlatform)))
+                    .clicked()
+                {
+                    rename = true;
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        idle && self.platforms.len() > 1,
+                        egui::Button::new(self.t(Text::DeletePlatform)),
+                    )
+                    .clicked()
+                {
+                    delete = true;
+                    ui.close();
+                }
             });
-        });
         if let Some(id) = switch {
             self.switch_platform(id);
         }
@@ -3126,6 +3148,16 @@ impl LumisliceApp {
                         ui.close();
                     }
                 });
+                ui.separator();
+                let mut selected_workspace = None;
+                for tab in WorkspaceTab::ALL {
+                    if let Some(selected) = self.workspace_tab_button(ui, tab) {
+                        selected_workspace = Some(selected);
+                    }
+                }
+                if let Some(tab) = selected_workspace {
+                    self.set_workspace_tab(tab);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(crate::branding::display_version()).color(theme::MUTED));
                     ui.label(RichText::new(self.t(Text::Theme)).color(theme::MUTED));
@@ -3185,11 +3217,20 @@ impl LumisliceApp {
         layout::toolbar().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let visible =
-                    layout::visible_toolbar_groups(ui.available_width(), TOOLBAR_GROUP_SIZES);
+                if self.workspace_tab == WorkspaceTab::Prepare {
+                    self.platform_menu(ui);
+                    ui.separator();
+                }
+                let group_sizes = TOOLBAR_GROUPS.map(|tools| {
+                    tools
+                        .iter()
+                        .filter(|tool| tool_is_visible(**tool, self.workspace_tab))
+                        .count()
+                });
+                let visible = layout::visible_toolbar_groups(ui.available_width(), group_sizes);
                 let mut first_group = true;
                 for (group, tools) in TOOLBAR_GROUPS.into_iter().enumerate() {
-                    if !visible[group] {
+                    if !visible[group] || group_sizes[group] == 0 {
                         continue;
                     }
                     if !first_group {
@@ -3197,7 +3238,9 @@ impl LumisliceApp {
                     }
                     first_group = false;
                     for tool in tools {
-                        self.toolbar_button(ui, &ctx, *tool);
+                        if tool_is_visible(*tool, self.workspace_tab) {
+                            self.toolbar_button(ui, &ctx, *tool);
+                        }
                     }
                 }
                 if visible.contains(&false) {
@@ -3206,10 +3249,13 @@ impl LumisliceApp {
                     }
                     ui.menu_button(RichText::new("...").size(14.0), |ui| {
                         for (group, tools) in TOOLBAR_GROUPS.into_iter().enumerate() {
-                            if visible[group] {
+                            if visible[group] || group_sizes[group] == 0 {
                                 continue;
                             }
                             for tool in tools {
+                                if !tool_is_visible(*tool, self.workspace_tab) {
+                                    continue;
+                                }
                                 let hint = self.command_hint(tool.command(), tool.hint());
                                 let response = ui
                                     .add_enabled(
@@ -4135,6 +4181,21 @@ impl LumisliceApp {
                     }
                 }
             });
+            if theme::secondary_button(
+                ui,
+                self.t(Text::SelectBaseFace),
+                true,
+                Some(egui::vec2(ui.available_width(), 26.0)),
+            )
+            .on_hover_text(self.t(Text::SelectBaseFaceHint))
+            .clicked()
+            {
+                self.base_face_placement = true;
+                self.drain_placement = false;
+                self.manual_supports = false;
+                self.measurement.set_kind(None);
+                self.set_workspace_tab(WorkspaceTab::Prepare);
+            }
         });
         if let Some(axis) = mirror_axis {
             self.mirror_selected(axis);
@@ -5567,6 +5628,28 @@ impl LumisliceApp {
                 report.non_manifold_edge_count
             ));
         }
+        let mut heatmap_enabled = self.thickness_heatmap.is_some();
+        if ui
+            .add_enabled(
+                self.thickness_model.is_some(),
+                egui::Checkbox::new(&mut heatmap_enabled, self.t(Text::ThicknessHeatMap)),
+            )
+            .changed()
+        {
+            self.thickness_heatmap = if heatmap_enabled {
+                self.thickness_model
+                    .zip(self.thickness_report.as_ref())
+                    .map(|(id, report)| {
+                        Arc::new(crate::analysis::ThicknessHeatMap::new(
+                            id,
+                            report,
+                            self.thickness_threshold,
+                        ))
+                    })
+            } else {
+                None
+            };
+        }
         if let Some(report) = &self.thickness_report {
             ui.label(format!(
                 "{}: {}",
@@ -5713,6 +5796,7 @@ impl LumisliceApp {
         .clicked()
         {
             self.drain_placement = true;
+            self.base_face_placement = false;
             self.manual_supports = false;
             self.measurement.set_kind(Some(MeasurementKind::PointPoint));
             self.set_workspace_tab(WorkspaceTab::Prepare);
@@ -6258,6 +6342,7 @@ impl LumisliceApp {
         });
         if kind != previous_kind {
             self.drain_placement = false;
+            self.base_face_placement = false;
             self.measurement.set_kind(kind);
             if kind.is_some() {
                 self.manual_supports = false;
@@ -6969,6 +7054,47 @@ impl LumisliceApp {
                                         .range(0..=64),
                                 );
                             }
+                            if matches!(self.layer_view.tool, LayerTool::Brush | LayerTool::Erase) {
+                                let was_enabled = self.layer_view.stroke_replay;
+                                let replay_label = self.t(Text::LayerStrokeReplay);
+                                if ui
+                                    .checkbox(&mut self.layer_view.stroke_replay, replay_label)
+                                    .changed()
+                                    && !was_enabled
+                                {
+                                    self.layer_view.stroke_from = layer as u32 + 1;
+                                    self.layer_view.stroke_to = layer as u32 + 1;
+                                }
+                                if self.layer_view.stroke_replay {
+                                    ui.label(self.t(Text::LayerStrokeRange));
+                                    let layer_count =
+                                        self.job.as_ref().map_or(1, |job| job.layers.len()) as u32;
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut self.layer_view.stroke_from)
+                                                .range(1..=layer_count),
+                                        )
+                                        .changed()
+                                    {
+                                        self.layer_view.stroke_to = self
+                                            .layer_view
+                                            .stroke_to
+                                            .max(self.layer_view.stroke_from);
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut self.layer_view.stroke_to)
+                                                .range(1..=layer_count),
+                                        )
+                                        .changed()
+                                    {
+                                        self.layer_view.stroke_from = self
+                                            .layer_view
+                                            .stroke_from
+                                            .min(self.layer_view.stroke_to);
+                                    }
+                                }
+                            }
                             if matches!(
                                 self.layer_view.tool,
                                 LayerTool::Brush
@@ -7187,10 +7313,7 @@ impl LumisliceApp {
         }
         if response.drag_stopped_by(egui::PointerButton::Primary) && self.layer_editor.is_drawing()
         {
-            let job = Arc::make_mut(self.job.as_mut().unwrap());
-            if self.layer_editor.end_stroke(job) {
-                self.finish_layer_edit(Text::LayerEditDone);
-            }
+            self.finish_layer_stroke();
         }
         if response.clicked_by(egui::PointerButton::Primary) && !self.layer_editor.is_drawing() {
             if let Some(point) = response
@@ -7219,14 +7342,34 @@ impl LumisliceApp {
                     _ => self
                         .layer_editor
                         .begin_stroke(job, layer, point, radius, value),
-                }
-                .map(|_| self.layer_editor.end_stroke(job));
+                };
                 match result {
-                    Ok(true) => self.finish_layer_edit(Text::LayerEditDone),
-                    Ok(false) => {}
+                    Ok(_) => self.finish_layer_stroke(),
                     Err(error) => self.set_error(error),
                 }
             }
+        }
+    }
+
+    fn finish_layer_stroke(&mut self) {
+        let (from, to) = if self.layer_view.stroke_replay {
+            (
+                self.layer_view.stroke_from.saturating_sub(1) as usize,
+                self.layer_view.stroke_to.saturating_sub(1) as usize,
+            )
+        } else {
+            let layer = self
+                .job
+                .as_ref()
+                .and_then(|job| self.layer_selection.index(job.layers.len()))
+                .unwrap_or(0);
+            (layer, layer)
+        };
+        let job = Arc::make_mut(self.job.as_mut().unwrap());
+        match self.layer_editor.end_stroke_range(job, from, to) {
+            Ok(true) => self.finish_layer_edit(Text::LayerEditDone),
+            Ok(false) => {}
+            Err(error) => self.set_error(error),
         }
     }
 
@@ -7426,7 +7569,7 @@ impl LumisliceApp {
         ];
         painter.add(egui::Shape::convex_polygon(
             quad,
-            egui::Color32::from_rgba_unmultiplied(0xC7, 0xA2, 0x4C, 70),
+            egui::Color32::from_rgba_unmultiplied(0xD9, 0xA4, 0x41, 70),
             egui::Stroke::new(1.5, theme::ACCENT),
         ));
     }
@@ -8007,8 +8150,6 @@ impl eframe::App for LumisliceApp {
         self.update_window_title(ui.ctx());
         self.ensure_overhang_detection(ui.ctx());
         self.menu_bar(ui);
-        self.workspace_tabs(ui);
-        self.platform_tabs(ui);
         self.toolbar(ui);
         layout::status_bar().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -8090,10 +8231,13 @@ impl eframe::App for LumisliceApp {
                             collision_highlights: &self.collision_highlights,
                             measurement: &self.measurement,
                             settings: &self.view_settings,
+                            select_base_face: self.base_face_placement,
+                            thickness_heatmap: &self.thickness_heatmap,
                         },
                     );
                     if self.busy.is_some() {
                         event.transform = None;
+                        event.base_face_hit = None;
                         event.support_added = None;
                         event.support_stroke.clear();
                         event.support_marker_clicked = None;
@@ -8102,6 +8246,21 @@ impl eframe::App for LumisliceApp {
                     }
                     if let Some(selection) = event.support_selected {
                         self.selected_support = Some(selection);
+                    }
+                    if let Some(hit) = event.base_face_hit {
+                        self.base_face_placement = false;
+                        self.select_model_with_modifiers(hit.model_id, false, false);
+                        match self
+                            .scene
+                            .place_face_on_plate(hit.model_id, hit.triangle_index)
+                        {
+                            Ok(_) => {
+                                self.invalidate_job();
+                                self.status = self.t(Text::BaseFacePlaced).to_owned();
+                                self.status_is_error = false;
+                            }
+                            Err(error) => self.set_error(error),
+                        }
                     }
                     if let Some(hit) = event.measurement_hit {
                         if self.drain_placement {

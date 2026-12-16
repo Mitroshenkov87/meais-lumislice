@@ -1,6 +1,6 @@
 use eframe::egui;
 use lumislice_core::{Layer, LayerImage, PrintJob};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 const MAX_UNDO_PER_LAYER: usize = 32;
 
@@ -44,6 +44,9 @@ pub struct LayerView {
     pub tool: LayerTool,
     pub brush_radius: u32,
     pub brush_value: u8,
+    pub stroke_replay: bool,
+    pub stroke_from: u32,
+    pub stroke_to: u32,
     pub reference_mode: ReferenceMode,
 }
 
@@ -56,6 +59,9 @@ impl Default for LayerView {
             tool: LayerTool::Inspect,
             brush_radius: 2,
             brush_value: 255,
+            stroke_replay: false,
+            stroke_from: 1,
+            stroke_to: 1,
             reference_mode: ReferenceMode::Off,
         }
     }
@@ -176,14 +182,20 @@ struct ActiveStroke {
     before: LayerImage,
     origin: [u32; 2],
     last: [u32; 2],
+    points: Vec<[u32; 2]>,
     radius: u32,
     value: u8,
     mode: StrokeMode,
 }
 
+#[derive(Debug)]
+struct LayerUndo {
+    before: Vec<(usize, LayerImage)>,
+}
+
 #[derive(Debug, Default)]
 pub struct LayerEditor {
-    undo: HashMap<usize, Vec<LayerImage>>,
+    undo: Vec<LayerUndo>,
     active: Option<ActiveStroke>,
 }
 
@@ -193,7 +205,28 @@ impl LayerEditor {
     }
 
     pub fn can_undo(&self, layer: usize) -> bool {
-        self.undo.get(&layer).is_some_and(|items| !items.is_empty())
+        self.active.is_none() && self.undo_index(layer).is_some()
+    }
+
+    fn undo_index(&self, layer: usize) -> Option<usize> {
+        let index = self
+            .undo
+            .iter()
+            .rposition(|action| action.before.iter().any(|(index, _)| *index == layer))?;
+        let action = &self.undo[index];
+        if action.before.len() > 1
+            && self.undo[index + 1..].iter().any(|later| {
+                later.before.iter().any(|(later_layer, _)| {
+                    action
+                        .before
+                        .iter()
+                        .any(|(action_layer, _)| action_layer == later_layer)
+                })
+            })
+        {
+            return None;
+        }
+        Some(index)
     }
 
     pub fn begin_stroke(
@@ -244,6 +277,7 @@ impl LayerEditor {
             before,
             origin: point,
             last: point,
+            points: vec![point],
             radius,
             value,
             mode,
@@ -267,23 +301,51 @@ impl LayerEditor {
             }
             StrokeMode::Shape(_) => false,
         };
-        self.active.as_mut().unwrap().last = point;
+        let active = self.active.as_mut().unwrap();
+        active.last = point;
+        if active.points.last() != Some(&point) {
+            active.points.push(point);
+        }
         Ok(changed)
     }
 
     pub fn end_stroke(&mut self, job: &mut PrintJob) -> bool {
-        let Some(active) = self.active.take() else {
+        let Some(layer) = self.active.as_ref().map(|active| active.layer) else {
             return false;
         };
-        let Some(layer) = job.layers.get_mut(active.layer) else {
-            return false;
+        self.end_stroke_range(job, layer, layer).unwrap_or(false)
+    }
+
+    pub fn end_stroke_range(
+        &mut self,
+        job: &mut PrintJob,
+        from_layer: usize,
+        to_layer: usize,
+    ) -> Result<bool, String> {
+        let Some(active) = self.active.as_ref() else {
+            return Ok(false);
         };
+        if from_layer > to_layer
+            || to_layer >= job.layers.len()
+            || active.layer < from_layer
+            || active.layer > to_layer
+        {
+            return Err("Stroke replay range is out of bounds".into());
+        }
+        if from_layer != to_layer && active.mode != StrokeMode::Freehand {
+            return Err("Only freehand strokes can be replayed across layers".into());
+        }
+        for layer in &job.layers[from_layer..=to_layer] {
+            layer.image.validate().map_err(|error| error.to_string())?;
+        }
+        let active = self.active.take().unwrap();
+        let current = &mut job.layers[active.layer];
         if let StrokeMode::Shape(shape) = active.mode {
-            layer.image = active.before.clone();
+            current.image = active.before.clone();
             match shape {
                 LayerShape::Line => {
                     paint_line(
-                        &mut layer.image,
+                        &mut current.image,
                         active.origin,
                         active.last,
                         active.radius,
@@ -292,7 +354,7 @@ impl LayerEditor {
                 }
                 LayerShape::Rectangle => {
                     paint_rectangle(
-                        &mut layer.image,
+                        &mut current.image,
                         active.origin,
                         active.last,
                         active.radius,
@@ -301,15 +363,45 @@ impl LayerEditor {
                 }
             }
         }
-        if layer.image.width == active.before.width
-            && layer.image.height == active.before.height
-            && layer.image.pixels == active.before.pixels
-        {
-            return false;
+        let current_changed = current.image.width == active.before.width
+            && current.image.height == active.before.height
+            && current.image.pixels != active.before.pixels;
+        let mut before_images = Vec::new();
+        if current_changed {
+            current.image.pixels.compress();
+            before_images.push((active.layer, active.before.clone()));
         }
-        layer.image.pixels.compress();
-        self.push_undo(active.layer, active.before);
-        true
+        if active.mode == StrokeMode::Freehand {
+            for layer_index in from_layer..=to_layer {
+                if layer_index == active.layer {
+                    continue;
+                }
+                let layer = &mut job.layers[layer_index];
+                let before = layer.image.clone();
+                let mut changed = false;
+                if let Some((first, rest)) = active.points.split_first() {
+                    changed |= stamp(&mut layer.image, *first, active.radius, active.value);
+                    let mut previous = *first;
+                    for &point in rest {
+                        changed |= paint_line(
+                            &mut layer.image,
+                            previous,
+                            point,
+                            active.radius,
+                            active.value,
+                        );
+                        previous = point;
+                    }
+                }
+                if changed {
+                    layer.image.pixels.compress();
+                    before_images.push((layer_index, before));
+                }
+            }
+        }
+        let changed = !before_images.is_empty();
+        self.push_undo_action(before_images);
+        Ok(changed)
     }
 
     pub fn fill(
@@ -377,22 +469,49 @@ impl LayerEditor {
         if self.active.is_some() {
             return false;
         }
-        let Some(before) = self.undo.get_mut(&layer).and_then(Vec::pop) else {
+        let Some(index) = self.undo_index(layer) else {
             return false;
         };
-        let Some(target) = job.layers.get_mut(layer) else {
+        if self.undo[index]
+            .before
+            .iter()
+            .any(|(layer, _)| *layer >= job.layers.len())
+        {
             return false;
-        };
-        target.image = before;
+        }
+        let action = self.undo.remove(index);
+        for (layer, before) in action.before {
+            job.layers[layer].image = before;
+        }
         true
     }
 
     fn push_undo(&mut self, layer: usize, before: LayerImage) {
-        let history = self.undo.entry(layer).or_default();
-        if history.len() == MAX_UNDO_PER_LAYER {
-            history.remove(0);
+        self.push_undo_action(vec![(layer, before)]);
+    }
+
+    fn push_undo_action(&mut self, before: Vec<(usize, LayerImage)>) {
+        if before.is_empty() {
+            return;
         }
-        history.push(before);
+        let layers: Vec<_> = before.iter().map(|(layer, _)| *layer).collect();
+        self.undo.push(LayerUndo { before });
+        for layer in layers {
+            while self
+                .undo
+                .iter()
+                .filter(|action| action.before.iter().any(|(index, _)| *index == layer))
+                .count()
+                > MAX_UNDO_PER_LAYER
+            {
+                let oldest = self
+                    .undo
+                    .iter()
+                    .position(|action| action.before.iter().any(|(index, _)| *index == layer))
+                    .unwrap();
+                self.undo.remove(oldest);
+            }
+        }
     }
 }
 
@@ -602,6 +721,35 @@ mod tests {
         assert_eq!(job.layers[0].image.nonzero(), 5);
         assert!(editor.undo(&mut job, 1));
         assert_eq!(job.layers[1].image.nonzero(), 10);
+    }
+
+    #[test]
+    fn freehand_replay_covers_an_inclusive_range_and_undoes_atomically() {
+        let mut job = job();
+        job.layers.push(Layer {
+            image: LayerImage::new(8, 6),
+            z_mm: 0.15,
+            params: LayerParams::default(),
+        });
+        let mut editor = LayerEditor::default();
+        editor.fill(&mut job, 2, [4, 4], 77).unwrap();
+        editor.begin_stroke(&mut job, 0, [1, 1], 0, 210).unwrap();
+        editor.continue_stroke(&mut job, [3, 1]).unwrap();
+        editor.continue_stroke(&mut job, [3, 3]).unwrap();
+        assert!(editor.end_stroke_range(&mut job, 0, 1).unwrap());
+        assert_eq!(job.layers[0].image.pixels, job.layers[1].image.pixels);
+        assert_eq!(job.layers[0].image.nonzero(), 5);
+        assert_eq!(job.layers[2].image.nonzero(), 48);
+
+        assert!(editor.can_undo(0));
+        assert!(editor.can_undo(1));
+        assert!(editor.undo(&mut job, 0));
+        assert_eq!(job.layers[0].image.nonzero(), 0);
+        assert_eq!(job.layers[1].image.nonzero(), 0);
+        assert_eq!(job.layers[2].image.nonzero(), 48);
+        assert!(!editor.can_undo(1));
+        assert!(editor.undo(&mut job, 2));
+        assert_eq!(job.layers[2].image.nonzero(), 0);
     }
 
     #[test]

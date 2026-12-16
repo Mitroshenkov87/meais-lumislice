@@ -1,6 +1,6 @@
 use crate::{
     anycubic, anycubic_binary, cbddlp, chitubox_zip, ctb, ctb_encrypted, cws, cxdlp, cxdlpv4, fdg,
-    fhd, goo, lgs, photon, photons, phz, prz, qdx, svgx, wow,
+    fhd, goo, lgs, photon, photons, phz, prz, qdt, qdx, svgx, wow,
 };
 use lumislice_core::{Error, PrintJob, Printer, Result};
 use std::path::Path;
@@ -9,7 +9,7 @@ pub const SLICED_FILE_EXTENSIONS: &[&str] = &[
     "ctb", "cbddlp", "pm4u", "pm7", "pm7m", "pwsz", "pp1", "pp1m", "dl2p", "pm3m", "pwmb", "pm3r",
     "pm3", "pm3n", "pm4n", "pwma", "pm5", "m5sp", "pm5s", "pwms", "pwmx", "pmx2", "px6s", "pwmo",
     "pwx", "pw0", "dlp", "pws", "pmsq", "pwc", "photon", "photons", "phz", "cxdlp", "cxdlpv4",
-    "cws", "goo", "prz", "fdg", "lgs", "lgs30", "lgs4k", "zip", "svgx", "wow", "fhd", "qdx",
+    "cws", "goo", "prz", "fdg", "lgs", "lgs30", "lgs4k", "zip", "svgx", "wow", "fhd", "qdx", "qdt",
 ];
 
 #[derive(Clone, Debug)]
@@ -96,6 +96,9 @@ pub fn read(data: &[u8]) -> Result<InspectedFile> {
         }
         _ if data.starts_with(&[0, 0, 0, 2, 0, 49]) => Ok(plain(photons::read(data)?, "photons")),
         _ if data.starts_with(svgx::IDENTIFIER) => Ok(plain(svgx::read(data)?, "svgx")),
+        _ if data.starts_with(b"JieHe,") && qdt::is_qdt(data) => {
+            Ok(plain(qdt::read(data)?, "qdt"))
+        }
         _ if data.starts_with(b"JieHe,") => Ok(plain(qdx::read(data)?, "qdx")),
         _ if data.starts_with(b"G21;\nG91;\nM17;\nM106 S0;\nG28 Z0;\n;W:1920;\n;H:1080;\n") => {
             Ok(plain(fhd::read(data)?, "fhd"))
@@ -225,7 +228,7 @@ mod tests {
             );
             assert!(is_supported_path(Path::new(&format!("job.{expected}"))));
         }
-        assert!(!is_supported_path(Path::new("job.qdt")));
+        assert!(is_supported_path(Path::new("job.qdt")));
         assert!(!is_supported_path(Path::new("job.slc")));
     }
 }

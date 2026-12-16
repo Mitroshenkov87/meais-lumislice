@@ -5,6 +5,34 @@ use std::collections::{BTreeMap, HashMap};
 
 pub type HighlightMap = BTreeMap<ModelId, Vec<FaceHighlight>>;
 
+#[derive(Clone, Debug)]
+pub struct ThicknessHeatMap {
+    pub model_id: ModelId,
+    pub threshold_mm: f32,
+    pub maximum_mm: f32,
+    pub face_thickness_mm: Vec<Option<[f32; 3]>>,
+}
+
+impl ThicknessHeatMap {
+    pub fn new(
+        model_id: ModelId,
+        report: &lumislice_mesh_ops::ThicknessReport,
+        threshold_mm: f32,
+    ) -> Self {
+        let maximum_mm = report
+            .p95_mm
+            .unwrap_or(threshold_mm * 2.0)
+            .max(threshold_mm * 2.0)
+            .max(threshold_mm + 0.001);
+        Self {
+            model_id,
+            threshold_mm,
+            maximum_mm,
+            face_thickness_mm: report.face_thickness_mm.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FaceHighlight {
     #[default]
