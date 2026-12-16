@@ -1,7 +1,9 @@
 #!/bin/bash
 # usage: screenshot-harness.sh <prefix> <model> "<steps>"
 # steps: m X Y | h X Y | d X1 Y1 X2 Y2 | r X Y DX DY | z X Y N |
-#        w N | s NAME | k KEY | t ASCII | u UTF-8 | f
+#        w N | s NAME | k KEY | kd KEY | ku KEY | t ASCII | u UTF-8 | f
+#        Z X Y N scrolls down; lowercase z scrolls up.
+#        P X1 Y1 X2 Y2 [X3 Y3 ...] drags a primary-button polyline.
 set -u
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=${REPO_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}
@@ -46,12 +48,26 @@ for step in "${ST[@]}"; do
         m) x mousemove "$2" "$3"; sleep 0.4; x click 1;;
         h) x mousemove "$2" "$3";;
         d) x mousemove "$2" "$3" mousedown 1; sleep 0.3; x mousemove "$4" "$5"; sleep 0.3; x mouseup 1;;
+        P)
+            shift 1
+            x mousemove "$1" "$2" mousedown 1
+            sleep 0.3
+            while [ "$#" -ge 4 ]; do
+                shift 2
+                x mousemove "$1" "$2"
+                sleep 0.3
+            done
+            x mouseup 1
+            ;;
         r) x mousemove "$2" "$3" mousedown 3; sleep 0.3; x mousemove_relative --sync -- "$4" "$5"; sleep 0.3; x mouseup 3;;
         z) x mousemove "$2" "$3"; for _ in $(seq "$4"); do x click 4; sleep 0.15; done;;
+        Z) x mousemove "$2" "$3"; for _ in $(seq "$4"); do x click 5; sleep 0.15; done;;
         w) sleep "$2";;
         s) ffmpeg -loglevel error -y -f x11grab -video_size 1280x800 -i "$D" -frames:v 1 "${PFX}-$2.png";;
         f) W=$(x search --onlyvisible --name Lumislice | head -1); x windowfocus "$W";;
         k) x key "$2";;
+        kd) x keydown "$2";;
+        ku) x keyup "$2";;
         t) x type --clearmodifiers --delay 80 -- "$2";;
         u) x type --clearmodifiers --delay 200 -- "${step#u }";;
         *) echo "unknown screenshot step: $step" >&2; exit 2;;
