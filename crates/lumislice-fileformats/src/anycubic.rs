@@ -170,10 +170,11 @@ fn settings_json(job: &PrintJob, suffix: &str) -> serde_json::Value {
                     "bottom_layer_count": job.bottom_layers,
                     "bottom_wait_time_before_cure": job.bottom.light_off_delay_s,
                     "bottom_exposure_time": job.bottom.exposure_s,
-                    "bottom_wait_time_after_cure": 0.0,
+                    "bottom_wait_time_after_cure": job.bottom.rest_before_lift_s,
+                    "bottom_wait_time_after_lift": job.bottom.rest_after_lift_s,
                     "bottom_exposure_time_dual": job.bottom.exposure_s,
                     "exposure_time": job.normal.exposure_s,
-                    "wait_time_after_cure": 0.0,
+                    "wait_time_after_cure": job.normal.rest_before_lift_s,
                     "gray_level": 0,
                     "wait_time_before_cure": job.normal.light_off_delay_s,
                     "use_individual_layer_para": 1,
@@ -182,8 +183,13 @@ fn settings_json(job: &PrintJob, suffix: &str) -> serde_json::Value {
                     "lift_height": job.normal.lift_height_mm,
                     "lift_speed": job.normal.lift_speed_mm_min / 60.0,
                     "zdown_speed": job.normal.retract_speed_mm_min / 60.0,
-                    "bottom_wait_time_after_lift": 0.0,
-                    "wait_time_after_lift": 0.0
+                    "wait_time_after_lift": job.normal.rest_after_lift_s,
+                    "light_pwm": job.normal.light_pwm,
+                    "bottom_light_pwm": job.bottom.light_pwm,
+                    "lift_height2": job.normal.lift_height_2_mm,
+                    "lift_speed2": job.normal.lift_speed_2_mm_min / 60.0,
+                    "retract_height2": job.normal.retract_height_2_mm,
+                    "retract_speed2": job.normal.retract_speed_2_mm_min / 60.0
                 }
             }],
             "active_resins": ["default_resin"],
@@ -198,13 +204,24 @@ fn layers_json(job: &PrintJob) -> serde_json::Value {
         .iter()
         .enumerate()
         .map(|(index, layer)| {
+            let previous_z = index
+                .checked_sub(1)
+                .map_or(0.0, |previous| job.layers[previous].z_mm);
             json!({
                 "exposure_time": layer.params.exposure_s,
                 "layer_index": index,
-                "layer_minheight": layer.z_mm - job.layer_height_mm,
-                "layer_thickness": job.layer_height_mm,
+                "layer_minheight": previous_z,
+                "layer_thickness": layer.height_mm(previous_z),
                 "zup_height": layer.params.lift_height_mm,
-                "zup_speed": layer.params.lift_speed_mm_min / 60.0
+                "zup_speed": layer.params.lift_speed_mm_min / 60.0,
+                "zup_height2": layer.params.lift_height_2_mm,
+                "zup_speed2": layer.params.lift_speed_2_mm_min / 60.0,
+                "zdown_height2": layer.params.retract_height_2_mm,
+                "zdown_speed2": layer.params.retract_speed_2_mm_min / 60.0,
+                "wait_time_after_cure": layer.params.rest_before_lift_s,
+                "wait_time_after_lift": layer.params.rest_after_lift_s,
+                "wait_time_before_cure": layer.params.light_off_delay_s,
+                "light_pwm": layer.params.light_pwm
             })
         })
         .collect();
@@ -296,6 +313,22 @@ pub fn read(data: &[u8]) -> Result<(PrintJob, String)> {
         lift_speed_mm_min: json_f32(&slice["lift_speed"], "lift_speed")? * 60.0,
         retract_speed_mm_min: json_f32(&slice["zdown_speed"], "zdown_speed")? * 60.0,
         light_off_delay_s: json_f32(&slice["wait_time_before_cure"], "wait_time_before_cure")?,
+        rest_before_lift_s: json_f32_or(
+            &slice["wait_time_after_cure"],
+            "wait_time_after_cure",
+            0.0,
+        )?,
+        rest_after_lift_s: json_f32_or(
+            &slice["wait_time_after_lift"],
+            "wait_time_after_lift",
+            0.0,
+        )?,
+        lift_height_2_mm: json_f32_or(&slice["lift_height2"], "lift_height2", 0.0)?,
+        lift_speed_2_mm_min: json_f32_or(&slice["lift_speed2"], "lift_speed2", 0.0)? * 60.0,
+        retract_height_2_mm: json_f32_or(&slice["retract_height2"], "retract_height2", 0.0)?,
+        retract_speed_2_mm_min: json_f32_or(&slice["retract_speed2"], "retract_speed2", 0.0)?
+            * 60.0,
+        light_pwm: json_u16_or(&slice["light_pwm"], "light_pwm", 255)?,
     };
     let bottom = LayerParams {
         exposure_s: json_f32(&slice["bottom_exposure_time"], "bottom_exposure_time")?,
@@ -303,6 +336,17 @@ pub fn read(data: &[u8]) -> Result<(PrintJob, String)> {
             &slice["bottom_wait_time_before_cure"],
             "bottom_wait_time_before_cure",
         )?,
+        rest_before_lift_s: json_f32_or(
+            &slice["bottom_wait_time_after_cure"],
+            "bottom_wait_time_after_cure",
+            0.0,
+        )?,
+        rest_after_lift_s: json_f32_or(
+            &slice["bottom_wait_time_after_lift"],
+            "bottom_wait_time_after_lift",
+            0.0,
+        )?,
+        light_pwm: json_u16_or(&slice["bottom_light_pwm"], "bottom_light_pwm", 255)?,
         ..normal
     };
     let parameters = controller["paras"]
@@ -331,6 +375,37 @@ pub fn read(data: &[u8]) -> Result<(PrintJob, String)> {
                 exposure_s: json_f32(&values["exposure_time"], "layer exposure_time")?,
                 lift_height_mm: json_f32(&values["zup_height"], "zup_height")?,
                 lift_speed_mm_min: json_f32(&values["zup_speed"], "zup_speed")? * 60.0,
+                rest_before_lift_s: json_f32_or(
+                    &values["wait_time_after_cure"],
+                    "wait_time_after_cure",
+                    normal.rest_before_lift_s,
+                )?,
+                rest_after_lift_s: json_f32_or(
+                    &values["wait_time_after_lift"],
+                    "wait_time_after_lift",
+                    normal.rest_after_lift_s,
+                )?,
+                lift_height_2_mm: json_f32_or(
+                    &values["zup_height2"],
+                    "zup_height2",
+                    normal.lift_height_2_mm,
+                )?,
+                lift_speed_2_mm_min: json_f32_or(
+                    &values["zup_speed2"],
+                    "zup_speed2",
+                    normal.lift_speed_2_mm_min / 60.0,
+                )? * 60.0,
+                retract_height_2_mm: json_f32_or(
+                    &values["zdown_height2"],
+                    "zdown_height2",
+                    normal.retract_height_2_mm,
+                )?,
+                retract_speed_2_mm_min: json_f32_or(
+                    &values["zdown_speed2"],
+                    "zdown_speed2",
+                    normal.retract_speed_2_mm_min / 60.0,
+                )? * 60.0,
+                light_pwm: json_u16_or(&values["light_pwm"], "light_pwm", normal.light_pwm)?,
                 ..normal
             },
         });
@@ -395,6 +470,24 @@ fn json_f32(value: &serde_json::Value, name: &str) -> Result<f32> {
         .as_f64()
         .ok_or_else(|| Error::Invalid(format!("invalid Anycubic {name}")))
         .and_then(|value| finite_f32(value, name))
+}
+
+fn json_f32_or(value: &serde_json::Value, name: &str, default: f32) -> Result<f32> {
+    if value.is_null() {
+        Ok(default)
+    } else {
+        json_f32(value, name)
+    }
+}
+
+fn json_u16_or(value: &serde_json::Value, name: &str, default: u16) -> Result<u16> {
+    if value.is_null() {
+        return Ok(default);
+    }
+    value
+        .as_u64()
+        .and_then(|value| u16::try_from(value).ok())
+        .ok_or_else(|| Error::Invalid(format!("invalid Anycubic {name}")))
 }
 
 fn finite_f32(value: f64, name: &str) -> Result<f32> {
@@ -488,6 +581,7 @@ mod tests {
             lift_speed_mm_min: 60.0,
             retract_speed_mm_min: 150.0,
             light_off_delay_s: 0.5,
+            ..LayerParams::default()
         };
         let bottom = LayerParams {
             exposure_s: 30.0,

@@ -38,7 +38,8 @@ fn bar_frame(vertical_margin: i8) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(8, vertical_margin))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct EditorPanels {
     pub right_open: bool,
     pub advanced_open: bool,

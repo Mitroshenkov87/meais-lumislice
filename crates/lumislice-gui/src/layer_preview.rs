@@ -101,6 +101,7 @@ mod tests {
                 lift_speed_mm_min: 60.0,
                 retract_speed_mm_min: 120.0,
                 light_off_delay_s: 0.0,
+                ..LayerParams::default()
             },
         }
     }

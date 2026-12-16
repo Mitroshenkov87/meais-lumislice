@@ -18,9 +18,12 @@ pub fn is_supported(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| {
-            ["stl", "3mf", "obj", "ply", "lmsproj"]
-                .iter()
-                .any(|supported| extension.eq_ignore_ascii_case(supported))
+            [
+                "stl", "3mf", "obj", "glb", "lmsproj", "ctb", "cbddlp", "pm4u", "pm7", "pm7m",
+                "pwsz", "pp1", "pp1m",
+            ]
+            .iter()
+            .any(|supported| extension.eq_ignore_ascii_case(supported))
         })
 }
 
@@ -38,29 +41,46 @@ pub fn config_dir() -> Option<PathBuf> {
 
 const PREFERENCES_FILE: &str = "preferences.toml";
 
-#[derive(Clone, Copy, Debug)]
-pub struct UiPreferences {
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Preferences {
     pub auto_orient_on_import: bool,
-    pub english: bool,
-    pub right_open: bool,
-    pub advanced_open: bool,
-    pub exact_values_open: bool,
+    pub language: crate::i18n::Language,
+    pub panels: crate::layout::EditorPanels,
+    pub printer_id: Option<String>,
+    pub resin_id: Option<String>,
+    pub print_settings: Option<crate::print_settings::PrintSettings>,
+    pub wall_thickness: f32,
+    pub drain: bool,
+    pub drain_diameter: f32,
+    pub support_level: String,
+    pub overhangs_enabled: bool,
+    pub overhang_angle_degrees: f32,
+    pub slice_active_only: bool,
 }
 
-impl Default for UiPreferences {
+impl Default for Preferences {
     fn default() -> Self {
         Self {
             auto_orient_on_import: true,
-            english: false,
-            right_open: true,
-            advanced_open: false,
-            exact_values_open: false,
+            language: crate::i18n::Language::default(),
+            panels: crate::layout::EditorPanels::default(),
+            printer_id: None,
+            resin_id: None,
+            print_settings: None,
+            wall_thickness: 2.0,
+            drain: true,
+            drain_diameter: 5.0,
+            support_level: "medium".into(),
+            overhangs_enabled: true,
+            overhang_angle_degrees: 45.0,
+            slice_active_only: false,
         }
     }
 }
 
-#[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
-struct Preferences {
+#[derive(Default, serde::Deserialize)]
+struct LegacyUiPreferences {
     auto_orient_on_import: Option<bool>,
     english: Option<bool>,
     right_open: Option<bool>,
@@ -68,51 +88,54 @@ struct Preferences {
     exact_values_open: Option<bool>,
 }
 
-fn load_preferences(config_dir: &Path) -> Preferences {
-    std::fs::read_to_string(config_dir.join(PREFERENCES_FILE))
+pub fn load_preferences(config_dir: &Path) -> Preferences {
+    let mut preferences = std::fs::read_to_string(config_dir.join(PREFERENCES_FILE))
         .ok()
-        .and_then(|text| toml::from_str::<Preferences>(&text).ok())
-        .unwrap_or_default()
-}
-
-pub fn load_ui_preferences(config_dir: &Path) -> UiPreferences {
-    let stored = load_preferences(config_dir);
-    let defaults = UiPreferences::default();
-    UiPreferences {
-        auto_orient_on_import: stored.auto_orient_on_import.unwrap_or(true),
-        english: stored.english.unwrap_or(defaults.english),
-        right_open: stored.right_open.unwrap_or(defaults.right_open),
-        advanced_open: stored.advanced_open.unwrap_or(defaults.advanced_open),
-        exact_values_open: stored
-            .exact_values_open
-            .unwrap_or(defaults.exact_values_open),
+        .map(|text| {
+            toml::from_str::<Preferences>(&text).unwrap_or_else(|_| {
+                let legacy = toml::from_str::<LegacyUiPreferences>(&text).unwrap_or_default();
+                Preferences {
+                    auto_orient_on_import: legacy.auto_orient_on_import.unwrap_or(true),
+                    language: if legacy.english.unwrap_or(false) {
+                        crate::i18n::Language::English
+                    } else {
+                        crate::i18n::Language::Russian
+                    },
+                    panels: crate::layout::EditorPanels {
+                        right_open: legacy.right_open.unwrap_or(true),
+                        advanced_open: legacy.advanced_open.unwrap_or(false),
+                        exact_values_open: legacy.exact_values_open.unwrap_or(false),
+                    },
+                    ..Preferences::default()
+                }
+            })
+        })
+        .unwrap_or_default();
+    if preferences
+        .print_settings
+        .as_ref()
+        .is_some_and(|settings| settings.validate().is_err())
+    {
+        preferences.print_settings = None;
     }
+    preferences
 }
 
-fn write_preferences(config_dir: &Path, preferences: &Preferences) -> Result<(), String> {
+pub fn save_preferences(config_dir: &Path, preferences: &Preferences) -> Result<(), String> {
     std::fs::create_dir_all(config_dir).map_err(|error| error.to_string())?;
-    let text = toml::to_string(preferences).map_err(|error| error.to_string())?;
+    let text = toml::to_string_pretty(preferences).map_err(|error| error.to_string())?;
     let path = config_dir.join(PREFERENCES_FILE);
     lumislice_mdl::util::atomic_write(&path, text.as_bytes()).map_err(|error| error.to_string())
 }
 
-pub fn save_ui_preferences(config_dir: &Path, ui: UiPreferences) -> Result<(), String> {
-    write_preferences(
-        config_dir,
-        &Preferences {
-            auto_orient_on_import: Some(ui.auto_orient_on_import),
-            english: Some(ui.english),
-            right_open: Some(ui.right_open),
-            advanced_open: Some(ui.advanced_open),
-            exact_values_open: Some(ui.exact_values_open),
-        },
-    )
+pub fn load_auto_orient_on_import(config_dir: &Path) -> bool {
+    load_preferences(config_dir).auto_orient_on_import
 }
 
 pub fn save_auto_orient_on_import(config_dir: &Path, enabled: bool) -> Result<(), String> {
     let mut preferences = load_preferences(config_dir);
-    preferences.auto_orient_on_import = Some(enabled);
-    write_preferences(config_dir, &preferences)
+    preferences.auto_orient_on_import = enabled;
+    save_preferences(config_dir, &preferences)
 }
 
 impl RecentFiles {
@@ -168,48 +191,92 @@ mod tests {
     fn auto_orient_preference_defaults_on_and_round_trips() {
         let dir = std::env::temp_dir().join(format!("lumislice-prefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(load_ui_preferences(&dir).auto_orient_on_import);
+        assert!(load_auto_orient_on_import(&dir));
         save_auto_orient_on_import(&dir, false).unwrap();
-        assert!(!load_ui_preferences(&dir).auto_orient_on_import);
+        assert!(!load_auto_orient_on_import(&dir));
         save_auto_orient_on_import(&dir, true).unwrap();
-        assert!(load_ui_preferences(&dir).auto_orient_on_import);
+        assert!(load_auto_orient_on_import(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn ui_preferences_round_trip_without_losing_auto_orient() {
+    fn legacy_ui_preferences_are_migrated() {
         let dir = std::env::temp_dir().join(format!(
-            "lumislice-ui-prefs-{}-{}",
+            "lumislice-legacy-prefs-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        save_auto_orient_on_import(&dir, false).unwrap();
-        save_ui_preferences(
-            &dir,
-            UiPreferences {
-                auto_orient_on_import: false,
-                english: true,
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(PREFERENCES_FILE),
+            "auto_orient_on_import = false\nenglish = true\nright_open = false\nadvanced_open = true\nexact_values_open = true\n",
+        )
+        .unwrap();
+        let loaded = load_preferences(&dir);
+        assert!(!loaded.auto_orient_on_import);
+        assert_eq!(loaded.language, crate::i18n::Language::English);
+        assert!(!loaded.panels.right_open);
+        assert!(loaded.panels.advanced_open);
+        assert!(loaded.panels.exact_values_open);
+        save_preferences(&dir, &loaded).unwrap();
+        assert_eq!(load_preferences(&dir), loaded);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn language_panels_and_print_preferences_round_trip_without_losing_auto_orient() {
+        let dir = std::env::temp_dir().join(format!(
+            "lumislice-full-prefs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let printer = lumislice_core::PrinterDatabase::built_in()
+            .unwrap()
+            .get("elegoo-mars-3-pro")
+            .unwrap()
+            .clone();
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.exposure_s = 4.25;
+        settings
+            .variable_layers
+            .push(crate::print_settings::VariableLayerHeight {
+                from_layer: 5,
+                layer_height_mm: 0.1,
+            });
+        let preferences = Preferences {
+            auto_orient_on_import: false,
+            language: crate::i18n::Language::English,
+            panels: crate::layout::EditorPanels {
                 right_open: false,
                 advanced_open: true,
                 exact_values_open: true,
             },
-        )
-        .unwrap();
-        let loaded = load_ui_preferences(&dir);
-        assert!(!loaded.auto_orient_on_import);
-        assert!(loaded.english);
-        assert!(!loaded.right_open);
-        assert!(loaded.advanced_open);
-        assert!(loaded.exact_values_open);
+            printer_id: Some(printer.id.clone()),
+            resin_id: Some("Custom resin".into()),
+            print_settings: Some(settings),
+            wall_thickness: 2.4,
+            drain: false,
+            drain_diameter: 4.5,
+            support_level: "light".into(),
+            overhangs_enabled: false,
+            overhang_angle_degrees: 55.0,
+            slice_active_only: true,
+        };
+        save_preferences(&dir, &preferences).unwrap();
+        assert_eq!(load_preferences(&dir), preferences);
         save_auto_orient_on_import(&dir, true).unwrap();
-        let loaded = load_ui_preferences(&dir);
-        assert!(loaded.auto_orient_on_import);
-        assert!(loaded.english);
-        assert!(!loaded.right_open);
-        let _ = std::fs::remove_dir_all(dir);
+        let restored = load_preferences(&dir);
+        assert!(restored.auto_orient_on_import);
+        assert_eq!(restored.language, crate::i18n::Language::English);
+        assert!(restored.panels.advanced_open);
+        assert_eq!(restored.print_settings.unwrap().exposure_s, 4.25);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -233,6 +300,14 @@ mod tests {
         let loaded = RecentFiles::load(&store);
         assert_eq!(loaded.paths(), recent.paths());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recent_extensions_cover_model_project_and_sliced_file_opening() {
+        for path in ["model.glb", "project.lmsproj", "job.ctb", "job.pm4u"] {
+            assert!(is_supported(Path::new(path)), "{path}");
+        }
+        assert!(!is_supported(Path::new("notes.txt")));
     }
 
     #[test]

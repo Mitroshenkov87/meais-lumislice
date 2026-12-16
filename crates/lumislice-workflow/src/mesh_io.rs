@@ -371,6 +371,19 @@ mod tests {
     }
 
     #[test]
+    fn loads_obj_geometry_through_the_shared_importer() {
+        let path =
+            std::env::temp_dir().join(format!("lumislice-shared-{}.obj", std::process::id()));
+        std::fs::write(&path, "v 0 0 0\nv 10 0 0\nv 0 10 10\nf 1 2 3\n").unwrap();
+        let mesh = load_model(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(mesh.tris.len(), 1);
+        assert_eq!(mesh.tris[0][0], [0.0, 0.0, 0.0]);
+        assert_eq!(mesh.tris[0][1], [10.0, 0.0, 0.0]);
+        assert_eq!(mesh.tris[0][2], [0.0, 10.0, 10.0]);
+    }
+
+    #[test]
     fn prepared_model_exports_round_trip_stl_obj_and_3mf() {
         let mesh = load_model(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/cube.stl"))
             .unwrap();

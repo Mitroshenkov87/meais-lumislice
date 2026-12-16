@@ -2722,9 +2722,8 @@ version = "10.11.0"
 dependencies = [
  "lumislice-core",
  "lumislice-fileformats",
- "lumislice-mesh-ops",
- "lumislice-slice",
  "lumislice-supports",
+ "lumislice-workflow",
  "zip 9.9.0",
 ]
 
@@ -2794,6 +2793,7 @@ dependencies = [
  "lumislice-mesh-ops",
  "lumislice-slice",
  "lumislice-supports",
+ "lumislice-workflow",
  "rfd",
  "serde",
  "serde_json",
@@ -2852,6 +2852,27 @@ dependencies = [
  "lumislice-slice",
  "manifold-rust",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "lumislice-workflow"
+version = "10.11.0"
+dependencies = [
+ "lumislice-core",
+ "lumislice-fileformats",
+ "lumislice-mdl",
+ "lumislice-mesh-ops",
+ "lumislice-slice",
+ "lumislice-supports",
+ "serde",
+ "serde_json",
+ "sha2",
+ "stl_io",
+ "thiserror 2.0.21",
+ "threemf",
+ "tobj",
+ "toml 0.8.23",
+ "zip 9.9.0",
 ]
 
 [[package]]

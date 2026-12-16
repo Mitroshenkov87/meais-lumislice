@@ -18,6 +18,7 @@ lumislice-mdl = { path = "../lumislice-mdl" }
 lumislice-mesh-ops = { path = "../lumislice-mesh-ops" }
 lumislice-slice = { path = "../lumislice-slice" }
 lumislice-supports = { path = "../lumislice-supports" }
+lumislice-workflow = { path = "../lumislice-workflow" }
 eframe.workspace = true
 egui-wgpu.workspace = true
 wgpu.workspace = true

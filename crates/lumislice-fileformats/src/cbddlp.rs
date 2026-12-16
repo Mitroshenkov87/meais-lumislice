@@ -196,6 +196,7 @@ pub fn read(data: &[u8]) -> Result<PrintJob> {
         lift_speed_mm_min: 0.0,
         retract_speed_mm_min: 0.0,
         light_off_delay_s: f32_at(data, 0x28)?,
+        ..LayerParams::default()
     };
     let bottom = LayerParams {
         exposure_s: f32_at(data, 0x24)?,
@@ -285,6 +286,7 @@ mod tests {
             lift_speed_mm_min: 60.0,
             retract_speed_mm_min: 150.0,
             light_off_delay_s: 0.5,
+            ..LayerParams::default()
         };
         let mut img = LayerImage::new(64, 64);
         for y in 20..40 {

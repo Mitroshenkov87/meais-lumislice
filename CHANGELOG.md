@@ -8,15 +8,26 @@ All notable changes to Lumislice are recorded here.
 
 - Add the evidence-mapped `docs/chitubox-gui-parity.md` checklist with concrete GUI locations, workflow status and remaining feature gaps.
 - Add undoable X/Y/Z mirroring with numeric negative scale, correct winding, reflected support positions and mirror-preserving gizmo scaling.
-- Add persistent custom resin profiles containing the complete exposure, layer, motion, material-cost and currency settings, with save, select and delete actions.
+- Reconcile custom resins in `lumislice-workflow`: the GUI editor saves complete exposure, layer, motion, material-cost and currency settings, with rename, select and delete actions; legacy M6/M8 files load through the same library and shared headless path.
 - Expose bottom-layer lift height, lift speed and retract speed in the print-settings GUI.
-- Persist interface language and editor panel preferences. Unsupported printer formats now show their blocked extension before slicing and disable the Slice action.
+- Migrate earlier M8 preferences into the expanded persistent language, panel, printer/resin and workflow settings. Unsupported printer formats show their blocked extension before slicing and disable the Slice action.
+### Print and workflow parity
+
+- Added persistent custom resin profiles and an editor for exposure, motion, density, and material cost.
+- Language, panel layout, printer/resin selection, print settings, hollowing, supports, and analysis preferences now persist across restarts.
+- Anti-aliasing level now controls a real subpixel sampling grid and produces matching grayscale output in the GUI and both headless front ends. CBDDLP remains limited to AA level 1 and reports unsupported advanced motion instead of dropping it.
+- Added signed XY compensation and configurable erode/dilate morphology. These settings are saved in projects, exposed by the GUI and both headless front ends, and applied consistently to sliced layers and estimates.
+- Added variable layer heights, per-layer exposure/PWM edits, light PWM, rest delays, and two-stage motion. These settings reach sliced layers, print estimates, CTB v4/v5, and Anycubic archive output.
+- Added exposure calibration job generation with per-exposure native files and a JSON manifest.
+- Added an explicit HTTP JSON v1 printer interface with discovery, upload, and monitoring, available only for declared compatible printers. Local protocol mocks cover the network behavior; physical-printer validation remains a release gate.
+- Extracted a shared headless workflow crate. The standalone CLI and GUI headless mode now use the same STL/OBJ/3MF/GLB/project import, scene preparation, slicing, settings, and export pipeline, with advanced CLI options and output-format controls.
 
 ### Native print preparation
 
 - Add deterministic mesh analysis and repair reports, tolerant welding, bounded-hole filling, manifold validation, auto-orientation, target world-Z height scaling, and drain verification.
 - Add deterministic CPU BVH wall-thickness sampling with percentiles and world-space violation markers; expose analysis and preparation controls in Russian and English, including **Создание полости**.
 - Export prepared models as STL, OBJ, or 3MF, and cover prepared-model slicing to CTB v5 and PM4U.
+
 ### Generation and model foundation
 
 - Add the versioned JSON-lines generation protocol, process supervision, and deterministic mock sidecar with validated artifacts, progress, errors, cancellation, and crash handling.
@@ -52,6 +63,7 @@ All notable changes to Lumislice are recorded here.
 - Add optional MDL CUDA pack metadata and a Lux3D CUDA descriptor generator without adding CUDA to ordinary GUI packages.
 - Add installed-sidecar reporting, clean-install discovery without `PATH`, project-association checks, and upgrade/uninstall smoke coverage that preserves external models and projects.
 - Add local static packaging tests plus a comprehensive executable ROG validator and M7 checklist for real CUDA/Vulkan photo/text chains, VRAM release, cancellation, preparation, CTB v5/PM4U UVtools checks, and the physical installer matrix. Physical GPU/installer validation remains pending.
+
 ### Photo generation backend
 
 - Add optional pinned Lux3D CPU, Vulkan, and CUDA sidecar builds while keeping the ordinary mock/default build CUDA-free.
@@ -59,6 +71,7 @@ All notable changes to Lumislice are recorded here.
 - Reconstruct from verified local standalone TripoSG GGUF weights with explicit run options, offline operation, backend/device reporting, named indeterminate progress, and cancellation checkpoints.
 - Validate and hash `.partial` PNG/STL outputs by reloading them before atomic publication; report missing and corrupt weights through structured protocol errors.
 - Add shared mock/real protocol fixture tests and an ignored real-weight CPU smoke test. GPU inference remains subject to physical ROG validation.
+
 ### Mock model generation
 
 - Add **Создать модель / Create model** beside model import, with Russian and English photo/text flows, validated image previews, printer-aware height, print preparation, and collapsed quality, seed, wall and drain settings.
@@ -66,6 +79,7 @@ All notable changes to Lumislice are recorded here.
 - Add **Управление моделями / Manage models** for required-route readiness, resumable mock downloads with bytes, speed and ETA, SHA-256 verification, repair, cancellation, retry, and optional CUDA/runtime packs.
 - Extend the screenshot harness with reliable UTF-8 entry and deterministic generation scenarios; capture 1280×800 Russian and English forms, downloads, every stage, cancellation, crash/error retry, model management and scene insertion.
 - Use **Создание полости** consistently for hollowing.
+
 ### Supports, hollowing and infill
 
 - Add deterministic branching and tree supports with model avoidance and optional crosslinks. The existing manual support editor now rebuilds these structures from its editable contacts, and support structure choices are saved in projects and exposed by the CLI.

@@ -43,6 +43,7 @@ mod tests {
             lift_speed_mm_min: 60.0,
             retract_speed_mm_min: 150.0,
             light_off_delay_s: 0.5,
+            ..LayerParams::default()
         };
         PrintJob {
             machine_name: "Demo".into(),

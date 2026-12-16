@@ -1,11 +1,12 @@
 use crate::{Error, Printer, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 const RESIN_DEFAULTS: &str = include_str!("../data/materials/resin-defaults.toml");
 const RESIN_VALUE_COUNT: usize = 10;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct ResinProfile {
     pub id: String,
     pub machine_count: u32,
@@ -54,7 +55,7 @@ impl ResinProfile {
             && defaults.default_resin_density_g_ml == Some(self.resin_density_g_ml)
     }
 
-    fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if self.id.is_empty() || self.machine_count == 0 {
             return Err(Error::Invalid(
                 "resin profile has an empty id or zero machine count".into(),

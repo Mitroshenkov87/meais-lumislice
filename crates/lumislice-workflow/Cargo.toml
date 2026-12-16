@@ -1,0 +1,29 @@
+[package]
+name = "lumislice-workflow"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lumislice-core = { path = "../lumislice-core" }
+lumislice-fileformats = { path = "../lumislice-fileformats" }
+lumislice-mdl = { path = "../lumislice-mdl" }
+lumislice-mesh-ops = { path = "../lumislice-mesh-ops" }
+lumislice-slice = { path = "../lumislice-slice" }
+lumislice-supports = { path = "../lumislice-supports" }
+stl_io.workspace = true
+tobj.workspace = true
+threemf.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+zip.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true

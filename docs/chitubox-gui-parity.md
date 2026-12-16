@@ -43,12 +43,13 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Layer height and exposure | **Дополнительно → Настройки печати** | Normal/bottom exposure, bottom and transition layers. |
 | [x] | Lift, retract and delay settings | Print settings section | Normal and bottom lift height/speed, bottom retract speed and light-off delay are editable and saved in projects/custom resins. |
 | [x] | Anti-aliasing and blur | Print settings section | AA level and blur radius feed slicing/export; CBDDLP writer restrictions are reported. |
-| [~] | Rest-time and two-stage motion | Print settings section | One light-off delay and separate bottom motion values exist; CHITUBOX rest-time modes and two-stage motion sequences are not complete. |
-| [ ] | Compensation/morphology | No corresponding GUI control | Shrinkage/exposure compensation and erode/dilate controls are absent. |
-| [ ] | Variable-layer and multi-parameter slicing | No corresponding GUI control | Per-model, height and cross-section parameter jobs are absent; transition exposure is supported. |
-| [ ] | Light PWM and grayscale range | Print settings section | AA level and blur exist; PWM, min/mid/max gray and display correction are absent. |
+| [x] | Rest-time and two-stage motion | Print settings section | Light-off, rest-before/after-lift, second lift/retract heights and speeds, and separate normal/bottom motion are editable and exported where the selected writer supports them. |
+| [x] | Compensation/morphology | **Настройки печати → Компенсация XY / Морфология** | Signed XY compensation and none/erode/dilate with pixel radius affect sliced layers and estimates; settings persist in projects and custom resins. |
+| [~] | Variable-layer and multi-parameter slicing | **Настройки печати → Переменная высота слоёв / Изменения слоёв** | Height changes from a chosen layer and per-layer exposure/PWM edits are available. Per-model and cross-section-area parameter jobs remain absent. |
+| [~] | Light PWM and grayscale range | Print settings section and per-layer editor | Normal, bottom and per-layer PWM are implemented; min/mid/max gray and display correction are absent. |
 | [ ] | Custom printer mask | No corresponding GUI control | Mask authoring is absent. |
 | [x] | Slice | Main **Нарезать** action or Slice/export section | Existing parallel slicer; active-model/all-models scope. |
+| [x] | Shared headless and CLI workflow | GUI `--headless` and `lumislice-cli` | Both use `lumislice-workflow` for model/project import, preparation, custom resins, advanced print settings, slicing and native export. |
 | [x] | Layer preview | **Просмотр слоёв**, viewport mode and vertical slider | Decoded layer image, layer number/Z, plain-language explanation and 3D position inset. |
 | [~] | Layer image tools | Layer preview | Magnifier, numeric zoom, grayscale inspection, parity difference and pixel editing are absent. |
 | [x] | Open sliced printer files | **Добавить модель** file filter | CTB v4/v5, CBDDLP, PM4U/PM7/PM7M/PWSZ/PP1/PP1M inspection. |
@@ -59,9 +60,9 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Print time, resin and cost estimate | Main **Оценка** section | Time, layer count, model/support resin volume, weight and bottle-based cost. |
 | [x] | Project save/open | File menu | Versioned atomic `.lmsproj`, embedded meshes, transforms, settings and supports. |
 | [x] | Recent files and unsaved changes | File menu and close prompt | Recent list, clear action and save/discard/cancel close flow. |
-| [x] | Application preference persistence | View menu and panels | Auto-orient, Russian/English language, right-panel visibility and advanced/exact-value expansion persist between launches. |
-| [ ] | Exposure/calibration test generator | No corresponding GUI control | No calibration-part/job workflow. |
-| [ ] | Network discovery, upload and monitoring | No corresponding GUI control | No printer communication workflow. |
+| [x] | Application preference persistence | View menu, panels and print/preparation controls | Language, panels, printer/resin selection, complete print settings, hollowing, supports and analysis preferences persist; the earlier M8 preference format is migrated. |
+| [x] | Exposure/calibration test generator | Main printer section → **Калибровка засветки / Exposure calibration** | Configurable test dimensions and exposure list generate one native job per exposure plus a JSON manifest. |
+| [x] | Network discovery, upload and monitoring | Main printer section → **Сетевая печать / Network printing** | UDP discovery and HTTP JSON v1 upload/status monitoring for declared compatible printers. Other protocols require their own implementation and validation. |
 | [~] | Collision detection and measurement | Viewport bounds and model dimensions | Build-volume bounds are checked; model-to-model collision, point/plane measurement and ruler tools are absent. |
 | [~] | Interface and viewport personalization | **Вид → Язык интерфейса** and **Маракуя** theme | Russian and English UI with the Маракуя theme; platform/grid/color/lighting editors are absent. |
 | [~] | Multiple simultaneous platforms | Single build plate | One scene/build plate per project. |

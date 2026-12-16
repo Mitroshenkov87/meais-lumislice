@@ -11,6 +11,7 @@ members = [
     "crates/lumislice-mesh-ops",
     "crates/lumislice-slice",
     "crates/lumislice-supports",
+    "crates/lumislice-workflow",
 ]
 
 [workspace.package]
