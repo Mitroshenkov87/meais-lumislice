@@ -1,4 +1,6 @@
-use lumislice_control::{cli_operation_names, tool_specs, HeadlessSession};
+use lumislice_control::{
+    cli_operation_names, tool_specs, ControlBackend, GuiSession, HeadlessSession,
+};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -23,24 +25,38 @@ pub const LEGACY_CLI_PARITY: &[(&str, &[&str])] = &[
 
 pub fn run(arguments: &[String]) -> Result<(), String> {
     let Some(operation) = arguments.first() else {
-        return Err("Usage: lumislice control <operation> [JSON arguments] [--project path] [--wait-ms n] [--approve]".into());
+        return Err("Usage: lumislice control <operation> [JSON arguments] [--backend headless|gui] [--project path] [--endpoint path] [--read-only] [--wait-ms n] [--approve]".into());
     };
     if !cli_operation_names().contains(&operation.as_str()) {
         return Err(format!("Unknown control operation: {operation}"));
     }
+    let mut backend = "headless";
     let mut project = None;
+    let mut endpoint = None;
+    let mut read_only = false;
     let mut wait_ms = 60_000;
     let mut approve = false;
     let mut json_argument = None;
     let mut index = 1;
     while index < arguments.len() {
         match arguments[index].as_str() {
+            "--backend" => {
+                index += 1;
+                backend = arguments.get(index).ok_or("--backend requires a value")?;
+            }
             "--project" => {
                 index += 1;
                 project = Some(PathBuf::from(
                     arguments.get(index).ok_or("--project requires a path")?,
                 ));
             }
+            "--endpoint" => {
+                index += 1;
+                endpoint = Some(PathBuf::from(
+                    arguments.get(index).ok_or("--endpoint requires a path")?,
+                ));
+            }
+            "--read-only" => read_only = true,
             "--wait-ms" => {
                 index += 1;
                 wait_ms = arguments
@@ -69,10 +85,28 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     if !arguments.is_object() {
         return Err("Control arguments must be a JSON object".into());
     }
-    let mut session = match project {
-        Some(path) => HeadlessSession::open_project(&path)?,
-        None => HeadlessSession::new()?,
+    if backend == "gui" && project.is_some() {
+        return Err("--project is only valid with --backend headless".into());
+    }
+    if backend == "headless" && endpoint.is_some() {
+        return Err("--endpoint is only valid with --backend gui".into());
+    }
+    let mut session = match backend {
+        "headless" => ControlBackend::Headless(Box::new(match project {
+            Some(path) => HeadlessSession::open_project(&path)?,
+            None => HeadlessSession::new()?,
+        })),
+        "gui" => {
+            let endpoint = endpoint.unwrap_or_else(lumislice_control::default_gui_endpoint);
+            ControlBackend::Gui(GuiSession::connect(&endpoint, read_only)?)
+        }
+        _ => return Err("--backend must be headless or gui".into()),
     };
+    if !session.tools().iter().any(|tool| tool.name == operation) {
+        return Err(format!(
+            "Control operation is unavailable on this backend: {operation}"
+        ));
+    }
     let expected_revision = arguments
         .as_object_mut()
         .and_then(|object| object.remove("expected_revision"))
@@ -140,14 +174,50 @@ mod tests {
 
     #[test]
     fn every_mcp_tool_has_a_cli_operation_and_legacy_commands_are_mapped() {
-        let mcp: Vec<_> = tool_specs().into_iter().map(|tool| tool.name).collect();
+        let mcp = tool_specs();
         let cli = cli_operation_names();
-        assert_eq!(mcp, cli);
         let unique: HashSet<_> = cli.iter().collect();
         assert_eq!(unique.len(), cli.len());
+        for tool in &mcp {
+            assert!(
+                cli.contains(&tool.name),
+                "missing CLI mapping: {}",
+                tool.name
+            );
+        }
+        assert_eq!(mcp.len(), cli.len(), "unknown extra CLI mapping");
         for (command, operations) in LEGACY_CLI_PARITY {
             assert!(!command.is_empty());
             assert!(operations.iter().all(|operation| cli.contains(operation)));
         }
+    }
+
+    #[test]
+    fn attached_gui_discovery_covers_every_gui_tool_with_identical_schemas() {
+        let registry = tool_specs();
+        let attached = lumislice_control::gui_tool_specs();
+        for registered in registry.iter().filter(|tool| tool.name.starts_with("gui.")) {
+            let live = attached
+                .iter()
+                .find(|tool| tool.name == registered.name)
+                .unwrap_or_else(|| panic!("missing attached GUI mapping: {}", registered.name));
+            assert_eq!(
+                serde_json::to_value(live).unwrap(),
+                serde_json::to_value(registered).unwrap(),
+                "GUI schema mismatch: {}",
+                registered.name
+            );
+            assert!(cli_operation_names().contains(&registered.name));
+        }
+        assert_eq!(
+            attached
+                .iter()
+                .filter(|tool| tool.name.starts_with("gui."))
+                .count(),
+            registry
+                .iter()
+                .filter(|tool| tool.name.starts_with("gui."))
+                .count()
+        );
     }
 }

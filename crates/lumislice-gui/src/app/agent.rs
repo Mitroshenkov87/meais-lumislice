@@ -251,19 +251,90 @@ impl LumisliceApp {
                 if !self.scene.select(id) {
                     return Err(self.agent_error("unknown_model", "Unknown model_id"));
                 }
+                if command == "model.auto_orient" {
+                    let mut settings = self.orientation_settings;
+                    if let Some(value) = arguments.get("objective") {
+                        settings.objective =
+                            serde_json::from_value(value.clone()).map_err(|error| {
+                                self.agent_error("invalid_arguments", error.to_string())
+                            })?;
+                    }
+                    if let Some(value) = arguments.get("protected_face_normal") {
+                        settings.protected_face_normal = parse_vector(value)?;
+                    }
+                    if let Some(value) = optional_f32(&arguments, "support_weight")? {
+                        settings.support_weight = value;
+                    }
+                    if let Some(value) = optional_f32(&arguments, "height_weight")? {
+                        settings.height_weight = value;
+                    }
+                    if let Some(value) = optional_f32(&arguments, "section_weight")? {
+                        settings.section_weight = value;
+                    }
+                    settings
+                        .validate()
+                        .map_err(|error| self.agent_error("invalid_arguments", error))?;
+                    self.orientation_settings = settings;
+                }
                 match command {
                     "model.lay_on_plate" => self.drop_selected_on_plate(),
                     "model.auto_orient" => self.auto_orient_selected(),
                     _ => self.fit_selected_to_plate(),
                 }
-                Ok(agent_success(self.revision, json!({"model_id": id})))
+                let rotation = (command == "model.auto_orient").then(|| {
+                    self.scene
+                        .model(id)
+                        .map(|model| model.transform.rotation_deg)
+                });
+                Ok(agent_success(
+                    self.revision,
+                    json!({"model_id": id, "rotation_deg": rotation}),
+                ))
             }
             "scene.arrange" => {
-                self.auto_arrange();
+                let spacing = optional_f32(&arguments, "spacing_mm")?.unwrap_or(2.0);
+                let rotation_step = arguments
+                    .get("rotation_step_degrees")
+                    .map(|value| {
+                        value
+                            .as_u64()
+                            .and_then(|value| u32::try_from(value).ok())
+                            .ok_or_else(|| {
+                                self.agent_error(
+                                    "invalid_arguments",
+                                    "rotation_step_degrees must be a nonnegative integer",
+                                )
+                            })
+                    })
+                    .transpose()?
+                    .unwrap_or(90);
+                self.scene
+                    .auto_arrange_with_options(
+                        self.machine_profile().display_mm.into(),
+                        crate::scene::ArrangeOptions {
+                            spacing_mm: spacing,
+                            rotation_step_degrees: rotation_step,
+                        },
+                    )
+                    .map_err(|error| self.agent_error("operation_failed", error))?;
+                self.invalidate_job();
+                self.agent_event("scene_arranged", None);
                 Ok(agent_success(self.revision, self.agent_bounds()))
             }
             "scene.bounds" => Ok(agent_success(self.revision, self.agent_bounds())),
-            "job.slice" => self.start_agent_slice(ctx),
+            "job.slice" => {
+                self.slice_scope = match arguments.get("scope").and_then(Value::as_str) {
+                    None => SliceScope::All,
+                    Some("all") => SliceScope::All,
+                    Some("active") => SliceScope::Active,
+                    _ => {
+                        return Err(
+                            self.agent_error("invalid_arguments", "scope must be active or all")
+                        )
+                    }
+                };
+                self.start_agent_slice(ctx)
+            }
             "job.get_state" => Ok(agent_success(self.revision, self.agent_job_state())),
             "job.estimate" => {
                 let estimate = self
@@ -652,6 +723,20 @@ fn parse_vector(value: &Value) -> Result<[f32; 3], ControlError> {
         })?)?;
     }
     Ok(result)
+}
+
+fn optional_f32(arguments: &Value, name: &str) -> Result<Option<f32>, ControlError> {
+    arguments
+        .get(name)
+        .map(|value| {
+            value
+                .as_f64()
+                .ok_or_else(|| {
+                    ControlError::new(0, "invalid_arguments", format!("{name} must be a number"))
+                })
+                .and_then(finite_f32)
+        })
+        .transpose()
 }
 
 fn finite_f32(value: f64) -> Result<f32, ControlError> {

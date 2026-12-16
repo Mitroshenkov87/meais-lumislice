@@ -246,7 +246,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         "model.auto_orient",
         "Auto-orient model",
         "Orient with the selected objective and plate constraints.",
-        json!({"model_id": integer(), "objective": string()}),
+        json!({"model_id": integer(), "objective": {"type": "string", "enum": ["balanced", "support_area", "minimum_height", "minimum_cross_section", "protected_face", "weighted"]}, "protected_face_normal": vector3(), "support_weight": number(), "height_weight": number(), "section_weight": number()}),
         vec!["model_id"],
         false,
         false,
@@ -777,7 +777,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
     add(
         "generation.list_models",
         "List generation models",
-        "Report model-catalog availability and required revisions.",
+        "List signed catalog revisions, model files, hashes and installation state.",
         json!({}),
         vec![],
         true,
@@ -786,7 +786,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
     add(
         "generation.download_model",
         "Download generation model",
-        "Report model-installation availability; installation requires confirmation.",
+        "Install a hash-verified catalog model after explicit confirmation.",
         json!({"model_id": string(), "confirmation_token": string()}),
         vec!["model_id"],
         false,

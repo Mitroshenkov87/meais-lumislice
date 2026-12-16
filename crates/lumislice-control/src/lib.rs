@@ -1,8 +1,11 @@
+mod backend;
 mod ipc;
+mod models;
 mod operations;
 mod session;
 mod tools;
 
+pub use backend::ControlBackend;
 pub use ipc::{
     default_gui_endpoint, read_frame, write_frame, GuiSession, IpcClientHello, IpcResponse,
     IpcServerHello, IPC_PROTOCOL_VERSION, MAX_IPC_REQUEST_BYTES, MAX_IPC_RESPONSE_BYTES,

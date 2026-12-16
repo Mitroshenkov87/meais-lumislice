@@ -160,6 +160,8 @@ pub fn sync_directory(path: &Path) -> Result<()> {
             .and_then(|file| file.sync_all())
             .map_err(|e| Error::io(path, e))?;
     }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 
@@ -296,7 +298,8 @@ fn try_lock(file: &File) -> std::io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{
         LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY,
     };
-    let mut overlapped = std::mem::zeroed();
+    // SAFETY: an all-zero OVERLAPPED is the required initial state.
+    let mut overlapped = unsafe { std::mem::zeroed() };
     // SAFETY: locking byte zero of a live file handle; the overlapped structure is initialized.
     let result = unsafe {
         LockFileEx(
@@ -324,7 +327,8 @@ fn try_lock(file: &File) -> std::io::Result<()> {
 fn unlock(file: &File) -> std::io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
-    let mut overlapped = std::mem::zeroed();
+    // SAFETY: an all-zero OVERLAPPED is the required initial state.
+    let mut overlapped = unsafe { std::mem::zeroed() };
     // SAFETY: unlocking byte zero of the same live file handle.
     let result = unsafe { UnlockFileEx(file.as_raw_handle() as _, 0, 1, 0, &mut overlapped) };
     if result != 0 {

@@ -84,13 +84,79 @@ impl AgentIpc {
         })
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    pub fn spawn(
+        endpoint: Option<PathBuf>,
+        read_only: bool,
+        ctx: &egui::Context,
+    ) -> Result<Self, String> {
+        let endpoint = endpoint.unwrap_or_else(lumislice_control::default_gui_endpoint);
+        let first_pipe = create_current_user_pipe(&endpoint)?;
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let session_id = format!("gui-{}-{unique}", std::process::id());
+        let active = Arc::new(AtomicBool::new(false));
+        let (sender, receiver) = mpsc::channel::<AgentRequest>();
+        let thread_active = Arc::clone(&active);
+        let thread_session_id = session_id.clone();
+        let thread_endpoint = endpoint.clone();
+        let repaint = ctx.clone();
+        std::thread::Builder::new()
+            .name("lumislice-agent-ipc".into())
+            .spawn(move || {
+                let mut pending = Some(first_pipe);
+                loop {
+                    let pipe = match pending.take() {
+                        Some(pipe) => pipe,
+                        None => match create_current_user_pipe(&thread_endpoint) {
+                            Ok(pipe) => pipe,
+                            Err(_) => break,
+                        },
+                    };
+                    thread_active.store(true, Ordering::Release);
+                    use std::os::windows::io::AsRawHandle;
+                    // SAFETY: pipe is a live named-pipe handle with no overlapped operation.
+                    let connected = unsafe {
+                        windows_sys::Win32::System::Pipes::ConnectNamedPipe(
+                            pipe.as_raw_handle() as _,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                    if connected == 0 && std::io::Error::last_os_error().raw_os_error() != Some(535)
+                    {
+                        thread_active.store(false, Ordering::Release);
+                        break;
+                    }
+                    handle_windows_client(
+                        pipe,
+                        read_only,
+                        &thread_session_id,
+                        &sender,
+                        &thread_active,
+                        &repaint,
+                    );
+                    thread_active.store(false, Ordering::Release);
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            receiver,
+            active,
+            endpoint,
+            session_id,
+            read_only,
+        })
+    }
+
+    #[cfg(not(any(unix, windows)))]
     pub fn spawn(
         _endpoint: Option<PathBuf>,
         _read_only: bool,
         _ctx: &egui::Context,
     ) -> Result<Self, String> {
-        Err("GUI agent IPC currently requires a Unix domain socket".into())
+        Err("GUI agent IPC requires Unix sockets or Windows named pipes".into())
     }
 
     pub fn try_recv(&self) -> Option<AgentRequest> {
@@ -246,6 +312,224 @@ fn handle_client(
             return;
         }
     }
+}
+
+#[cfg(windows)]
+fn handle_windows_client(
+    mut stream: std::fs::File,
+    server_read_only: bool,
+    session_id: &str,
+    sender: &Sender<AgentRequest>,
+    active: &AtomicBool,
+    repaint: &egui::Context,
+) {
+    let mut reader = match stream.try_clone() {
+        Ok(stream) => std::io::BufReader::new(stream),
+        Err(_) => return,
+    };
+    let hello = match read_frame(&mut reader, MAX_IPC_REQUEST_BYTES) {
+        Ok(Some(hello)) => hello,
+        _ => return,
+    };
+    let hello: IpcClientHello = match serde_json::from_value(hello) {
+        Ok(hello) => hello,
+        Err(_) => return,
+    };
+    if hello.protocol_version != IPC_PROTOCOL_VERSION {
+        return;
+    }
+    let read_only = server_read_only || hello.read_only;
+    let response = IpcServerHello {
+        protocol_version: IPC_PROTOCOL_VERSION,
+        session_id: session_id.into(),
+        read_only,
+    };
+    if write_frame(&mut stream, &json!(response)).is_err() {
+        return;
+    }
+    loop {
+        if !active.load(Ordering::Acquire) {
+            return;
+        }
+        let request = match read_frame(&mut reader, MAX_IPC_REQUEST_BYTES) {
+            Ok(Some(request)) => request,
+            _ => return,
+        };
+        let envelope: CommandEnvelope = match serde_json::from_value(request) {
+            Ok(envelope) => envelope,
+            Err(error) => {
+                let response = IpcResponse::from_result(Err(ControlError::new(
+                    0,
+                    "invalid_request",
+                    error.to_string(),
+                )));
+                if write_frame(&mut stream, &json!(response)).is_err() {
+                    return;
+                }
+                continue;
+            }
+        };
+        let (response_sender, response_receiver) = mpsc::channel();
+        if sender
+            .send(AgentRequest {
+                envelope,
+                read_only,
+                response: response_sender,
+            })
+            .is_err()
+        {
+            return;
+        }
+        repaint.request_repaint();
+        let response = match response_receiver.recv_timeout(Duration::from_secs(30)) {
+            Ok(response) => response,
+            Err(_) => IpcResponse::from_result(Err(ControlError::new(
+                0,
+                "gui_timeout",
+                "GUI did not answer within 30 seconds",
+            ))),
+        };
+        if write_frame(&mut stream, &json!(response)).is_err()
+            || serde_json::to_string(&response)
+                .map_or(true, |text| text.len() > MAX_IPC_RESPONSE_BYTES)
+        {
+            return;
+        }
+    }
+}
+
+#[cfg(windows)]
+fn create_current_user_pipe(endpoint: &Path) -> Result<std::fs::File, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{
+        GetTokenInformation, TokenUser, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+    };
+    use windows_sys::Win32::System::Pipes::{
+        CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    struct Handle(windows_sys::Win32::Foundation::HANDLE);
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            // SAFETY: this wrapper uniquely owns a handle returned by OpenProcessToken.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+    struct Local(windows_sys::Win32::Foundation::HLOCAL);
+    impl Drop for Local {
+        fn drop(&mut self) {
+            // SAFETY: this wrapper uniquely owns a LocalAlloc-compatible Win32 allocation.
+            unsafe { LocalFree(self.0) };
+        }
+    }
+
+    if !endpoint
+        .to_str()
+        .is_some_and(|path| path.starts_with(r"\\.\pipe\"))
+    {
+        return Err(r"Windows GUI endpoint must be a \\.\pipe\ named pipe".into());
+    }
+    // SAFETY: GetCurrentProcess returns a pseudo-handle; OpenProcessToken initializes token.
+    let mut token = std::ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let _token = Handle(token);
+    let mut length = 0_u32;
+    // SAFETY: the null buffer queries the required TOKEN_USER allocation size.
+    unsafe { GetTokenInformation(token, TokenUser, std::ptr::null_mut(), 0, &mut length) };
+    if length == 0 {
+        return Err("Cannot determine the current Windows user SID".into());
+    }
+    let mut token_user = vec![0_u64; (length as usize).div_ceil(std::mem::size_of::<u64>())];
+    // SAFETY: token_user has the exact capacity requested by GetTokenInformation.
+    if unsafe {
+        GetTokenInformation(
+            token,
+            TokenUser,
+            token_user.as_mut_ptr().cast(),
+            length,
+            &mut length,
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    // SAFETY: Windows initialized a TOKEN_USER in the sufficiently aligned allocation.
+    let sid = unsafe { (*(token_user.as_ptr() as *const TOKEN_USER)).User.Sid };
+    let mut sid_text = std::ptr::null_mut();
+    // SAFETY: sid belongs to the live token and sid_text receives a local allocation.
+    if unsafe { ConvertSidToStringSidW(sid, &mut sid_text) } == 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let _sid_text = Local(sid_text.cast());
+    // SAFETY: ConvertSidToStringSidW returned a NUL-terminated UTF-16 string.
+    let sid_length = unsafe {
+        let mut length = 0;
+        while *sid_text.add(length) != 0 {
+            length += 1;
+        }
+        length
+    };
+    // SAFETY: sid_length was measured within the allocated NUL-terminated string.
+    let sid = String::from_utf16(unsafe { std::slice::from_raw_parts(sid_text, sid_length) })
+        .map_err(|error| error.to_string())?;
+    let sddl = format!("D:(A;;GA;;;{sid})");
+    let sddl_wide: Vec<u16> = std::ffi::OsStr::new(&sddl)
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: sddl_wide is NUL-terminated and descriptor receives a local allocation.
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl_wide.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let _descriptor = Local(descriptor);
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    let endpoint_wide: Vec<u16> = endpoint.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: all pointers remain valid for this synchronous CreateNamedPipeW call.
+    let pipe = unsafe {
+        CreateNamedPipeW(
+            endpoint_wide.as_ptr(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            1,
+            MAX_IPC_RESPONSE_BYTES as u32,
+            MAX_IPC_REQUEST_BYTES as u32,
+            0,
+            &attributes,
+        )
+    };
+    if pipe == INVALID_HANDLE_VALUE {
+        return Err(format!(
+            "Cannot create agent named pipe: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: CreateNamedPipeW returned a unique live handle now owned by File.
+    Ok(unsafe { std::fs::File::from_raw_handle(pipe as _) })
 }
 
 #[cfg(target_os = "linux")]

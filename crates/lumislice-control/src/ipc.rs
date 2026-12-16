@@ -45,6 +45,12 @@ impl IpcResponse {
     }
 }
 
+#[cfg(windows)]
+pub fn default_gui_endpoint() -> PathBuf {
+    PathBuf::from(r"\\.\pipe\lumislice-agent")
+}
+
+#[cfg(not(windows))]
 pub fn default_gui_endpoint() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
@@ -75,9 +81,12 @@ pub fn read_frame(reader: &mut impl BufRead, maximum: usize) -> Result<Option<Va
     Ok(Some(value))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub struct GuiSession {
+    #[cfg(unix)]
     stream: std::os::unix::net::UnixStream,
+    #[cfg(windows)]
+    stream: std::fs::File,
     session_id: String,
     read_only: bool,
     revision: u64,
@@ -85,8 +94,9 @@ pub struct GuiSession {
     active_operations: std::collections::HashSet<String>,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl GuiSession {
+    #[cfg(unix)]
     pub fn connect(endpoint: &Path, read_only: bool) -> Result<Self, String> {
         use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
         let metadata = std::fs::symlink_metadata(endpoint)
@@ -105,6 +115,44 @@ impl GuiSession {
         stream
             .set_write_timeout(Some(Duration::from_secs(30)))
             .map_err(|error| error.to_string())?;
+        write_frame(
+            &mut stream,
+            &json!(IpcClientHello {
+                protocol_version: IPC_PROTOCOL_VERSION,
+                read_only
+            }),
+        )?;
+        let mut reader = BufReader::new(stream.try_clone().map_err(|error| error.to_string())?);
+        let hello = read_frame(&mut reader, MAX_IPC_RESPONSE_BYTES)?
+            .ok_or("GUI closed during handshake")?;
+        let hello: IpcServerHello = serde_json::from_value(hello)
+            .map_err(|error| format!("Invalid GUI handshake: {error}"))?;
+        if hello.protocol_version != IPC_PROTOCOL_VERSION {
+            return Err("GUI IPC protocol version mismatch".into());
+        }
+        Ok(Self {
+            stream,
+            session_id: hello.session_id,
+            read_only: read_only || hello.read_only,
+            revision: 0,
+            next_request: 1,
+            active_operations: std::collections::HashSet::new(),
+        })
+    }
+
+    #[cfg(windows)]
+    pub fn connect(endpoint: &Path, read_only: bool) -> Result<Self, String> {
+        if !endpoint
+            .to_str()
+            .is_some_and(|path| path.starts_with(r"\\.\pipe\"))
+        {
+            return Err(r"Windows GUI endpoint must be a \\.\pipe\ named pipe".into());
+        }
+        let mut stream = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(endpoint)
+            .map_err(|error| format!("Cannot connect to GUI named pipe: {error}"))?;
         write_frame(
             &mut stream,
             &json!(IpcClientHello {
@@ -269,10 +317,10 @@ impl GuiSession {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub struct GuiSession;
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 impl GuiSession {
     pub fn connect(_endpoint: &Path, _read_only: bool) -> Result<Self, String> {
         Err("GUI agent IPC currently requires a Unix domain socket".into())

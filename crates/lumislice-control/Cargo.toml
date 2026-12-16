@@ -14,6 +14,7 @@ lumislice-core = { path = "../lumislice-core" }
 lumislice-fileformats = { path = "../lumislice-fileformats" }
 lumislice-gen = { path = "../lumislice-gen" }
 lumislice-gen-protocol = { path = "../lumislice-gen-protocol" }
+lumislice-mdl = { path = "../lumislice-mdl" }
 lumislice-mesh-ops = { path = "../lumislice-mesh-ops" }
 lumislice-slice = { path = "../lumislice-slice" }
 lumislice-workflow = { path = "../lumislice-workflow" }
@@ -24,6 +25,9 @@ sha2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

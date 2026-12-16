@@ -23,9 +23,7 @@ pub fn agent_options(args: impl IntoIterator<Item = OsString>) -> Result<AgentOp
             .and_then(|value| value.strip_prefix("--agent-ipc="))
         {
             if path.is_empty() {
-                return Err(
-                    "--agent-ipc requires a socket path or no value for the default".into(),
-                );
+                return Err("--agent-ipc requires an endpoint or no value for the default".into());
             }
             options.endpoint = Some(Some(PathBuf::from(path)));
         }

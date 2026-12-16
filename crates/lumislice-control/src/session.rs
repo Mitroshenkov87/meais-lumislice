@@ -50,6 +50,7 @@ pub struct HeadlessSession {
     used_tokens: HashSet<String>,
     next_confirmation: u64,
     generation_requests: HashMap<String, (String, Value)>,
+    model_store: crate::models::ModelStore,
 }
 
 struct PendingConfirmation {
@@ -158,6 +159,7 @@ impl HeadlessSession {
             used_tokens: HashSet::new(),
             next_confirmation: 1,
             generation_requests: HashMap::new(),
+            model_store: crate::models::ModelStore::discover()?,
         })
     }
 
@@ -928,6 +930,35 @@ impl HeadlessSession {
                     })
                 })
             }
+            "generation.download_model" => {
+                let args: GenerationDownloadArgs = parse(arguments).map_err(|error| {
+                    ControlError::new(self.revision, "invalid_arguments", error)
+                })?;
+                let download = self
+                    .model_store
+                    .download(&args.model_id)
+                    .map_err(|error| ControlError::new(self.revision, "unknown_model", error))?;
+                let target = download.target();
+                self.authorize(
+                    "download_generation_model",
+                    target,
+                    args.confirmation_token.as_deref(),
+                    format!("Download and install generation model {}", args.model_id),
+                )
+                .map_err(|error| error.into_control(self.revision))?;
+                Box::new(move |cancel, progress| {
+                    let result = download.run(&cancel, |completed, total| {
+                        progress.report(completed, total);
+                        progress.check(&cancel)
+                    })?;
+                    Ok(WorkerOutcome {
+                        result,
+                        mutated: false,
+                        apply: None,
+                        cleanup: None,
+                    })
+                })
+            }
             "generation.from_photo" => {
                 let args: GenerationPhotoArgs = parse(arguments).map_err(|error| {
                     ControlError::new(self.revision, "invalid_arguments", error)
@@ -1171,8 +1202,10 @@ impl HeadlessSession {
                 self.dispatch("model.import", json!({"path": args.path, "auto_orient": args.auto_orient.unwrap_or(false), "lay_flat": args.lay_flat.unwrap_or(true)}))
             }
             "generation.from_text" => Err("capability_unavailable: generation_text_v1 requires the configured text-to-image pipeline; no compatible headless runner is installed".into()),
-            "generation.list_models" => Err("capability_unavailable: generation_model_catalog_v1 is available only in the GUI model manager".into()),
-            "generation.download_model" => Err("capability_unavailable: generation_model_catalog_v1 is available only in the GUI model manager".into()),
+            "generation.list_models" => {
+                parse::<Empty>(arguments)?;
+                Ok((self.model_store.list()?, false))
+            }
             "session.capabilities" => Ok((
                 json!({
                     "backend": "headless",
@@ -1180,8 +1213,7 @@ impl HeadlessSession {
                     "enabled_formats": output::declared_output_formats(&self.output_catalog, self.printer()).into_iter().map(|choice| choice.suffix).collect::<Vec<_>>(),
                     "operations": crate::tool_specs().into_iter().map(|tool| tool.name).collect::<Vec<_>>(),
                     "unavailable": {
-                        "generation_text": "generation_text_v1_requires_external_pipeline",
-                        "generation_model_catalog": "generation_model_catalog_v1_gui_only"
+                        "generation_text": "generation_text_v1_requires_external_pipeline"
                     }
                 }),
                 false,
@@ -1367,9 +1399,21 @@ impl HeadlessSession {
                 self.select(args.model_id)?;
                 let mut settings = orient::OrientationSettings::default();
                 if let Some(objective) = args.objective {
-                    settings.objective = serde_json::from_value(Value::String(objective))
-                        .map_err(|error| error.to_string())?;
+                    settings.objective = objective;
                 }
+                if let Some(normal) = args.protected_face_normal {
+                    settings.protected_face_normal = normal;
+                }
+                if let Some(weight) = args.support_weight {
+                    settings.support_weight = weight;
+                }
+                if let Some(weight) = args.height_weight {
+                    settings.height_weight = weight;
+                }
+                if let Some(weight) = args.section_weight {
+                    settings.section_weight = weight;
+                }
+                settings.validate()?;
                 let orientation = self.scene.auto_orient_selected_with_settings(
                     Some(self.printer().machine_profile().build_volume_mm()),
                     settings,
@@ -2488,6 +2532,7 @@ fn is_async_operation(command: &str) -> bool {
             | "mesh.add_drain"
             | "calibration.generate"
             | "generation.from_photo"
+            | "generation.download_model"
     )
 }
 
@@ -2641,7 +2686,11 @@ struct AxisArgs {
 #[serde(deny_unknown_fields)]
 struct AutoOrientArgs {
     model_id: ModelId,
-    objective: Option<String>,
+    objective: Option<orient::OrientationObjective>,
+    protected_face_normal: Option<[f32; 3]>,
+    support_weight: Option<f32>,
+    height_weight: Option<f32>,
+    section_weight: Option<f32>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2816,6 +2865,13 @@ struct GenerationPrepareArgs {
     hollow: Option<bool>,
     wall_thickness_mm: Option<f32>,
     drain_diameter_mm: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GenerationDownloadArgs {
+    model_id: String,
+    confirmation_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -3244,6 +3300,59 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(unavailable.code, "capability_unavailable");
+    }
+
+    #[test]
+    fn model_download_requires_a_bound_confirmation_before_starting() {
+        let mut session = HeadlessSession::new().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        session.model_store = crate::models::ModelStore::with_models(
+            directory.path().join("home"),
+            directory.path().join("models"),
+        );
+        let listed = execute(
+            &mut session,
+            "generation.list_models",
+            json!({}),
+            "model-list",
+        );
+        assert!(listed.result["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|model| model["model_id"] == "triposg"));
+        let error = session
+            .execute(
+                "generation.download_model",
+                json!({"model_id": "triposg"}),
+                None,
+                "model-download".into(),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "confirmation_required");
+        let details = error.details.unwrap();
+        assert_eq!(details["target"]["model_id"], "triposg");
+        assert_eq!(details["target"]["sha256"].as_array().unwrap().len(), 1);
+        let confirmation_id = details["confirmation_id"].as_str().unwrap();
+        let approval = session.resolve_confirmation(confirmation_id, true).unwrap();
+        let mismatch = session
+            .execute(
+                "generation.download_model",
+                json!({"model_id": "birefnet", "confirmation_token": approval["confirmation_token"]}),
+                None,
+                "model-download-mismatch".into(),
+            )
+            .unwrap_err();
+        assert_eq!(mismatch.code, "confirmation_mismatch");
+        let capabilities = execute(
+            &mut session,
+            "session.capabilities",
+            json!({}),
+            "model-capabilities",
+        );
+        assert!(capabilities.result["unavailable"]
+            .get("generation_model_catalog")
+            .is_none());
     }
 
     #[test]
