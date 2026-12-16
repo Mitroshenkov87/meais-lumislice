@@ -1,12 +1,14 @@
 pub mod analysis;
 pub mod app;
 pub mod branding;
+pub mod collision;
 pub mod generation;
 pub mod i18n;
 pub mod icons;
 pub mod layer_preview;
 pub mod layout;
 pub mod logging;
+pub mod measurement;
 pub mod mini_view;
 pub mod models;
 pub mod recent;
