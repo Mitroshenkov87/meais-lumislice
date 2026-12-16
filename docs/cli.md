@@ -93,7 +93,7 @@ cargo run -p lumislice-cli -- mcp --backend gui --endpoint /tmp/lumislice-agent.
 
 The server uses newline-delimited JSON-RPC over stdin/stdout and supports MCP `initialize`, `tools/list`, `tools/call`, progress/cancellation notifications, and the `lumislice://session/state` resource. The global registry has 90 tools; headless discovery advertises 82, while GUI discovery is scoped to live operations and read-only mode. Coverage includes project/model/settings, mesh preparation, supports, slicing/export, layer editing and PNG I/O, custom profiles, calibration, network devices, and photo generation. Revisions and request IDs protect against stale or repeated mutations.
 
-Long operations return an `operation_id`. Use `operation.wait`, `operation.status`, and `operation.cancel`. Existing output and printer upload require fresh single-use approval through the `lumislice/confirm` JSON-RPC method. See `agent-control.md` for the exact safety contract and the explicitly unavailable text-generation and model-catalog capabilities.
+Long operations return an `operation_id`. Use `operation.wait`, `operation.status`, and `operation.cancel`. Existing output, printer upload, and model installation require fresh single-use approval through the `lumislice/confirm` JSON-RPC method. `generation.list_models` exposes the signed catalog and installed state; `generation.download_model` performs confirmed, hash-verified installation through the shared MDL store. See `agent-control.md` for the exact safety contract and the explicitly unavailable text-generation capability.
 
 Every MCP tool has an equivalent one-shot CLI command through the shared headless dispatcher:
 
@@ -103,9 +103,12 @@ cargo run -p lumislice-cli -- control printer.list '{"vendor":"Elegoo"}'
 cargo run -p lumislice-cli -- control model.import '{"path":"assets/cube.stl","lay_flat":true}'
 cargo run -p lumislice-cli -- control job.slice '{}'
 cargo run -p lumislice-cli -- control project.save_as '{"path":"scene.lmsproj"}'
+cargo run -p lumislice-cli -- control generation.list_models
+cargo run -p lumislice-cli -- control gui.get_state --backend gui
+cargo run -p lumislice-cli -- control gui.set_tab '{"tab":"preview"}' --backend gui
 ```
 
-`control` waits for supervised workers automatically. `--project` opens an existing project, `--wait-ms` changes the wait limit, and `--approve` explicitly approves a returned overwrite/destructive-action challenge. A registry test fails if an MCP tool loses its CLI mapping.
+`control` waits for supervised workers automatically. `--project` opens an existing headless project, `--backend gui --endpoint <path>` attaches to a running GUI, and `--read-only` restricts discovery and dispatch to read-only tools. `--wait-ms` changes the wait limit, and `--approve` explicitly approves a returned overwrite/destructive-action challenge. MCP and CLI share backend dispatch, tool schemas, result envelopes, and errors. Registry tests fail if an MCP tool loses its CLI mapping or an attached GUI omits a `gui.*` tool/schema.
 
 ## Desktop GUI from the command line
 
@@ -124,4 +127,4 @@ cargo run -p lumislice-gui -- --agent-ipc /tmp/lumislice-agent.sock --open asset
 cargo run -p lumislice-gui -- --agent-ipc /tmp/lumislice-agent.sock --agent-read-only
 ```
 
-`--agent-ipc` without a path uses the default runtime-directory endpoint. The GUI shows an **Agent active** indicator and a **Disconnect agent** action. Unix sockets and application-only screenshot capture are implemented; Windows named-pipe transport remains a release task.
+`--agent-ipc` without a path uses the default Unix runtime-directory endpoint or `\\.\pipe\lumislice-agent` on Windows. The GUI shows an **Agent active** indicator and a **Disconnect agent** action. Unix sockets, Windows named pipes with a current-user-only ACL, and application-only screenshot capture are implemented. Windows physical acceptance remains a release task.

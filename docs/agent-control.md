@@ -1,6 +1,6 @@
 # AI-agent control: MCP, CLI and live GUI automation
 
-MEAIS Lumislice exposes structured local control through the Model Context Protocol (MCP), equivalent `lumislice control` commands, and an opt-in running-GUI backend. The control registry contains 90 tools. Headless MCP advertises 82 of them; the 8 `gui.*` tools require a GUI backend, whose discovery is further limited to its implemented operation subset. Read-only GUI attachment advertises only read-only tools.
+MEAIS Lumislice exposes structured local control through the Model Context Protocol (MCP), equivalent `lumislice control` commands, and an opt-in running-GUI backend. The control registry contains 90 tools. Headless MCP advertises 82 of them; the 8 `gui.*` tools require a GUI backend. All eight GUI operations are implemented through the existing egui-thread envelope, while discovery of other operations is limited to the GUI's implemented subset. Read-only GUI attachment advertises only read-only tools.
 
 The protocol uses newline-delimited JSON-RPC 2.0 over stdin/stdout with MCP protocol version `2025-06-18`. Logs go to stderr; stdout carries protocol messages only. Tool discovery includes JSON input/output schemas and read-only, destructive, and long-running annotations.
 
@@ -32,7 +32,7 @@ lumislice-gui --agent-ipc /tmp/lumislice-agent.sock
 lumislice-gui --agent-ipc /tmp/lumislice-agent.sock --agent-read-only
 ```
 
-The default endpoint is `$XDG_RUNTIME_DIR/lumislice/agent.sock`, or the corresponding path under the system temporary directory when `XDG_RUNTIME_DIR` is unset. Use explicit endpoints for multiple GUI instances.
+The default Unix endpoint is `$XDG_RUNTIME_DIR/lumislice/agent.sock`, or the corresponding path under the system temporary directory when `XDG_RUNTIME_DIR` is unset. The default Windows endpoint is `\\.\pipe\lumislice-agent`. Use explicit endpoints for multiple GUI instances.
 
 ## Backends
 
@@ -62,7 +62,7 @@ The GUI event queue holds 2,048 entries. `events.read` returns ordered events, r
 
 `gui.screenshot` uses eframe's application render callback and returns an MCP image plus structured PNG metadata. It captures the Lumislice window only, never the desktop. `gui.focus_model`, `gui.focus_layer`, tab/view selection, and camera control prepare the desired view before capture.
 
-Windows named-pipe transport and Windows acceptance runs remain a release task. Non-Unix targets currently return an explicit transport error. Non-Linux Unix targets reject connections when peer credentials are unavailable.
+Windows uses byte-mode named pipes behind `cfg(windows)`. The server obtains the current process token's user SID and creates each pipe with an SDDL DACL containing only that SID; the pipe is non-inheritable and single-instance. Clients connect through the standard Windows file API, then use the same versioned handshake, request limits, envelopes, read-only rules, and UI dispatch as Unix. `cargo check --target x86_64-pc-windows-gnu` covers the transport. Physical Windows acceptance and cross-user rejection remain release tasks. Non-Linux Unix targets reject connections when peer credentials are unavailable; other targets return an explicit transport error.
 
 ## Supervised operations
 
@@ -106,10 +106,11 @@ Layer numbers in agent arguments are one-based. Pixel strokes support `add`, `su
 
 Photo generation uses the installed `lumislice-gen` sidecar and its real protocol, progress, cancellation, crash handling, and artifact verification. `model_path` identifies the local reconstruction model required by that backend. `backend: "mock"` verifies that the installed sidecar is actually the mock backend. `generation.insert_artifact` imports the validated result as one undoable model. Preparation can scale, repair, hollow, and drain the artifact before insertion.
 
-Two capabilities are explicitly versioned as unavailable rather than simulated:
+`generation.list_models` reads the cached or bundled signed MDL catalog and the Lumislice application manifest. It returns the catalog revision, model versions, file sizes/hashes, and verified installation state. `generation.download_model` resolves the selected model from the application manifest bundled with this build and binds the request to the loaded signed-catalog revision. It downloads through the existing HTTPS/URL guards, verifies SHA-256, retains resumable partial data, records shared-store references, and materializes the Lumislice model view. It runs as a supervised byte-progress operation and requires a fresh confirmation token bound to model ID, version, catalog hash, byte count, and every file hash. No `lumislice-mdl` naming or storage paths are changed.
+
+One capability is explicitly versioned as unavailable rather than simulated:
 
 - `generation_text_v1_requires_external_pipeline`: the headless text-to-image runner is not installed/exposed. `generation.from_text` returns `capability_unavailable`.
-- `generation_model_catalog_v1_gui_only`: model-catalog listing and installation remain in the GUI model manager. `generation.list_models` and `generation.download_model` return `capability_unavailable`.
 
 ## Safety and confirmations
 
@@ -137,7 +138,7 @@ The bounded audit log records request ID, operation, safe target ID/path, revisi
 Every registered MCP tool has an equivalent CLI invocation:
 
 ```sh
-lumislice control <operation> '<JSON arguments>' [--project path] [--wait-ms n] [--approve]
+lumislice control <operation> '<JSON arguments>' [--backend headless|gui] [--project path] [--endpoint path] [--read-only] [--wait-ms n] [--approve]
 ```
 
 Examples:
@@ -149,9 +150,14 @@ lumislice control model.import '{"path":"assets/cube.stl","lay_flat":true}'
 lumislice control job.slice '{}'
 lumislice control project.save_as '{"path":"scene.lmsproj"}'
 lumislice control project.save_as '{"path":"existing.lmsproj"}' --approve
+lumislice control generation.list_models
+lumislice control generation.download_model '{"model_id":"triposg"}' --approve --wait-ms 3600000
+lumislice control gui.get_state --backend gui
+lumislice control gui.set_tab '{"tab":"preview"}' --backend gui
+lumislice control gui.screenshot --backend gui --endpoint /tmp/lumislice-agent.sock
 ```
 
-CLI calls share the headless session implementation and automatically wait for worker completion. `--approve` is the user's explicit approval for a returned challenge; it adds the resulting token and the required overwrite/discard/confirm flag. A parity unit test compares the CLI registry with every MCP tool and checks mappings for legacy slicing, printer listing, MCP hosting, and generic control.
+CLI and MCP calls share `ControlBackend`, tool specifications, result envelopes, and error DTOs. Headless CLI calls open an optional project; GUI CLI calls attach to the same endpoint and advertised/read-only operation set as MCP. CLI automatically waits for worker completion. `--approve` is the user's explicit approval for a returned challenge; it adds the resulting token and the required overwrite/discard/confirm flag. Parity tests compare every registry operation with CLI discovery, verify that attached-GUI discovery includes every `gui.*` tool with identical serialized schemas, and check mappings for legacy slicing, printer listing, MCP hosting, and generic control.
 
 ## Verification
 
@@ -164,6 +170,8 @@ The automated suites cover:
 - Single-use overwrite confirmation and unchanged output before approval.
 - Mock generation progress, cancellation, retry, validated insertion, and undo/redo.
 - Same-user GUI handshake and command forwarding.
-- CLI/MCP registry parity.
+- Signed-catalog listing, confirmation binding, real verified model download/view installation, and shared references.
+- CLI/MCP registry parity and complete attached-GUI `gui.*` schema coverage.
+- Windows GNU compile-check for named-pipe client/server transport.
 
 The live Linux acceptance run additionally verified a real GUI attach, transform, undo, fit-to-plate, slicing, ordered events, layer focus, application PNG capture, and read-only reconnect/rejection.

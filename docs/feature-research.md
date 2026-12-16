@@ -12,9 +12,9 @@ Costs are codebase-relative: **S** is a focused change over existing APIs; **M**
 
 ## Waves 4–5 implementation status (2026-12-16)
 
-All 14 adopted features are delivered. Wave 4 added per-layer issue analysis/navigation, inspection tools, the shared command registry/palette, selectable orientation objectives, non-destructive hollowing recipes with surface-picked directed drains, rotation/support-aware hull nesting, PNG layer import/export, alternate outputs, grayscale calibration, BCC/FCC lattice patterns with cell sizing, and one-click layer-height resin variants. Wave 5 completed the layer editor with line, rectangle, and inclusive-range freehand stroke replay with atomic range undo (`crates/lumislice-gui/src/layer_tools.rs`); added base-face placement (`crates/lumislice-workflow/src/scene.rs`), continuous wall-thickness viewport colors (`crates/lumislice-gui/src/analysis.rs` and `viewport.rs`), the QDT writer (`crates/lumislice-fileformats/src/qdt.rs`), and compact layer-image storage (`crates/lumislice-core/src/lib.rs`). Existing support painting, regional contact overrides, and full support parameters are preserved.
+Wave 4 added per-layer issue analysis/navigation, inspection tools, the shared command registry/palette, selectable orientation objectives, non-destructive hollowing recipes with surface-picked directed drains, rotation/support-aware hull nesting, PNG layer import/export, alternate outputs, grayscale calibration, BCC/FCC lattice patterns with cell sizing, and one-click layer-height resin variants. Wave 5 completed the layer editor with line, rectangle, and inclusive-range freehand stroke replay with atomic range undo (`crates/lumislice-gui/src/layer_tools.rs`); added base-face placement (`crates/lumislice-workflow/src/scene.rs`), continuous wall-thickness viewport colors (`crates/lumislice-gui/src/analysis.rs` and `viewport.rs`), the QDT writer (`crates/lumislice-fileformats/src/qdt.rs`), and compact layer-image storage (`crates/lumislice-core/src/lib.rs`). The wave 7 code audit confirms eight adopted rows as complete and six as partial; the earlier blanket claim that all 14 were delivered was incorrect. Exact evidence and remaining work are listed below.
 
-Agent control implements Phase 0 and the synchronous core of Phase 1 from `agent-control.md`: versioned DTOs, stable schemas, revisions, request-ID idempotency, and a real stateful headless MCP server. Worker cancellation/progress and Phases 2–4 remain planned as documented below.
+Agent control implements versioned DTOs, stable schemas, revisions, request-ID idempotency, supervised worker progress/cancellation, and a real stateful headless MCP server. MCP and one-shot CLI calls share backend dispatch; signed-catalog model listing and hash-verified installation are available headlessly. Windows named-pipe transport compile-checks with a current-user-only ACL, while physical Windows acceptance remains a release task. Text generation still requires an external pipeline.
 
 ## Ranked features
 
@@ -84,6 +84,27 @@ Ranks 1–28 prioritize proposed work. Existing capabilities follow as the basel
 14. **Resin-profile variants by layer height (S):** clone complete settings and make linked exposure variants easy to select.
 
 The first ten form a coherent release theme: prepare with better orientation/support controls, inspect the actual layers, repair locally, and export without a second application.
+
+## Wave 7 adopted-feature verification
+
+Each row was checked against implementation and tests. “Control” means the shared headless MCP/`lumislice control` path; GUI-only interaction is identified separately.
+
+| Rank | Verified status and reachability |
+| ---: | --- |
+| 1 | **Complete.** `workflow::layer_analysis` detects all four issue kinds; `gui/app.rs` centers and flashes findings and provides Q/E navigation; `layer.analyze` and `layer.list_issues` expose the report through control. |
+| 2 | **Complete in the adopted GUI scope.** `gui/layer_tools.rs` tests line, rectangle, grayscale, inclusive-range freehand replay, and atomic range undo. Control `layer.edit` provides additive/subtractive/replacement polyline strokes over ranges; control history remains scene-history, not a second layer-editor history. |
+| 3 | **Complete in the GUI.** `app.rs` and `layer_preview.rs` implement zoom/pan, native pixel readout, previous/reference difference colors, and loading a second job. Control `layer.render` exposes pixels; `job.inspect_file` replaces the current job and does not claim a two-job comparison API. |
+| 4 | **Partial — w7-gui remainder.** The command inventory, searchable Ctrl+Space palette, text-field guards, and view-specific shortcuts exist. Bindings are hardcoded in `app.rs`/`tools.rs`; the promised configurable shortcut editor is absent. |
+| 5 | **Complete.** GUI exposes objectives, protected-face normal, and weights; workflow tests cover selection. Control `model.auto_orient` now accepts the same objective, normal, and weight fields on both headless and attached-GUI backends. |
+| 6 | **Partial — w7-gui remainder.** Versioned recipes, source-mesh retention, cached evaluation, and surface-picked directed drains exist. Existing drains have no viewport drag/edit interaction. Control `mesh.hollow` and `mesh.add_drain` are direct geometry operations, not a recipe-editing API. |
+| 7 | **Partial — w7-gui remainder.** Single/freehand/contour/two-point support authoring and per-contact parameter overrides exist. There are no enforcer/blocker region IDs or per-region preset model; control exposes contact operations, not regional painting. |
+| 8 | **Partial — w7-gui remainder.** Full global and per-contact support parameters and Light/Medium/Heavy built-in levels exist. User-named preset save/import/export is absent. Control `supports.get_settings` and `supports.set_settings` expose complete profiles. |
+| 9 | **Complete.** `Scene::auto_arrange_with_options` packs rotated mesh/support hulls as one undoable transform action; GUI exposes spacing/rotation and control `scene.arrange` accepts both fields. |
+| 10 | **Partial — w7-gui remainder.** GUI and control PNG range round-trips validate count, bounds, resolution, and pixels; exports use atomic writes and tests cover them. GUI import currently replaces the selected range immediately, without the confirmation stated in the placement notes. |
+| 11 | **Complete.** GUI shows declared writable formats and capability errors before slicing/export; control `session.capabilities` and `job.export` use the same output registry. |
+| 12 | **Partial — shared workflow plus w7-gui remainder.** Min/mid/max mapping and display correction reach rasterization and have readback tests. No gamma field or transform exists in `PrintSettings::grayscale`; add engine migration/validation and GUI control together. |
+| 13 | **Complete.** Three-axis/BCC/FCC patterns and cell sizing persist in hollowing settings, reach mesh operations, and are exposed by GUI and `mesh.hollow`. |
+| 14 | **Complete.** **Save Variant** clones complete settings with a layer-height-qualified name and persists a selectable custom profile; control can list, select, save, and delete custom resins. |
 
 ## Ranks 15–28: verified implementation status
 
