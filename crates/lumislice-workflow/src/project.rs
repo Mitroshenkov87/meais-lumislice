@@ -1,3 +1,4 @@
+use crate::labels::ModelLabel;
 use crate::print_settings::{PrintSettings, ProjectPrintProfile};
 use crate::scene::{ModelId, Scene, SceneModel, SceneSupport, SupportId, SupportOrigin, Transform};
 use lumislice_core::{Printer, PrinterDatabase};
@@ -134,6 +135,10 @@ struct ProjectModel {
     name: String,
     source: Option<PathBuf>,
     mesh: String,
+    #[serde(default)]
+    label_base_mesh: Option<String>,
+    #[serde(default)]
+    labels: Vec<ModelLabel>,
     transform: ProjectTransform,
     supports: Vec<ProjectSupport>,
 }
@@ -151,6 +156,8 @@ struct ProjectDocument {
     support_structure: SupportStructureProfile,
     slice_active_only: bool,
     selected_model: Option<ModelId>,
+    #[serde(default)]
+    selected_models: Vec<ModelId>,
     models: Vec<ProjectModel>,
 }
 
@@ -193,6 +200,9 @@ pub fn save(
             name: model.name.clone(),
             source: model.source.clone(),
             mesh: format!("meshes/{:04}.stl", model.id),
+            label_base_mesh: (!model.labels.is_empty())
+                .then(|| format!("meshes/{:04}-base.stl", model.id)),
+            labels: model.labels.clone(),
             transform: model.transform.into(),
             supports: model
                 .supports
@@ -219,6 +229,7 @@ pub fn save(
         support_structure: support_structure.into(),
         slice_active_only,
         selected_model: scene.selected(),
+        selected_models: scene.selected_ids().iter().copied().collect(),
         models,
     };
     if let Some(parent) = path.parent() {
@@ -251,6 +262,12 @@ fn write_archive(
             .start_file(name, options)
             .map_err(|error| error.to_string())?;
         write_binary_stl(&mut archive, &model.mesh)?;
+        if !model.labels.is_empty() {
+            archive
+                .start_file(format!("meshes/{:04}-base.stl", model.id), options)
+                .map_err(|error| error.to_string())?;
+            write_binary_stl(&mut archive, &model.label_base_mesh)?;
+        }
     }
     archive.finish().map_err(|error| error.to_string())?;
     Ok(())
@@ -301,6 +318,27 @@ pub fn load(path: &Path) -> Result<LoadedProject, String> {
             }
             read_binary_stl(&bytes)?
         };
+        let label_base_mesh = match model.label_base_mesh.as_deref() {
+            Some(name) => {
+                let mut entry = archive
+                    .by_name(name)
+                    .map_err(|_| format!("{} is missing its unlabeled mesh", model.name))?;
+                let mut bytes = Vec::new();
+                entry
+                    .by_ref()
+                    .take(MAX_MESH_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|error| error.to_string())?;
+                if bytes.len() as u64 > MAX_MESH_BYTES {
+                    return Err(format!(
+                        "The unlabeled mesh for {} is too large",
+                        model.name
+                    ));
+                }
+                read_binary_stl(&bytes)?
+            }
+            None => mesh.clone(),
+        };
         let supports = model
             .supports
             .into_iter()
@@ -319,12 +357,14 @@ pub fn load(path: &Path) -> Result<LoadedProject, String> {
             name: model.name,
             source: model.source,
             mesh: Arc::new(mesh),
+            label_base_mesh: Arc::new(label_base_mesh),
+            labels: model.labels,
             transform: model.transform.into(),
             supports,
         });
     }
     let mut scene = Scene::default();
-    scene.replace_models(models, document.selected_model)?;
+    scene.replace_models(models, document.selected_model, document.selected_models)?;
     let print_profile =
         ProjectPrintProfile::from_parts(&printer, document.resin_id, document.print_settings);
     Ok(LoadedProject {
@@ -517,6 +557,80 @@ mod tests {
         )
         .unwrap();
         assert_eq!(layers_hash(&before), layers_hash(&after));
+    }
+
+    #[test]
+    fn project_round_trip_preserves_multi_selection_and_editable_cyrillic_labels() {
+        let mut printer = PrinterDatabase::built_in()
+            .unwrap()
+            .get("elegoo-mars-3-pro")
+            .unwrap()
+            .clone();
+        printer.resolution_x = 64;
+        printer.resolution_y = 64;
+        printer.display_mm_x = 50.0;
+        printer.display_mm_y = 50.0;
+        printer.build_height_mm = 30.0;
+        let mut scene = Scene::default();
+        let first = scene.add_model("First".into(), None, cube(), [50.0, 50.0]);
+        let second = scene.add_model("Second".into(), None, cube(), [50.0, 50.0]);
+        scene.select(first);
+        scene.toggle_selected(second);
+        let label_id = scene
+            .add_label(
+                first,
+                crate::labels::LabelOptions {
+                    text: "Корпус ЖЯ 01".into(),
+                    height_mm: 2.0,
+                    depth_mm: 0.4,
+                    offset_mm: [0.5, -0.5],
+                    rotation_deg: 20.0,
+                    ..crate::labels::LabelOptions::default()
+                },
+            )
+            .unwrap();
+        let settings = PrintSettings::from_profiles(&printer, None);
+        let hollowing = HollowingSettings {
+            wall_thickness_mm: 2.0,
+            drain: false,
+            drain_diameter_mm: 4.0,
+            infill_density_percent: 0.0,
+        };
+        let path = output_path();
+        save(
+            &path,
+            &scene,
+            &printer,
+            None,
+            &settings,
+            hollowing,
+            SupportLevel::Medium,
+            SupportStructure::Pillars,
+            false,
+        )
+        .unwrap();
+        let mut loaded = load(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(loaded.scene.selected(), Some(second));
+        assert_eq!(
+            loaded
+                .scene
+                .selected_ids()
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            vec![first, second]
+        );
+        let restored = loaded.scene.model(first).unwrap();
+        assert_eq!(restored.labels, scene.model(first).unwrap().labels);
+        assert_eq!(restored.mesh.tris, scene.model(first).unwrap().mesh.tris);
+        assert_eq!(
+            restored.label_base_mesh.tris,
+            scene.model(first).unwrap().label_base_mesh.tris
+        );
+        assert!(loaded.scene.remove_label(first, label_id).unwrap());
+        assert!(loaded.scene.model(first).unwrap().labels.is_empty());
+        assert_eq!(loaded.scene.model(first).unwrap().mesh.tris, cube().tris);
     }
 
     #[test]

@@ -1,10 +1,13 @@
+use crate::labels::{self, LabelOptions, ModelLabel};
 use lumislice_slice::{Mesh, Vec3};
 use lumislice_supports::{ContactPoint, SupportLevel};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 pub type ModelId = u64;
 pub type SupportId = u64;
+pub type LabelId = u64;
 
 const LAYOUT_MARGIN_MM: f32 = 2.0;
 const LAYOUT_GAP_MM: f32 = 2.0;
@@ -65,6 +68,8 @@ pub struct SceneModel {
     pub name: String,
     pub source: Option<PathBuf>,
     pub mesh: Arc<Mesh>,
+    pub label_base_mesh: Arc<Mesh>,
+    pub labels: Vec<ModelLabel>,
     pub transform: Transform,
     pub supports: Vec<SceneSupport>,
 }
@@ -108,14 +113,26 @@ impl SceneModel {
 }
 
 #[derive(Clone, Debug)]
+struct ModelGeometry {
+    mesh: Arc<Mesh>,
+    label_base_mesh: Arc<Mesh>,
+    labels: Vec<ModelLabel>,
+}
+
+#[derive(Clone, Debug)]
 enum Action {
     Add {
         model: SceneModel,
         index: usize,
     },
-    Remove {
-        model: SceneModel,
-        index: usize,
+    SetModels {
+        before: Vec<SceneModel>,
+        after: Vec<SceneModel>,
+    },
+    SetGeometry {
+        id: ModelId,
+        before: ModelGeometry,
+        after: ModelGeometry,
     },
     SetTransform {
         id: ModelId,
@@ -123,6 +140,11 @@ enum Action {
         after: Transform,
     },
     SetTransforms {
+        before: Vec<(ModelId, Transform)>,
+        after: Vec<(ModelId, Transform)>,
+    },
+    GroupTransform {
+        active_id: ModelId,
         before: Vec<(ModelId, Transform)>,
         after: Vec<(ModelId, Transform)>,
     },
@@ -139,11 +161,17 @@ enum Action {
     },
 }
 
+#[derive(Clone, Debug, Default)]
+struct SelectionSnapshot {
+    active: Option<ModelId>,
+    ids: BTreeSet<ModelId>,
+}
+
 #[derive(Clone, Debug)]
 struct HistoryEntry {
     action: Action,
-    selected_before: Option<ModelId>,
-    selected_after: Option<ModelId>,
+    selection_before: SelectionSnapshot,
+    selection_after: SelectionSnapshot,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -158,8 +186,11 @@ pub struct GeometryEditReport {
 pub struct Scene {
     models: Vec<SceneModel>,
     selected: Option<ModelId>,
+    selected_ids: BTreeSet<ModelId>,
+    selection_anchor: Option<ModelId>,
     next_id: ModelId,
     next_support_id: SupportId,
+    next_label_id: LabelId,
     undo: Vec<HistoryEntry>,
     redo: Vec<HistoryEntry>,
 }
@@ -173,8 +204,26 @@ impl Scene {
         self.selected
     }
 
+    pub fn selected_ids(&self) -> &BTreeSet<ModelId> {
+        &self.selected_ids
+    }
+
+    pub fn selected_count(&self) -> usize {
+        self.selected_ids.len()
+    }
+
+    pub fn is_selected(&self, id: ModelId) -> bool {
+        self.selected_ids.contains(&id)
+    }
+
     pub fn selected_model(&self) -> Option<&SceneModel> {
         self.model(self.selected?)
+    }
+
+    pub fn selected_models(&self) -> impl Iterator<Item = &SceneModel> {
+        self.models
+            .iter()
+            .filter(|model| self.selected_ids.contains(&model.id))
     }
 
     pub fn out_of_bounds_model_ids(&self, build_volume_mm: [f32; 3]) -> Vec<ModelId> {
@@ -202,7 +251,87 @@ impl Scene {
             return false;
         }
         self.selected = Some(id);
+        self.selected_ids.clear();
+        self.selected_ids.insert(id);
+        self.selection_anchor = Some(id);
         true
+    }
+
+    pub fn toggle_selected(&mut self, id: ModelId) -> bool {
+        if self.model(id).is_none() {
+            return false;
+        }
+        if !self.selected_ids.insert(id) {
+            self.selected_ids.remove(&id);
+        }
+        self.selected = if self.selected_ids.contains(&id) {
+            Some(id)
+        } else {
+            self.models
+                .iter()
+                .rev()
+                .find(|model| self.selected_ids.contains(&model.id))
+                .map(|model| model.id)
+        };
+        self.selection_anchor = Some(id);
+        true
+    }
+
+    pub fn select_range(&mut self, id: ModelId, additive: bool) -> bool {
+        let Some(end) = self.models.iter().position(|model| model.id == id) else {
+            return false;
+        };
+        let start = self
+            .selection_anchor
+            .and_then(|anchor| self.models.iter().position(|model| model.id == anchor))
+            .unwrap_or(end);
+        if !additive {
+            self.selected_ids.clear();
+        }
+        for model in &self.models[start.min(end)..=start.max(end)] {
+            self.selected_ids.insert(model.id);
+        }
+        self.selected = Some(id);
+        true
+    }
+
+    pub fn select_with_modifiers(&mut self, id: ModelId, ctrl: bool, shift: bool) -> bool {
+        if shift {
+            self.select_range(id, ctrl)
+        } else if ctrl {
+            self.toggle_selected(id)
+        } else {
+            self.select(id)
+        }
+    }
+
+    pub fn activate_selected(&mut self, id: ModelId) -> bool {
+        if !self.selected_ids.contains(&id) {
+            return false;
+        }
+        self.selected = Some(id);
+        self.selection_anchor = Some(id);
+        true
+    }
+
+    fn selection_snapshot(&self) -> SelectionSnapshot {
+        SelectionSnapshot {
+            active: self.selected,
+            ids: self.selected_ids.clone(),
+        }
+    }
+
+    fn restore_selection(&mut self, selection: SelectionSnapshot) {
+        self.selected_ids = selection
+            .ids
+            .into_iter()
+            .filter(|id| self.model(*id).is_some())
+            .collect();
+        self.selected = selection
+            .active
+            .filter(|id| self.selected_ids.contains(id))
+            .or_else(|| self.selected_ids.last().copied());
+        self.selection_anchor = self.selected;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -225,7 +354,9 @@ impl Scene {
             id,
             name,
             source,
+            label_base_mesh: Arc::clone(&mesh),
             mesh,
+            labels: Vec::new(),
             transform: Transform {
                 position: [plate[0] * 0.5, plate[1] * 0.5, 0.0],
                 ..Transform::default()
@@ -238,43 +369,137 @@ impl Scene {
     }
 
     pub fn duplicate_selected(&mut self) -> Option<ModelId> {
-        let source = self.selected_model()?.clone();
-        let id = self.allocate_id();
-        let mut model = source;
-        model.id = id;
-        model.name = format!("{} #{}", model.name, id);
-        model.transform.position[0] += 10.0;
-        model.transform.position[1] += 10.0;
-        for support in &mut model.supports {
-            support.id = self.allocate_support_id();
+        self.duplicate_selection().last().copied()
+    }
+
+    pub fn duplicate_selection(&mut self) -> Vec<ModelId> {
+        let selected = self.selected_ids.clone();
+        if selected.is_empty() {
+            return Vec::new();
         }
-        let index = self.models.len();
-        self.execute(Action::Add { model, index });
-        Some(id)
+        let mut duplicates = Vec::new();
+        let mut duplicate_ids = BTreeSet::new();
+        let sources: Vec<_> = self
+            .models
+            .iter()
+            .filter(|model| selected.contains(&model.id))
+            .cloned()
+            .collect();
+        for source in sources {
+            let id = self.allocate_id();
+            let mut model = source;
+            model.id = id;
+            model.name = format!("{} #{}", model.name, id);
+            model.transform.position[0] += 10.0;
+            model.transform.position[1] += 10.0;
+            for support in &mut model.supports {
+                support.id = self.allocate_support_id();
+            }
+            for label in &mut model.labels {
+                label.id = self.allocate_label_id();
+            }
+            duplicate_ids.insert(id);
+            duplicates.push(model);
+        }
+        if duplicates.is_empty() {
+            return Vec::new();
+        }
+        let ids: Vec<_> = duplicates.iter().map(|model| model.id).collect();
+        let mut after = self.models.clone();
+        after.extend(duplicates);
+        let selection = SelectionSnapshot {
+            active: ids.last().copied(),
+            ids: duplicate_ids,
+        };
+        self.execute_models(after, selection);
+        ids
     }
 
     pub fn remove_selected(&mut self) -> bool {
-        let Some(id) = self.selected else {
+        self.remove_selection()
+    }
+
+    pub fn remove_selection(&mut self) -> bool {
+        if self.selected_ids.is_empty() {
             return false;
-        };
-        let Some(index) = self.models.iter().position(|model| model.id == id) else {
+        }
+        let active_index = self
+            .selected
+            .and_then(|id| self.models.iter().position(|model| model.id == id));
+        let after: Vec<_> = self
+            .models
+            .iter()
+            .filter(|model| !self.selected_ids.contains(&model.id))
+            .cloned()
+            .collect();
+        if after.len() == self.models.len() {
             return false;
+        }
+        let next = active_index.and_then(|index| {
+            after
+                .get(index)
+                .or_else(|| after.last())
+                .map(|model| model.id)
+        });
+        let selection = SelectionSnapshot {
+            active: next,
+            ids: next.into_iter().collect(),
         };
-        let model = self.models[index].clone();
-        self.execute(Action::Remove { model, index });
+        self.execute_models(after, selection);
         true
     }
 
+    pub fn add_label(&mut self, id: ModelId, options: LabelOptions) -> Result<LabelId, String> {
+        let Some(model) = self.model(id) else {
+            return Err("The selected model no longer exists".into());
+        };
+        let label = ModelLabel::new(self.next_label_id + 1, options, &model.label_base_mesh)?;
+        let mut after = Self::geometry(model);
+        after.mesh = Arc::new(labels::apply_label(&model.mesh, &label)?);
+        after.labels.push(label);
+        self.next_label_id += 1;
+        self.execute_geometry(id, after);
+        Ok(self.next_label_id)
+    }
+
+    pub fn remove_label(&mut self, id: ModelId, label_id: LabelId) -> Result<bool, String> {
+        let Some(model) = self.model(id) else {
+            return Ok(false);
+        };
+        if !model.labels.iter().any(|label| label.id == label_id) {
+            return Ok(false);
+        }
+        let mut after = Self::geometry(model);
+        after.labels.retain(|label| label.id != label_id);
+        after.mesh = Arc::new(labels::rebuild_labels(
+            &after.label_base_mesh,
+            &after.labels,
+        )?);
+        self.execute_geometry(id, after);
+        Ok(true)
+    }
+
     pub fn replace_mesh(&mut self, id: ModelId, mesh: Arc<Mesh>) -> bool {
-        if self.model(id).is_none() {
+        let Some(model) = self.model(id) else {
             return false;
-        }
-        let mut models = self.models.clone();
-        if let Some(model) = models.iter_mut().find(|model| model.id == id) {
-            model.mesh = mesh;
-            model.source = None;
-        }
-        self.replace_models_undoable(models, Some(id)).is_ok()
+        };
+        let mut after = Self::geometry(model);
+        after.label_base_mesh = mesh;
+        let Ok(rebased_labels) = after
+            .labels
+            .iter()
+            .map(|label| ModelLabel::new(label.id, label.options.clone(), &after.label_base_mesh))
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            return false;
+        };
+        after.labels = rebased_labels;
+        let Ok(rebuilt) = labels::rebuild_labels(&after.label_base_mesh, &after.labels) else {
+            return false;
+        };
+        after.mesh = Arc::new(rebuilt);
+        self.execute_geometry(id, after);
+        true
     }
 
     pub fn replace_models_undoable(
@@ -367,7 +592,9 @@ impl Scene {
                 id,
                 name,
                 source: None,
+                label_base_mesh: Arc::new(mesh.clone()),
                 mesh: Arc::new(mesh),
+                labels: Vec::new(),
                 transform: Transform {
                     position: [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, lo[2]],
                     ..Transform::default()
@@ -395,6 +622,49 @@ impl Scene {
         models.splice(insertion..insertion, replacements);
         self.replace_models_undoable(models, Some(primary))?;
         Ok(report)
+    }
+
+    fn geometry(model: &SceneModel) -> ModelGeometry {
+        ModelGeometry {
+            mesh: Arc::clone(&model.mesh),
+            label_base_mesh: Arc::clone(&model.label_base_mesh),
+            labels: model.labels.clone(),
+        }
+    }
+
+    fn execute_geometry(&mut self, id: ModelId, after: ModelGeometry) {
+        let Some(model) = self.model(id) else {
+            return;
+        };
+        let before = Self::geometry(model);
+        let selection = self.selection_snapshot();
+        self.apply_geometry(id, &after);
+        self.undo.push(HistoryEntry {
+            action: Action::SetGeometry { id, before, after },
+            selection_before: selection.clone(),
+            selection_after: selection,
+        });
+        self.redo.clear();
+    }
+
+    fn apply_geometry(&mut self, id: ModelId, geometry: &ModelGeometry) {
+        if let Some(model) = self.models.iter_mut().find(|model| model.id == id) {
+            model.mesh = Arc::clone(&geometry.mesh);
+            model.label_base_mesh = Arc::clone(&geometry.label_base_mesh);
+            model.labels = geometry.labels.clone();
+        }
+    }
+
+    fn execute_models(&mut self, after: Vec<SceneModel>, selection: SelectionSnapshot) {
+        let before = std::mem::replace(&mut self.models, after.clone());
+        let selection_before = self.selection_snapshot();
+        self.restore_selection(selection.clone());
+        self.undo.push(HistoryEntry {
+            action: Action::SetModels { before, after },
+            selection_before,
+            selection_after: selection,
+        });
+        self.redo.clear();
     }
 
     pub fn add_support(
@@ -546,7 +816,7 @@ impl Scene {
                 }
             }
         }
-        let selected = self.selected;
+        let selection = self.selection_snapshot();
         self.undo.push(HistoryEntry {
             action: Action::SetSupports {
                 id,
@@ -554,8 +824,8 @@ impl Scene {
                 after,
                 moved_support,
             },
-            selected_before: selected,
-            selected_after: selected,
+            selection_before: selection.clone(),
+            selection_after: selection,
         });
         self.redo.clear();
     }
@@ -589,6 +859,7 @@ impl Scene {
         model.transform = transform;
         self.redo.clear();
         if coalesce {
+            let current_selection = self.selection_snapshot();
             if let Some(entry) = self.undo.last_mut() {
                 if let Action::SetTransform {
                     id: previous_id,
@@ -598,23 +869,142 @@ impl Scene {
                 {
                     if *previous_id == id {
                         *after = transform;
-                        entry.selected_after = self.selected;
+                        entry.selection_after = current_selection;
                         return Ok(());
                     }
                 }
             }
         }
-        let selected = self.selected;
+        let selection = self.selection_snapshot();
         self.undo.push(HistoryEntry {
             action: Action::SetTransform {
                 id,
                 before,
                 after: transform,
             },
-            selected_before: selected,
-            selected_after: selected,
+            selection_before: selection.clone(),
+            selection_after: selection,
         });
         Ok(())
+    }
+
+    pub fn set_active_transform(
+        &mut self,
+        id: ModelId,
+        transform: Transform,
+    ) -> Result<(), String> {
+        self.set_active_transform_impl(id, transform, false)
+    }
+
+    pub fn set_active_transform_coalesced(
+        &mut self,
+        id: ModelId,
+        transform: Transform,
+    ) -> Result<(), String> {
+        self.set_active_transform_impl(id, transform, true)
+    }
+
+    fn set_active_transform_impl(
+        &mut self,
+        id: ModelId,
+        transform: Transform,
+        coalesce: bool,
+    ) -> Result<(), String> {
+        transform.validate()?;
+        if self.selected_count() == 1 && self.selected == Some(id) {
+            return self.set_transform_impl(id, transform, coalesce);
+        }
+        if self.selected != Some(id) || !self.selected_ids.contains(&id) {
+            return Err("The active model is not part of the current selection".into());
+        }
+        let Some(active) = self.model(id) else {
+            return Err("The selected model no longer exists".into());
+        };
+        let original = active.transform;
+        let translation: Vec3 =
+            std::array::from_fn(|axis| transform.position[axis] - original.position[axis]);
+        let rotation: Vec3 =
+            std::array::from_fn(|axis| transform.rotation_deg[axis] - original.rotation_deg[axis]);
+        let scale: Vec3 = std::array::from_fn(|axis| {
+            transform.scale_percent[axis] / original.scale_percent[axis]
+        });
+        let pivot = self.selection_pivot();
+        let before: Vec<_> = self
+            .selected_models()
+            .map(|model| (model.id, model.transform))
+            .collect();
+        let mut after = Vec::with_capacity(before.len());
+        for (model_id, old) in &before {
+            let mut new = *old;
+            let mut relative = std::array::from_fn(|axis| old.position[axis] - pivot[axis]);
+            for axis in 0..3 {
+                relative[axis] *= scale[axis];
+                new.scale_percent[axis] *= scale[axis];
+                new.rotation_deg[axis] += rotation[axis];
+            }
+            relative = rotate_x(relative, rotation[0].to_radians());
+            relative = rotate_y(relative, rotation[1].to_radians());
+            relative = rotate_z(relative, rotation[2].to_radians());
+            for axis in 0..3 {
+                new.position[axis] = pivot[axis] + relative[axis] + translation[axis];
+            }
+            new.validate()?;
+            after.push((*model_id, new));
+        }
+        if before == after {
+            return Ok(());
+        }
+        if coalesce {
+            let can_coalesce = self.undo.last().is_some_and(|entry| {
+                entry.selection_after.ids == self.selected_ids
+                    && matches!(
+                        &entry.action,
+                        Action::GroupTransform { active_id, .. } if *active_id == id
+                    )
+            });
+            if can_coalesce {
+                self.apply_transforms(&after);
+                let current_selection = self.selection_snapshot();
+                if let Some(entry) = self.undo.last_mut() {
+                    if let Action::GroupTransform {
+                        after: previous_after,
+                        ..
+                    } = &mut entry.action
+                    {
+                        *previous_after = after;
+                    }
+                    entry.selection_after = current_selection;
+                }
+                self.redo.clear();
+                return Ok(());
+            }
+        }
+        let selection = self.selection_snapshot();
+        self.apply_transforms(&after);
+        self.undo.push(HistoryEntry {
+            action: Action::GroupTransform {
+                active_id: id,
+                before,
+                after,
+            },
+            selection_before: selection.clone(),
+            selection_after: selection,
+        });
+        self.redo.clear();
+        Ok(())
+    }
+
+    fn selection_pivot(&self) -> Vec3 {
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for model in self.selected_models() {
+            let (model_lo, model_hi) = model.world_bounds();
+            for axis in 0..3 {
+                lo[axis] = lo[axis].min(model_lo[axis]);
+                hi[axis] = hi[axis].max(model_hi[axis]);
+            }
+        }
+        [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, lo[2]]
     }
 
     pub fn drop_selected_on_plate(&mut self) -> Result<bool, String> {
@@ -639,7 +1029,7 @@ impl Scene {
         let id = model.id;
         let mut transform = model.transform;
         transform.rotation_deg[axis] += 90.0;
-        self.set_transform(id, transform)?;
+        self.set_active_transform(id, transform)?;
         Ok(true)
     }
 
@@ -653,7 +1043,7 @@ impl Scene {
         let id = model.id;
         let mut transform = model.transform;
         transform.scale_percent[axis] = -transform.scale_percent[axis];
-        self.set_transform(id, transform)?;
+        self.set_active_transform(id, transform)?;
         Ok(true)
     }
 
@@ -780,26 +1170,37 @@ impl Scene {
         &mut self,
         models: Vec<SceneModel>,
         selected: Option<ModelId>,
+        selected_ids: Vec<ModelId>,
     ) -> Result<(), String> {
         let mut model_ids = std::collections::HashSet::new();
         let mut support_ids = std::collections::HashSet::new();
+        let mut label_ids = std::collections::HashSet::new();
         let mut next_id = 0;
         let mut next_support_id = 0;
+        let mut next_label_id = 0;
         for model in &models {
             if model.id == 0 || !model_ids.insert(model.id) {
                 return Err("Project model IDs must be unique and greater than zero".into());
             }
             model.transform.validate()?;
-            if model.mesh.tris.is_empty()
-                || model
-                    .mesh
-                    .tris
-                    .iter()
-                    .flatten()
-                    .flatten()
-                    .any(|coordinate| !coordinate.is_finite())
-            {
-                return Err(format!("{} has invalid mesh data", model.name));
+            for mesh in [&model.mesh, &model.label_base_mesh] {
+                if mesh.tris.is_empty()
+                    || mesh
+                        .tris
+                        .iter()
+                        .flatten()
+                        .flatten()
+                        .any(|coordinate| !coordinate.is_finite())
+                {
+                    return Err(format!("{} has invalid mesh data", model.name));
+                }
+            }
+            for label in &model.labels {
+                label.validate()?;
+                if !label_ids.insert(label.id) {
+                    return Err("Project label IDs must be unique".into());
+                }
+                next_label_id = next_label_id.max(label.id);
             }
             for support in &model.supports {
                 if support.id == 0
@@ -812,13 +1213,29 @@ impl Scene {
             }
             next_id = next_id.max(model.id);
         }
-        if selected.is_some_and(|id| !model_ids.contains(&id)) {
-            return Err("The selected project model does not exist".into());
+        if selected.is_some_and(|id| !model_ids.contains(&id))
+            || selected_ids.iter().any(|id| !model_ids.contains(id))
+        {
+            return Err("A selected project model does not exist".into());
         }
+        let mut selection: BTreeSet<_> = selected_ids.into_iter().collect();
+        if let Some(selected) = selected {
+            selection.insert(selected);
+        }
+        if selection.is_empty() {
+            if let Some(selected) = selected.or_else(|| models.first().map(|model| model.id)) {
+                selection.insert(selected);
+            }
+        }
+        self.selected = selected
+            .or_else(|| selection.last().copied())
+            .filter(|id| selection.contains(id));
+        self.selected_ids = selection;
+        self.selection_anchor = self.selected;
         self.models = models;
-        self.selected = selected.or_else(|| self.models.first().map(|model| model.id));
         self.next_id = next_id;
         self.next_support_id = next_support_id;
+        self.next_label_id = next_label_id;
         self.undo.clear();
         self.redo.clear();
         Ok(())
@@ -890,20 +1307,20 @@ impl Scene {
             Action::Add { model, .. } => {
                 self.models.retain(|candidate| candidate.id != model.id);
             }
-            Action::Remove { model, index } => {
-                self.models
-                    .insert((*index).min(self.models.len()), model.clone());
-            }
+            Action::SetModels { before, .. } => self.models = before.clone(),
+            Action::SetGeometry { id, before, .. } => self.apply_geometry(*id, before),
             Action::SetTransform { id, before, .. } => {
                 if let Some(model) = self.models.iter_mut().find(|model| model.id == *id) {
                     model.transform = *before;
                 }
             }
-            Action::SetTransforms { before, .. } => self.apply_transforms(before),
+            Action::SetTransforms { before, .. } | Action::GroupTransform { before, .. } => {
+                self.apply_transforms(before)
+            }
             Action::SetSupports { id, before, .. } => self.apply_supports(*id, before),
             Action::ReplaceModels { before, .. } => self.models = before.clone(),
         }
-        self.selected = entry.selected_before.filter(|id| self.model(*id).is_some());
+        self.restore_selection(entry.selection_before.clone());
         self.redo.push(entry);
         true
     }
@@ -917,19 +1334,20 @@ impl Scene {
                 self.models
                     .insert((*index).min(self.models.len()), model.clone());
             }
-            Action::Remove { model, .. } => {
-                self.models.retain(|candidate| candidate.id != model.id);
-            }
+            Action::SetModels { after, .. } => self.models = after.clone(),
+            Action::SetGeometry { id, after, .. } => self.apply_geometry(*id, after),
             Action::SetTransform { id, after, .. } => {
                 if let Some(model) = self.models.iter_mut().find(|model| model.id == *id) {
                     model.transform = *after;
                 }
             }
-            Action::SetTransforms { after, .. } => self.apply_transforms(after),
+            Action::SetTransforms { after, .. } | Action::GroupTransform { after, .. } => {
+                self.apply_transforms(after)
+            }
             Action::SetSupports { id, after, .. } => self.apply_supports(*id, after),
             Action::ReplaceModels { after, .. } => self.models = after.clone(),
         }
-        self.selected = entry.selected_after.filter(|id| self.model(*id).is_some());
+        self.restore_selection(entry.selection_after.clone());
         self.undo.push(entry);
         true
     }
@@ -949,36 +1367,30 @@ impl Scene {
     }
 
     fn execute(&mut self, action: Action) {
-        let selected_before = self.selected;
+        let selection_before = self.selection_snapshot();
         match &action {
             Action::Add { model, index } => {
                 self.models
                     .insert((*index).min(self.models.len()), model.clone());
-                self.selected = Some(model.id);
-            }
-            Action::Remove { model, index } => {
-                self.models.retain(|candidate| candidate.id != model.id);
-                if self.selected == Some(model.id) {
-                    self.selected = self
-                        .models
-                        .get(*index)
-                        .or_else(|| self.models.get(index.saturating_sub(1)))
-                        .map(|model| model.id);
-                }
+                self.select(model.id);
             }
             Action::SetTransforms { after, .. } => self.apply_transforms(after),
             Action::ReplaceModels {
                 after, selected, ..
             } => {
                 self.models = after.clone();
-                self.selected = Some(*selected);
+                self.select(*selected);
             }
-            Action::SetTransform { .. } | Action::SetSupports { .. } => unreachable!(),
+            Action::SetModels { .. }
+            | Action::SetGeometry { .. }
+            | Action::SetTransform { .. }
+            | Action::GroupTransform { .. }
+            | Action::SetSupports { .. } => unreachable!(),
         }
         self.undo.push(HistoryEntry {
             action,
-            selected_before,
-            selected_after: self.selected,
+            selection_before,
+            selection_after: self.selection_snapshot(),
         });
         self.redo.clear();
     }
@@ -991,6 +1403,11 @@ impl Scene {
     fn allocate_support_id(&mut self) -> SupportId {
         self.next_support_id += 1;
         self.next_support_id
+    }
+
+    fn allocate_label_id(&mut self) -> LabelId {
+        self.next_label_id += 1;
+        self.next_label_id
     }
 }
 
@@ -1792,5 +2209,291 @@ mod tests {
         assert_eq!(model.supports.len(), 1);
         assert!(scene.undo());
         assert!(scene.redo());
+    }
+
+    #[test]
+    fn ctrl_toggle_and_shift_range_keep_an_active_detail_model() {
+        let mut scene = Scene::default();
+        let first = add_cube(&mut scene, "First");
+        let second = add_cube(&mut scene, "Second");
+        let third = add_cube(&mut scene, "Third");
+        assert!(scene.select(first));
+        assert!(scene.toggle_selected(second));
+        assert_eq!(scene.selected(), Some(second));
+        assert_eq!(
+            scene.selected_ids().iter().copied().collect::<Vec<_>>(),
+            vec![first, second]
+        );
+        assert!(scene.select_range(third, true));
+        assert_eq!(scene.selected_count(), 3);
+        assert_eq!(scene.selected(), Some(third));
+        assert!(scene.toggle_selected(second));
+        assert_eq!(
+            scene.selected_ids().iter().copied().collect::<Vec<_>>(),
+            vec![first, third]
+        );
+        assert!(scene.toggle_selected(third));
+        assert_eq!(scene.selected(), Some(first));
+        assert_eq!(scene.selected_count(), 1);
+        assert!(scene.select(first));
+        assert!(scene.select_range(third, false));
+        assert_eq!(scene.selected_count(), 3);
+        assert_eq!(scene.selected(), Some(third));
+        assert!(scene.activate_selected(second));
+        assert_eq!(scene.selected(), Some(second));
+        assert_eq!(scene.selected_count(), 3);
+        assert!(!scene.toggle_selected(999));
+    }
+
+    #[test]
+    fn group_move_coalesces_to_one_undo_and_support_positions_follow() {
+        let mut scene = Scene::default();
+        let first = add_cube(&mut scene, "First");
+        let second = add_cube(&mut scene, "Second");
+        let mut second_transform = scene.model(second).unwrap().transform;
+        second_transform.position[0] += 20.0;
+        scene.set_transform(second, second_transform).unwrap();
+        scene.select(first);
+        scene.toggle_selected(second);
+        let support = scene.add_support(first, [2.0, 3.0, 4.0], SupportLevel::Medium);
+        let before: Vec<_> = scene.models().iter().map(|model| model.transform).collect();
+        let support_before = scene.model(first).unwrap().world_supports()[0].position;
+
+        let mut target = scene.model(second).unwrap().transform;
+        target.position = [target.position[0] + 3.0, target.position[1] - 2.0, 7.0];
+        scene
+            .set_active_transform_coalesced(second, target)
+            .unwrap();
+        target.position[0] += 2.0;
+        scene
+            .set_active_transform_coalesced(second, target)
+            .unwrap();
+        let after = scene
+            .models()
+            .iter()
+            .map(|model| model.transform)
+            .collect::<Vec<_>>();
+        for axis in 0..3 {
+            assert!(
+                (after[0].position[axis] - before[0].position[axis] - [5.0, -2.0, 7.0][axis]).abs()
+                    < 0.0001
+            );
+            assert!(
+                (after[1].position[axis] - before[1].position[axis] - [5.0, -2.0, 7.0][axis]).abs()
+                    < 0.0001
+            );
+        }
+        let support_after = scene.model(first).unwrap().world_supports()[0].position;
+        assert_vec3_near(
+            support_after,
+            [
+                support_before[0] + 5.0,
+                support_before[1] - 2.0,
+                support_before[2] + 7.0,
+            ],
+        );
+        assert!(scene.undo());
+        assert_eq!(
+            scene
+                .models()
+                .iter()
+                .map(|model| model.transform)
+                .collect::<Vec<_>>(),
+            before
+        );
+        assert_eq!(scene.model(first).unwrap().supports[0].id, support.unwrap());
+        assert_vec3_near(
+            scene.model(first).unwrap().world_supports()[0].position,
+            support_before,
+        );
+        assert!(scene.redo());
+        assert_eq!(
+            scene
+                .models()
+                .iter()
+                .map(|model| model.transform)
+                .collect::<Vec<_>>(),
+            after
+        );
+    }
+
+    #[test]
+    fn group_rotate_scale_and_mirror_preserve_formation_and_undo_atomically() {
+        for operation in ["rotate", "scale", "mirror"] {
+            let mut scene = Scene::default();
+            let first = add_cube(&mut scene, "First");
+            let second = add_cube(&mut scene, "Second");
+            let mut second_transform = scene.model(second).unwrap().transform;
+            second_transform.position[0] += 20.0;
+            scene.set_transform(second, second_transform).unwrap();
+            scene.select(first);
+            scene.toggle_selected(second);
+            let before: Vec<_> = scene.models().iter().map(|model| model.transform).collect();
+            let pivot = scene.selection_pivot();
+            let mut target = scene.model(second).unwrap().transform;
+            match operation {
+                "rotate" => target.rotation_deg[2] += 90.0,
+                "scale" => target.scale_percent = [200.0; 3],
+                "mirror" => target.scale_percent[0] = -target.scale_percent[0],
+                _ => unreachable!(),
+            }
+            scene.set_active_transform(second, target).unwrap();
+            let after: Vec<_> = scene.models().iter().map(|model| model.transform).collect();
+            assert_ne!(before, after, "{operation}");
+            match operation {
+                "rotate" => {
+                    assert!(after
+                        .iter()
+                        .all(|transform| transform.rotation_deg[2] == 90.0));
+                    assert!((after[0].position[1] - (pivot[1] - 10.0)).abs() < 0.0001);
+                }
+                "scale" => {
+                    assert!(after
+                        .iter()
+                        .all(|transform| transform.scale_percent == [200.0; 3]));
+                    assert!(
+                        (after[0].position[0] - (2.0 * before[0].position[0] - pivot[0])).abs()
+                            < 0.0001
+                    );
+                }
+                "mirror" => {
+                    assert!(after
+                        .iter()
+                        .all(|transform| transform.scale_percent[0] == -100.0));
+                    assert!(
+                        (after[0].position[0] - (2.0 * pivot[0] - before[0].position[0])).abs()
+                            < 0.0001
+                    );
+                }
+                _ => unreachable!(),
+            }
+            assert!(scene.undo(), "{operation}");
+            assert_eq!(
+                scene
+                    .models()
+                    .iter()
+                    .map(|model| model.transform)
+                    .collect::<Vec<_>>(),
+                before
+            );
+            assert!(scene.redo(), "{operation}");
+            assert_eq!(
+                scene
+                    .models()
+                    .iter()
+                    .map(|model| model.transform)
+                    .collect::<Vec<_>>(),
+                after
+            );
+        }
+    }
+
+    #[test]
+    fn group_duplicate_and_delete_each_restore_models_and_selection_in_one_step() {
+        let mut scene = Scene::default();
+        let first = add_cube(&mut scene, "First");
+        let second = add_cube(&mut scene, "Second");
+        scene.select(first);
+        scene.toggle_selected(second);
+        let duplicates = scene.duplicate_selection();
+        assert_eq!(duplicates.len(), 2);
+        assert_eq!(scene.models().len(), 4);
+        assert_eq!(
+            scene.selected_ids().iter().copied().collect::<Vec<_>>(),
+            duplicates
+        );
+        assert_eq!(scene.selected(), duplicates.last().copied());
+        assert!(scene.undo());
+        assert_eq!(scene.models().len(), 2);
+        assert_eq!(
+            scene.selected_ids().iter().copied().collect::<Vec<_>>(),
+            vec![first, second]
+        );
+        assert!(scene.redo());
+        assert_eq!(scene.models().len(), 4);
+        assert!(scene.remove_selection());
+        assert_eq!(scene.models().len(), 2);
+        assert_eq!(
+            scene
+                .models()
+                .iter()
+                .map(|model| model.id)
+                .collect::<Vec<_>>(),
+            vec![first, second]
+        );
+        assert_eq!(scene.selected(), Some(second));
+        assert_eq!(scene.selected_count(), 1);
+        assert!(scene.undo());
+        assert_eq!(scene.models().len(), 4);
+        assert_eq!(
+            scene.selected_ids().iter().copied().collect::<Vec<_>>(),
+            duplicates
+        );
+        scene.select(first);
+        scene.select_range(*duplicates.last().unwrap(), false);
+        assert!(scene.remove_selection());
+        assert!(scene.models().is_empty());
+        assert_eq!(scene.selected(), None);
+        assert!(scene.selected_ids().is_empty());
+        assert!(scene.undo());
+        assert_eq!(scene.models().len(), 4);
+        assert_eq!(scene.selected_count(), 4);
+    }
+
+    #[test]
+    fn label_add_remove_and_mesh_replacement_are_undoable() {
+        let mut scene = Scene::default();
+        let id = scene.add_model(
+            "Cube".into(),
+            None,
+            Arc::new(
+                lumislice_slice::stl::load_stl(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/cube.stl"),
+                )
+                .unwrap(),
+            ),
+            [100.0, 100.0],
+        );
+        let original = scene.model(id).unwrap().mesh.clone();
+        let label = scene
+            .add_label(
+                id,
+                LabelOptions {
+                    text: "Деталь 01".into(),
+                    height_mm: 2.0,
+                    depth_mm: 0.4,
+                    ..LabelOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(scene.model(id).unwrap().labels.len(), 1);
+        assert_ne!(scene.model(id).unwrap().mesh.tris, original.tris);
+        assert!(scene.undo());
+        assert!(scene.model(id).unwrap().labels.is_empty());
+        assert_eq!(scene.model(id).unwrap().mesh.tris, original.tris);
+        assert!(scene.redo());
+        assert_eq!(scene.model(id).unwrap().labels[0].id, label);
+        assert!(scene.remove_label(id, label).unwrap());
+        assert_eq!(scene.model(id).unwrap().mesh.tris, original.tris);
+        assert!(scene.undo());
+        assert_eq!(scene.model(id).unwrap().labels.len(), 1);
+        let labeled = scene.model(id).unwrap().mesh.clone();
+        assert!(scene.replace_mesh(id, original.clone()));
+        assert!(scene.model(id).unwrap().mesh.tris.len() >= labeled.tris.len());
+        assert_eq!(scene.model(id).unwrap().labels.len(), 1);
+        assert!(scene.undo());
+        assert_eq!(scene.model(id).unwrap().mesh.tris, labeled.tris);
+        let scaled_base = transform_mesh(
+            &original,
+            Transform {
+                scale_percent: [200.0; 3],
+                ..Transform::default()
+            },
+        );
+        assert!(scene.replace_mesh(id, Arc::new(scaled_base)));
+        assert_eq!(scene.model(id).unwrap().labels.len(), 1);
+        assert!((scene.model(id).unwrap().labels[0].transform.origin[2] - 20.0).abs() < 0.0001);
+        assert!(scene.undo());
+        assert_eq!(scene.model(id).unwrap().mesh.tris, labeled.tris);
     }
 }

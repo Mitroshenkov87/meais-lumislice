@@ -57,9 +57,17 @@ pub struct SupportSurfaceEdit {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub struct ModelSelection {
+    pub id: ModelId,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub keep_selection: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct ViewportEvent {
     pub rect: egui::Rect,
-    pub selected: Option<ModelId>,
+    pub selected: Option<ModelSelection>,
     pub transform: Option<TransformEdit>,
     pub support_added: Option<SupportSurfaceEdit>,
     pub support_removed: Option<SupportSelection>,
@@ -300,7 +308,7 @@ pub fn show(
         let pointer = ui.input(|input| input.pointer.latest_pos());
         let over_selected = pointer
             .and_then(|position| pick_model(scene.models(), &camera, rect, position))
-            .is_some_and(|id| scene.selected() == Some(id));
+            .is_some_and(|id| scene.is_selected(id));
         if !manual_supports && modifiers.ctrl && over_selected && scroll.abs() > f32::EPSILON {
             if let Some(model) = scene.selected_model() {
                 let mut transform = model.transform;
@@ -326,11 +334,11 @@ pub fn show(
     let pointer_over_selected = response
         .hover_pos()
         .and_then(|position| pick_model(scene.models(), &camera, rect, position))
-        .is_some_and(|id| scene.selected() == Some(id));
+        .is_some_and(|id| scene.is_selected(id));
     let show_gizmo =
         should_show_gizmo(manual_supports, pointer_over_selected, state.drag.is_some());
     let gizmo = show_gizmo
-        .then(|| GizmoGeometry::new(scene.selected_model(), &camera, rect, mode, modifiers.shift))
+        .then(|| GizmoGeometry::new(scene, &camera, rect, mode, modifiers.shift))
         .flatten();
     let markers = manual_supports.then(|| support_markers(scene, &camera, rect));
     if manual_supports {
@@ -404,7 +412,13 @@ pub fn show(
         if response.clicked() {
             event.selected = response
                 .interact_pointer_pos()
-                .and_then(|position| pick_model(scene.models(), &camera, rect, position));
+                .and_then(|position| pick_model(scene.models(), &camera, rect, position))
+                .map(|id| ModelSelection {
+                    id,
+                    ctrl: modifiers.ctrl,
+                    shift: modifiers.shift,
+                    keep_selection: false,
+                });
         }
     }
     if response.drag_stopped_by(egui::PointerButton::Primary) {
@@ -417,7 +431,8 @@ pub fn show(
         rect,
         ViewportCallback {
             models: scene.models().to_vec(),
-            selected: scene.selected(),
+            selected: scene.selected_ids().iter().copied().collect(),
+            active: scene.selected(),
             selected_support,
             plate: geometry.plate,
             build_height_mm: geometry.build_height_mm,
@@ -447,7 +462,8 @@ pub fn show(
 
 struct ViewportCallback {
     models: Vec<SceneModel>,
-    selected: Option<ModelId>,
+    selected: Vec<ModelId>,
+    active: Option<ModelId>,
     selected_support: Option<SupportSelection>,
     plate: [f32; 2],
     build_height_mm: f32,
@@ -487,7 +503,8 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             self.plate,
             self.build_height_mm,
             &self.models,
-            self.selected,
+            &self.selected,
+            self.active,
             &self.out_of_bounds,
             &self.highlights,
             &camera,
@@ -753,16 +770,24 @@ struct GizmoGeometry {
 
 impl GizmoGeometry {
     fn new(
-        model: Option<&SceneModel>,
+        scene: &Scene,
         camera: &Camera,
         rect: egui::Rect,
         mode: GizmoMode,
         shift: bool,
     ) -> Option<Self> {
-        let model = model?;
-        let center_world = model.transform.position;
+        scene.selected_model()?;
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for model in scene.selected_models() {
+            let (model_lo, model_hi) = model.world_bounds();
+            for axis in 0..3 {
+                lo[axis] = lo[axis].min(model_lo[axis]);
+                hi[axis] = hi[axis].max(model_hi[axis]);
+            }
+        }
+        let center_world = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, lo[2]];
         let center_screen = camera.project(rect, center_world)?;
-        let (lo, hi) = model.world_bounds();
         let model_size = (0..3)
             .map(|axis| hi[axis] - lo[axis])
             .fold(0.0_f32, f32::max);
@@ -948,7 +973,12 @@ fn begin_gizmo_drag(
     let Some(model) = scene.model(id) else {
         return;
     };
-    event.selected = Some(id);
+    event.selected = Some(ModelSelection {
+        id,
+        ctrl: false,
+        shift: false,
+        keep_selection: scene.is_selected(id),
+    });
     let original = model.transform;
     let operation = if shift {
         Some(GizmoHit::Rotate(match hit {
@@ -1289,7 +1319,8 @@ fn build_vertices(
     plate: [f32; 2],
     build_height_mm: f32,
     models: &[SceneModel],
-    selected: Option<ModelId>,
+    selected: &[ModelId],
+    active: Option<ModelId>,
     out_of_bounds: &[ModelId],
     highlights: &HighlightMap,
     camera: &Camera,
@@ -1305,8 +1336,10 @@ fn build_vertices(
         let outside = out_of_bounds.contains(&model.id);
         let base_color = if outside {
             [0.95, 0.08, 0.12, 1.0]
-        } else if selected == Some(model.id) {
+        } else if active == Some(model.id) {
             [0.78, 0.61, 0.88, 1.0]
+        } else if selected.contains(&model.id) {
+            [0.64, 0.42, 0.82, 1.0]
         } else {
             [0.48, 0.27, 0.66, 1.0]
         };
