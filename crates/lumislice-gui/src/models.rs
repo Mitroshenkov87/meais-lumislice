@@ -545,7 +545,7 @@ impl ModelManager {
                                     if model.optional {
                                         ui.label(
                                             RichText::new(Text::OptionalPack.get(language))
-                                                .color(theme::ACCENT),
+                                                .color(theme::GOLD),
                                         );
                                     }
                                     ui.label(

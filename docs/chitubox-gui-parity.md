@@ -64,7 +64,7 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Exposure/calibration test generator | Main printer section → **Калибровка засветки / Exposure calibration** | Configurable test dimensions and exposure list generate one native job per exposure plus a JSON manifest. |
 | [x] | Network discovery, upload and monitoring | Main printer section → **Сетевая печать / Network printing** | UDP discovery and HTTP JSON v1 upload/status monitoring for declared compatible printers. Other protocols require their own implementation and validation. |
 | [~] | Collision detection and measurement | Viewport bounds and model dimensions | Build-volume bounds are checked; model-to-model collision, point/plane measurement and ruler tools are absent. |
-| [~] | Interface and viewport personalization | **Вид → Язык интерфейса** and **Тёмный уголь** theme | Russian and English UI with the Тёмный уголь theme; platform/grid/color/lighting editors are absent. |
+| [~] | Interface and viewport personalization | **Вид → Язык интерфейса** and **Маракуя** theme | Russian and English UI with the Маракуя theme; platform/grid/color/lighting editors are absent. |
 | [~] | Multiple simultaneous platforms | Single build plate | One scene/build plate per project. |
 | [ ] | Account, ChituHive, upgrades and cloud services | No corresponding GUI control | Lumislice has no account/cloud/model-store workflow; local preparation and slicing remain available offline. |
 

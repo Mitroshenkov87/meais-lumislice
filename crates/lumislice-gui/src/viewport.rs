@@ -672,7 +672,7 @@ fn paint_support_markers(
             theme::TEXT
         } else {
             match marker.origin {
-                SupportOrigin::Auto => theme::ACCENT,
+                SupportOrigin::Auto => theme::PURPLE_LIGHT,
                 SupportOrigin::Manual => theme::MUTED,
             }
         };
@@ -680,7 +680,7 @@ fn paint_support_markers(
         painter.circle_stroke(
             marker.position,
             if is_selected { 9.0 } else { 6.0 },
-            egui::Stroke::new(1.0, theme::ACCENT_DARK),
+            egui::Stroke::new(1.0, theme::PURPLE_DARK),
         );
     }
 }
@@ -875,7 +875,7 @@ fn paint_gizmo(painter: &egui::Painter, gizmo: &GizmoGeometry, mode: GizmoMode, 
             3.0,
             egui::Stroke::new(
                 1.0,
-                egui::Color32::from_rgba_unmultiplied(0xE8, 0xE9, 0xEB, 160),
+                egui::Color32::from_rgba_unmultiplied(0xF1, 0xEA, 0xDC, 160),
             ),
         );
     }
@@ -885,12 +885,12 @@ fn paint_gizmo(painter: &egui::Painter, gizmo: &GizmoGeometry, mode: GizmoMode, 
             painter.rect_filled(
                 rect,
                 1.0,
-                egui::Color32::from_rgba_unmultiplied(0xE8, 0xE9, 0xEB, 150),
+                egui::Color32::from_rgba_unmultiplied(0xF1, 0xEA, 0xDC, 150),
             );
             painter.rect_stroke(
                 rect,
                 1.0,
-                egui::Stroke::new(1.0, theme::ACCENT),
+                egui::Stroke::new(1.0, theme::PURPLE_LIGHT),
                 egui::StrokeKind::Inside,
             );
         }
@@ -1169,10 +1169,10 @@ fn push_build_volume(vertices: &mut Vec<Vertex>, plate: [f32; 2], height: f32) {
         [plate[0], 0.0, -0.08],
         [plate[0], plate[1], -0.08],
         [0.0, plate[1], -0.08],
-        [0.14, 0.14, 0.16, 1.0],
+        [0.10, 0.035, 0.13, 1.0],
     );
     let line_width = plate[0].max(plate[1]) / 900.0;
-    let grid_color = [0.25, 0.27, 0.30, 1.0];
+    let grid_color = [0.30, 0.13, 0.34, 1.0];
     for index in 1..=(plate[0] / 10.0).ceil() as u32 {
         let x = index as f32 * 10.0;
         if x < plate[0] {
@@ -1210,7 +1210,7 @@ fn push_build_volume(vertices: &mut Vec<Vertex>, plate: [f32; 2], height: f32) {
             *start,
             end,
             line_width * 1.6,
-            [0.78, 0.64, 0.30, 1.0],
+            [0.58, 0.32, 0.68, 1.0],
         );
         let top = [start[0], start[1], height];
         push_world_line(
@@ -1218,14 +1218,14 @@ fn push_build_volume(vertices: &mut Vec<Vertex>, plate: [f32; 2], height: f32) {
             *start,
             top,
             line_width * 1.4,
-            [0.34, 0.36, 0.40, 1.0],
+            [0.42, 0.24, 0.52, 1.0],
         );
         push_world_line(
             vertices,
             top,
             [end[0], end[1], height],
             line_width * 1.4,
-            [0.34, 0.36, 0.40, 1.0],
+            [0.42, 0.24, 0.52, 1.0],
         );
     }
     let marker = 10.0_f32.min(plate[0] * 0.2).min(plate[1] * 0.2);
@@ -1306,9 +1306,9 @@ fn build_vertices(
         let base_color = if outside {
             [0.95, 0.08, 0.12, 1.0]
         } else if selected == Some(model.id) {
-            [0.78, 0.64, 0.30, 1.0]
+            [0.78, 0.61, 0.88, 1.0]
         } else {
-            [0.50, 0.53, 0.58, 1.0]
+            [0.48, 0.27, 0.66, 1.0]
         };
         let world_mesh = model.world_mesh();
         for (index, triangle) in world_mesh.tris.iter().enumerate() {
@@ -1341,8 +1341,8 @@ fn build_vertices(
                         [0.90, 0.86, 0.80, 1.0]
                     } else {
                         match support.origin {
-                            SupportOrigin::Auto => [0.60, 0.48, 0.24, 1.0],
-                            SupportOrigin::Manual => [0.58, 0.60, 0.64, 1.0],
+                            SupportOrigin::Auto => [0.56, 0.30, 0.78, 1.0],
+                            SupportOrigin::Manual => [0.65, 0.52, 0.72, 1.0],
                         }
                     };
                     push_support_preview(&mut triangles, camera, &support, 0.0, color);
