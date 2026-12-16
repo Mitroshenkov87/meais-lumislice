@@ -1,6 +1,41 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentOptions {
+    pub endpoint: Option<Option<PathBuf>>,
+    pub read_only: bool,
+}
+
+pub fn agent_options(args: impl IntoIterator<Item = OsString>) -> Result<AgentOptions, String> {
+    let mut options = AgentOptions::default();
+    let mut args = args.into_iter();
+    while let Some(argument) = args.next() {
+        if argument == "--agent-read-only" {
+            options.read_only = true;
+        } else if argument == "--agent-ipc" {
+            let endpoint = args
+                .next()
+                .filter(|value| !value.to_string_lossy().starts_with('-'));
+            options.endpoint = Some(endpoint.map(PathBuf::from));
+        } else if let Some(path) = argument
+            .to_str()
+            .and_then(|value| value.strip_prefix("--agent-ipc="))
+        {
+            if path.is_empty() {
+                return Err(
+                    "--agent-ipc requires a socket path or no value for the default".into(),
+                );
+            }
+            options.endpoint = Some(Some(PathBuf::from(path)));
+        }
+    }
+    if options.read_only && options.endpoint.is_none() {
+        return Err("--agent-read-only requires --agent-ipc".into());
+    }
+    Ok(options)
+}
+
 pub fn initial_model(
     args: impl IntoIterator<Item = OsString>,
     environment: Option<OsString>,
@@ -27,6 +62,12 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<PathBuf
             .and_then(|argument| argument.strip_prefix("--open="))
         {
             set_open_path(&mut initial_model, OsString::from(path))?;
+        } else if argument == "--agent-read-only" {
+        } else if argument == "--agent-ipc" {
+            let _ = args
+                .next()
+                .filter(|value| !value.to_string_lossy().starts_with('-'));
+        } else if argument.to_string_lossy().starts_with("--agent-ipc=") {
         } else if argument.to_string_lossy().starts_with('-') {
             return Err(format!("unknown option: {}", argument.to_string_lossy()));
         } else if initial_model.is_some() {

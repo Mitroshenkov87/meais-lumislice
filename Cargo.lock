@@ -2739,6 +2739,7 @@ dependencies = [
 name = "lumislice-control"
 version = "10.11.0"
 dependencies = [
+ "libc",
  "lumislice-core",
  "lumislice-fileformats",
  "lumislice-mesh-ops",
@@ -2804,11 +2805,13 @@ dependencies = [
 name = "lumislice-gui"
 version = "10.11.0"
 dependencies = [
+ "base64 0.22.1",
  "bytemuck",
  "eframe",
  "egui-wgpu",
  "image",
  "libc",
+ "lumislice-control",
  "lumislice-core",
  "lumislice-fileformats",
  "lumislice-gen",

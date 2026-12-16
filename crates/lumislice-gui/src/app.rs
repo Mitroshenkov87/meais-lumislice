@@ -1,3 +1,5 @@
+mod agent;
+
 use crate::analysis::{FaceHighlight, HighlightMap};
 use crate::custom_printer::CustomPrinterProfile;
 use crate::custom_resin::CustomResinProfile;
@@ -23,7 +25,7 @@ use lumislice_core::{
 };
 use lumislice_slice::Mesh;
 use lumislice_supports::{SupportLevel, SupportProfile, SupportStructure};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
@@ -147,6 +149,16 @@ enum WorkerResult {
     Failed {
         error: String,
     },
+}
+
+#[derive(Clone)]
+struct AgentOperation {
+    command: String,
+    status: String,
+    completed: Option<u64>,
+    total: Option<u64>,
+    result: Option<lumislice_control::ControlResult>,
+    error: Option<lumislice_control::ControlError>,
 }
 
 struct HighlightWorkerResult {
@@ -294,12 +306,20 @@ pub struct LumisliceApp {
     last_title: std::cell::RefCell<String>,
     preferences_dir: Option<PathBuf>,
     last_saved_preferences: crate::recent::Preferences,
+    agent_ipc: Option<crate::agent_ipc::AgentIpc>,
+    agent_events: VecDeque<serde_json::Value>,
+    agent_event_sequence: u64,
+    agent_operations: HashMap<String, AgentOperation>,
+    agent_requests: HashMap<String, (String, lumislice_control::ControlResult)>,
+    agent_slice_operation: Option<String>,
+    agent_next_operation: u64,
 }
 
 impl LumisliceApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         initial_model: Option<PathBuf>,
+        agent_ipc: Option<(Option<PathBuf>, bool)>,
     ) -> Result<Self, String> {
         cc.egui_ctx
             .send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
@@ -424,6 +444,9 @@ impl LumisliceApp {
             language,
         );
         let native_output_format = engine::OutputFormat::native(&printers[selected_printer]);
+        let agent_ipc = agent_ipc
+            .map(|(endpoint, read_only)| crate::agent_ipc::AgentIpc::spawn(endpoint, read_only))
+            .transpose()?;
         let mut initial_platform = Platform::new(
             1,
             "Platform 1".into(),
@@ -591,6 +614,13 @@ impl LumisliceApp {
             last_title: std::cell::RefCell::new(String::new()),
             preferences_dir,
             last_saved_preferences: preferences,
+            agent_ipc,
+            agent_events: VecDeque::new(),
+            agent_event_sequence: 0,
+            agent_operations: HashMap::new(),
+            agent_requests: HashMap::new(),
+            agent_slice_operation: None,
+            agent_next_operation: 1,
         };
         if app.workspace_tab == WorkspaceTab::Preview {
             app.view_mode = ViewMode::Layers;
@@ -975,6 +1005,7 @@ impl LumisliceApp {
         self.estimate_job = None;
         self.estimate = None;
         self.revision = self.revision.wrapping_add(1);
+        self.agent_event("revision_changed", None);
         self.view_mode = ViewMode::Model;
         self.layer_selection = LayerSelection::default();
         self.layer_view.reset();
@@ -2341,6 +2372,7 @@ impl LumisliceApp {
                 }) => {
                     if platform_id == self.platforms.active_id() && revision == self.revision {
                         self.slice_progress = Some((completed, total));
+                        self.agent_slice_progress(completed, total);
                     }
                 }
                 Ok(result) => break result,
@@ -2541,6 +2573,10 @@ impl LumisliceApp {
                 format,
                 revision,
             } => {
+                if self.agent_slice_cancelled() {
+                    self.agent_slice_operation = None;
+                    return;
+                }
                 if jobs.is_empty() {
                     if platform_id == self.platforms.active_id() {
                         self.set_error("Slicing produced no parameter jobs".into());
@@ -2571,7 +2607,9 @@ impl LumisliceApp {
                         self.parameter_jobs = jobs;
                         self.job_is_imported = false;
                         self.job_format = Some(format);
+                        self.finish_agent_slice(true);
                     } else {
+                        self.finish_agent_slice(false);
                         self.status = self.t(Text::Ready).to_owned();
                         self.status_is_error = false;
                     }
@@ -2667,7 +2705,10 @@ impl LumisliceApp {
                     self.focus_layer_issue(0);
                 }
             }
-            WorkerResult::Failed { error } => self.set_error(error),
+            WorkerResult::Failed { error } => {
+                self.fail_agent_slice(&error);
+                self.set_error(error);
+            }
             WorkerResult::SliceProgress { .. } => unreachable!(),
         }
     }
@@ -7953,6 +7994,7 @@ fn viewport_color_row(ui: &mut egui::Ui, label: &str, color: &mut [u8; 3]) {
 impl eframe::App for LumisliceApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_worker();
+        self.poll_agent_ipc(ui.ctx());
         self.poll_overhang_worker();
         self.poll_generation();
         if self.splash_started.elapsed() < self.splash_duration {
@@ -7996,6 +8038,15 @@ impl eframe::App for LumisliceApp {
                     theme::TEXT
                 };
                 ui.label(RichText::new(&self.status).color(color));
+                if self.agent_ipc.as_ref().is_some_and(|ipc| ipc.is_active()) {
+                    ui.separator();
+                    ui.label(RichText::new("Agent active").color(theme::ACCENT));
+                    if ui.button("Disconnect agent").clicked() {
+                        if let Some(ipc) = &self.agent_ipc {
+                            ipc.disconnect();
+                        }
+                    }
+                }
                 if self.busy == Some(Operation::Slice) {
                     if let Some((completed, total)) = self.slice_progress {
                         if total > 0 {

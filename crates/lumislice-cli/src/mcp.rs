@@ -1,4 +1,7 @@
-use lumislice_control::{tool_specs, HeadlessSession, STATE_URI};
+use lumislice_control::{
+    gui_tool_specs, tool_specs, ControlError, ControlResult, GuiSession, HeadlessSession, ToolSpec,
+    STATE_URI,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -8,9 +11,107 @@ use std::time::Duration;
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
+enum Backend {
+    Headless(Box<HeadlessSession>),
+    Gui(GuiSession),
+}
+
+impl Backend {
+    fn execute(
+        &mut self,
+        command: &str,
+        arguments: Value,
+        expected_revision: Option<u64>,
+        request_id: String,
+    ) -> Result<ControlResult, ControlError> {
+        match self {
+            Self::Headless(session) => {
+                session.execute(command, arguments, expected_revision, request_id)
+            }
+            Self::Gui(session) => {
+                session.execute(command, arguments, expected_revision, request_id)
+            }
+        }
+    }
+
+    fn tools(&self) -> Vec<ToolSpec> {
+        match self {
+            Self::Headless(_) => tool_specs()
+                .into_iter()
+                .filter(|tool| !tool.name.starts_with("gui."))
+                .collect(),
+            Self::Gui(_) => gui_tool_specs(),
+        }
+    }
+
+    fn events(&mut self, after: u64) -> Result<Vec<Value>, String> {
+        match self {
+            Self::Headless(session) => {
+                session.poll_operations();
+                let (events, _, _) = session.events(after, 256);
+                Ok(events.into_iter().map(|event| json!(event)).collect())
+            }
+            Self::Gui(session) => {
+                let result = session
+                    .execute(
+                        "events.read",
+                        json!({"after_sequence": after, "limit": 256}),
+                        None,
+                        format!("events-{after}"),
+                    )
+                    .map_err(|error| error.message)?;
+                Ok(result.result["events"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default())
+            }
+        }
+    }
+
+    fn cancel_operation(&mut self, operation_id: &str) {
+        match self {
+            Self::Headless(session) => {
+                let _ = session.cancel_operation(operation_id);
+            }
+            Self::Gui(session) => {
+                let _ = session.execute(
+                    "operation.cancel",
+                    json!({"operation_id": operation_id}),
+                    None,
+                    format!("cancel-{operation_id}"),
+                );
+            }
+        }
+    }
+
+    fn cancel_all(&mut self) {
+        match self {
+            Self::Headless(session) => session.cancel_all(),
+            Self::Gui(session) => session.cancel_all(),
+        }
+    }
+
+    fn resolve_confirmation(
+        &mut self,
+        confirmation_id: &str,
+        approved: bool,
+    ) -> Result<Value, ControlError> {
+        match self {
+            Self::Headless(session) => session.resolve_confirmation(confirmation_id, approved),
+            Self::Gui(_) => Err(ControlError::new(
+                0,
+                "unsupported",
+                "GUI confirmations are mediated by the application",
+            )),
+        }
+    }
+}
+
 pub fn run(arguments: &[String]) -> Result<(), String> {
     let mut backend = "headless";
     let mut project = None;
+    let mut endpoint = None;
+    let mut read_only = false;
     let mut index = 0;
     while index < arguments.len() {
         match arguments[index].as_str() {
@@ -24,16 +125,30 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
                     arguments.get(index).ok_or("--project requires a path")?,
                 ));
             }
+            "--endpoint" => {
+                index += 1;
+                endpoint = Some(PathBuf::from(
+                    arguments.get(index).ok_or("--endpoint requires a path")?,
+                ));
+            }
+            "--read-only" => read_only = true,
             option => return Err(format!("Unknown mcp option: {option}")),
         }
         index += 1;
     }
-    if backend != "headless" {
-        return Err("Only --backend headless is implemented; GUI IPC is unavailable".into());
+    if backend == "gui" && project.is_some() {
+        return Err("--project is only valid with --backend headless".into());
     }
-    let mut session = match project {
-        Some(path) => HeadlessSession::open_project(&path)?,
-        None => HeadlessSession::new()?,
+    let mut session = match backend {
+        "headless" => Backend::Headless(Box::new(match project {
+            Some(path) => HeadlessSession::open_project(&path)?,
+            None => HeadlessSession::new()?,
+        })),
+        "gui" => {
+            let endpoint = endpoint.unwrap_or_else(lumislice_control::default_gui_endpoint);
+            Backend::Gui(GuiSession::connect(&endpoint, read_only)?)
+        }
+        _ => return Err("--backend must be headless or gui".into()),
     };
     let (input_sender, input_receiver) = mpsc::channel();
     std::thread::Builder::new()
@@ -51,21 +166,19 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     let mut request_operations = HashMap::<String, String>::new();
     let mut event_sequence = 0;
     loop {
-        session.poll_operations();
-        let (events, _, latest) = session.events(event_sequence, 256);
-        for event in events {
-            event_sequence = event.sequence;
-            if event.kind == "progress" {
+        for event in session.events(event_sequence)? {
+            event_sequence = event["sequence"].as_u64().unwrap_or(event_sequence);
+            if event["kind"] == "progress" {
                 write_message(
                     &mut stdout,
                     &json!({
                         "jsonrpc": "2.0",
                         "method": "notifications/progress",
                         "params": {
-                            "progressToken": event.operation_id,
-                            "progress": event.completed.unwrap_or(0),
-                            "total": event.total,
-                            "message": event.command,
+                            "progressToken": event["operation_id"],
+                            "progress": event["completed"].as_u64().unwrap_or(0),
+                            "total": event["total"],
+                            "message": event["command"],
                         }
                     }),
                 )?;
@@ -80,7 +193,6 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
                 )?;
             }
         }
-        event_sequence = event_sequence.max(latest.min(event_sequence));
         match input_receiver.recv_timeout(Duration::from_millis(10)) {
             Ok(Ok(line)) => {
                 if line.trim().is_empty() {
@@ -123,7 +235,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
 }
 
 fn handle_request(
-    session: &mut HeadlessSession,
+    session: &mut Backend,
     request: &Value,
     request_operations: &mut HashMap<String, String>,
 ) -> Result<Option<Value>, String> {
@@ -135,7 +247,7 @@ fn handle_request(
         "notifications/cancelled" => {
             if let Some(request_id) = params.get("requestId").map(request_key) {
                 if let Some(operation_id) = request_operations.get(&request_id) {
-                    let _ = session.cancel_operation(operation_id);
+                    session.cancel_operation(operation_id);
                 }
             }
             None
@@ -170,12 +282,12 @@ fn handle_request(
         }
         "tools/list" => Some(rpc_result(
             id.clone().unwrap_or(Value::Null),
-            json!({"tools": tool_specs(), "nextCursor": Value::Null}),
+            json!({"tools": session.tools(), "nextCursor": Value::Null}),
         )),
         "tools/call" => {
             let response_id = id.clone().unwrap_or(Value::Null);
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            if !tool_specs().iter().any(|tool| tool.name == name) {
+            if !session.tools().iter().any(|tool| tool.name == name) {
                 Some(rpc_error(response_id, -32602, "Unknown tool"))
             } else {
                 let mut arguments = params

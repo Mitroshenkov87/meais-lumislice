@@ -1,3 +1,4 @@
+pub mod agent_ipc;
 pub mod analysis;
 pub mod app;
 pub mod branding;

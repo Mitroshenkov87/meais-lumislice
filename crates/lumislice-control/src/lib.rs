@@ -1,10 +1,15 @@
+mod ipc;
 mod operations;
 mod session;
 mod tools;
 
+pub use ipc::{
+    default_gui_endpoint, read_frame, write_frame, GuiSession, IpcClientHello, IpcResponse,
+    IpcServerHello, IPC_PROTOCOL_VERSION, MAX_IPC_REQUEST_BYTES, MAX_IPC_RESPONSE_BYTES,
+};
 pub use operations::{ControlEvent, OperationSnapshot, OperationStatus};
 pub use session::HeadlessSession;
-pub use tools::{cli_operation_names, tool_specs};
+pub use tools::{cli_operation_names, gui_tool_specs, tool_specs, ToolSpec};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -729,7 +729,120 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         false,
         true,
     );
+    add(
+        "gui.get_state",
+        "Get GUI state",
+        "Read the running GUI workspace, scene, job and camera.",
+        json!({}),
+        vec![],
+        true,
+        false,
+    );
+    add(
+        "gui.screenshot",
+        "Capture GUI screenshot",
+        "Capture only the running Lumislice application window.",
+        json!({}),
+        vec![],
+        true,
+        false,
+    );
+    add(
+        "gui.set_tab",
+        "Set GUI workspace",
+        "Select Prepare, Preview or Print.",
+        json!({"tab": {"type": "string", "enum": ["prepare", "preview", "print"]}}),
+        vec!["tab"],
+        false,
+        false,
+    );
+    add(
+        "gui.set_view",
+        "Set GUI view",
+        "Select model or layer view.",
+        json!({"view": {"type": "string", "enum": ["model", "layers", "prepare", "preview"]}}),
+        vec!["view"],
+        false,
+        false,
+    );
+    add(
+        "gui.set_camera",
+        "Set GUI camera",
+        "Set orbit yaw, pitch, zoom and pan.",
+        json!({"yaw": number(), "pitch": number(), "zoom": number(), "pan_mm": vector3()}),
+        vec![],
+        false,
+        false,
+    );
+    add(
+        "gui.focus_model",
+        "Focus model",
+        "Select and center a model in the GUI viewport.",
+        model_properties(),
+        vec!["model_id"],
+        false,
+        false,
+    );
+    add(
+        "gui.focus_layer",
+        "Focus layer",
+        "Show a layer in the GUI Preview workspace.",
+        json!({"layer": integer()}),
+        vec!["layer"],
+        false,
+        false,
+    );
+    add(
+        "gui.show_notification",
+        "Show GUI notification",
+        "Show agent activity in the GUI status bar.",
+        json!({"message": string()}),
+        vec!["message"],
+        false,
+        false,
+    );
     tools
+}
+
+pub fn gui_tool_specs() -> Vec<ToolSpec> {
+    tool_specs()
+        .into_iter()
+        .filter(|tool| {
+            matches!(
+                tool.name,
+                "session.info"
+                    | "session.capabilities"
+                    | "project.get_state"
+                    | "project.undo"
+                    | "project.redo"
+                    | "events.read"
+                    | "operation.status"
+                    | "operation.wait"
+                    | "operation.cancel"
+                    | "model.list"
+                    | "model.select"
+                    | "model.transform"
+                    | "model.mirror"
+                    | "model.rotate_90"
+                    | "model.lay_on_plate"
+                    | "model.auto_orient"
+                    | "model.fit_to_plate"
+                    | "scene.arrange"
+                    | "scene.bounds"
+                    | "job.slice"
+                    | "job.get_state"
+                    | "job.estimate"
+                    | "gui.get_state"
+                    | "gui.screenshot"
+                    | "gui.set_tab"
+                    | "gui.set_view"
+                    | "gui.set_camera"
+                    | "gui.focus_model"
+                    | "gui.focus_layer"
+                    | "gui.show_notification"
+            )
+        })
+        .collect()
 }
 
 fn spec(
