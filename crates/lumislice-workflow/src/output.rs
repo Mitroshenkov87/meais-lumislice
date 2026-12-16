@@ -13,6 +13,24 @@ pub fn declared_output_formats(
     printer: &Printer,
 ) -> Vec<OutputFormatChoice> {
     let Some(capability) = catalog.capability(printer) else {
+        if is_custom_printer(printer) {
+            let native = OutputFormat::native(printer);
+            return custom_output_formats()
+                .into_iter()
+                .map(|format| {
+                    let suffix = if format == native {
+                        printer.file_format.clone()
+                    } else {
+                        output_format_name(&format).to_owned()
+                    };
+                    OutputFormatChoice {
+                        native: format == native,
+                        suffix,
+                        format,
+                    }
+                })
+                .collect();
+        }
         return vec![OutputFormatChoice {
             suffix: printer.file_format.clone(),
             format: OutputFormat::native(printer),
@@ -36,6 +54,33 @@ pub fn declared_output_formats(
             }),
     );
     choices
+}
+
+fn is_custom_printer(printer: &Printer) -> bool {
+    printer.vendor == "Custom" && printer.source == "user"
+}
+
+fn output_format_name(format: &OutputFormat) -> &str {
+    match format {
+        OutputFormat::CtbEncrypted => "ctb-encrypted",
+        _ => format.extension(),
+    }
+}
+
+pub fn custom_output_formats() -> Vec<OutputFormat> {
+    OutputFormat::implemented()
+        .into_iter()
+        .filter(|format| {
+            !matches!(
+                format,
+                OutputFormat::Cws
+                    | OutputFormat::Goo
+                    | OutputFormat::Prz
+                    | OutputFormat::Zip
+                    | OutputFormat::Crmaslice
+            )
+        })
+        .collect()
 }
 
 pub fn resolve_output_format(
@@ -66,6 +111,33 @@ pub fn validate_output_format(
     format
         .ensure_supported()
         .map_err(|error| error.to_string())?;
+    if is_custom_printer(printer) {
+        if !custom_output_formats().contains(format) {
+            return Err(format!(
+                ".{} output requires a machine-specific built-in printer profile",
+                output_format_name(format)
+            ));
+        }
+        let required_resolution = match format {
+            OutputFormat::Qdx | OutputFormat::Qdt => Some((4000, 8000)),
+            OutputFormat::Wow => Some(lumislice_fileformats::wow::RESOLUTION),
+            OutputFormat::Fhd => Some(lumislice_fileformats::fhd::RESOLUTION),
+            _ => None,
+        };
+        if let Some(required) = required_resolution {
+            let actual = (printer.resolution_x, printer.resolution_y);
+            if actual != required {
+                return Err(format!(
+                    ".{} output requires {}x{} pixels; the custom profile is {}x{}",
+                    format.extension(),
+                    required.0,
+                    required.1,
+                    actual.0,
+                    actual.1
+                ));
+            }
+        }
+    }
     if let Some(capability) = catalog.capability(printer) {
         if !capability.declares(format.extension()) {
             return Err(undeclared_format_error(
@@ -74,6 +146,32 @@ pub fn validate_output_format(
                 &capability,
             ));
         }
+    }
+    Ok(())
+}
+
+pub fn validate_output_settings(
+    printer: &Printer,
+    format: &OutputFormat,
+    settings: &crate::print_settings::PrintSettings,
+) -> Result<(), String> {
+    validate_printer_output(printer, format)?;
+    if matches!(format, OutputFormat::Cbddlp)
+        && (settings.normal_params().has_extended_motion()
+            || settings.bottom_params().has_extended_motion())
+    {
+        return Err(
+            "CBDDLP export does not support rest-time, two-stage motion, or PWM settings; use CTB or an Anycubic archive"
+                .into(),
+        );
+    }
+    if matches!(format, OutputFormat::Qdx | OutputFormat::Qdt)
+        && settings.anti_alias_level != 1
+    {
+        return Err(format!(
+            ".{} export requires anti-alias level 1",
+            format.extension()
+        ));
     }
     Ok(())
 }
@@ -193,6 +291,37 @@ mod tests {
         let upcoming = OutputFormat::parse("future-suffix");
         assert!(!upcoming.is_supported());
         assert!(validate_output_format(&catalog, ctb_only, &upcoming).is_err());
+    }
+
+    #[test]
+    fn custom_printer_choices_include_generic_native_writers_without_duplicate_ctb_names() {
+        let printer = crate::custom_printer::CustomPrinterProfile {
+            id: "custom-format".into(),
+            output_format: "ctb-encrypted".into(),
+            ..crate::custom_printer::CustomPrinterProfile::default()
+        }
+        .printer()
+        .unwrap();
+        let catalog = OutputFormatCatalog::built_in().unwrap();
+        let choices = declared_output_formats(&catalog, &printer);
+        assert!(choices.len() > 40);
+        assert_eq!(
+            choices.iter().filter(|choice| choice.native).count(),
+            1
+        );
+        assert!(choices.iter().any(|choice| choice.suffix == "ctb"));
+        assert!(choices
+            .iter()
+            .any(|choice| choice.suffix == "ctb-encrypted"));
+        assert!(!choices.iter().any(|choice| choice.suffix == "goo"));
+        assert_eq!(
+            resolve_output_format(&catalog, &printer, Some("ctb")).unwrap(),
+            OutputFormat::Ctb
+        );
+        assert_eq!(
+            resolve_output_format(&catalog, &printer, Some("ctb-encrypted")).unwrap(),
+            OutputFormat::CtbEncrypted
+        );
     }
 
     #[test]

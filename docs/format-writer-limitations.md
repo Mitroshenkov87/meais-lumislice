@@ -4,6 +4,10 @@ Final integrated result: **90 additional native defaults are implemented**, on t
 
 The counts are enforced by the [all-profile writer/reader and exact-block test](../crates/lumislice-fileformats/src/output.rs) against the 198 [default-format declarations](../crates/lumislice-core/data/output-formats.toml). The [central registry](../crates/lumislice-fileformats/src/output.rs) also includes the declared, implemented `pws`, `qdt`, and `slc` alternates. Alternates do not change the native-default count.
 
+Verification for wave 7: all 175 `lumislice-fileformats` tests passed, including native write/read validation for every one of the 196 implemented defaults and the exact two-CXLINE block assertion. This is local round-trip evidence, not printer-acceptance evidence.
+
+Custom printer profiles can select a generic implemented writer instead of being fixed to CBDDLP. Machine-bound CWS, GOO, PRZ, ZIP, and CRMASLICE variants still require their built-in machine profiles. QDX/QDT require 4000×8000 pixels, WOW requires 480×854, and FHD requires 1920×1080; incompatible custom geometry is rejected before slicing. The selected writer is stored in the custom profile and the project's printer record.
+
 ## Search coverage
 
 The search covered the Carima Slicer V2, PioCreat/PioNext software center, EMAKE3D support pages, and Phrozen Shuffle documentation; the [CHITUBOX printer/format matrix](https://docs.chitubox.com/en-US/chitubox/latest/introduction); GitHub repository, code, issue, and pull-request searches for `crmaslice`, `cxline`, `CXLINEV2`, `qdx`, `qdt`, `slc`, `QDXgenerator`, `JieHe`, vendor names, and printer names; and the complete UVtools tree at commit [`90b4382`](https://github.com/sn4k3/UVtools/tree/90b4382ccdc7ab48fe835f8945fc7175ad390db0). English and Chinese queries covered SDKs, format documentation, encoders, manuals, and sample specifications.
