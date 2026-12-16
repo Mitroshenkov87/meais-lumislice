@@ -2,9 +2,11 @@ use crate::theme;
 use eframe::egui;
 
 pub const MENU_HEIGHT: f32 = 28.0;
+pub const WORKSPACE_TABS_HEIGHT: f32 = 40.0;
 pub const TOOLBAR_HEIGHT: f32 = 36.0;
 pub const PLATFORM_TABS_HEIGHT: f32 = 32.0;
 pub const STATUS_HEIGHT: f32 = 24.0;
+pub const MODELS_PANEL_WIDTH: f32 = 240.0;
 pub const RIGHT_PANEL_WIDTH: f32 = 320.0;
 pub const COLLAPSED_PANEL_WIDTH: f32 = 36.0;
 pub const TOOL_BUTTON_SIZE: egui::Vec2 = egui::Vec2::new(30.0, 26.0);
@@ -21,10 +23,24 @@ pub fn menu_bar() -> egui::Panel {
         .frame(bar_frame(1))
 }
 
+pub fn workspace_tabs() -> egui::Panel {
+    egui::Panel::top("workspace-tabs")
+        .exact_size(WORKSPACE_TABS_HEIGHT)
+        .frame(bar_frame(4))
+}
+
 pub fn toolbar() -> egui::Panel {
     egui::Panel::top("fixed-toolbar")
         .exact_size(TOOLBAR_HEIGHT)
         .frame(bar_frame(4))
+}
+
+pub fn models() -> egui::Panel {
+    egui::Panel::left("models-panel")
+        .resizable(true)
+        .default_size(MODELS_PANEL_WIDTH)
+        .size_range(180.0..=340.0)
+        .frame(bar_frame(6))
 }
 
 pub fn platform_tabs() -> egui::Panel {
@@ -234,6 +250,13 @@ mod tests {
                         ui.menu_button("Справка", |_| {});
                     });
                 });
+                workspace_tabs().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let _ = ui.button("Prepare");
+                        let _ = ui.button("Preview");
+                        let _ = ui.button("Print");
+                    });
+                });
                 toolbar().show(ui, |ui| {
                     ui.horizontal(|ui| {
                         for _ in 0..13 {
@@ -245,6 +268,9 @@ mod tests {
                     ui.label("ЛКМ — модель, ПКМ — орбита, СКМ — сдвиг");
                 });
                 let mut expanded = true;
+                models().show(ui, |ui| {
+                    ui.label("Models");
+                });
                 controls(ui, &mut expanded, |ui, expanded| {
                     if expanded {
                         egui::ScrollArea::vertical().show(ui, |ui| {

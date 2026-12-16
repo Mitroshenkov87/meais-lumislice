@@ -1,5 +1,26 @@
 use crate::i18n::Text;
 
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceTab {
+    #[default]
+    Prepare,
+    Preview,
+    Print,
+}
+
+impl WorkspaceTab {
+    pub const ALL: [Self; 3] = [Self::Prepare, Self::Preview, Self::Print];
+
+    pub fn label(self) -> Text {
+        match self {
+            Self::Prepare => Text::WorkspacePrepare,
+            Self::Preview => Text::WorkspacePreview,
+            Self::Print => Text::WorkspacePrint,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ViewMode {
     #[default]
@@ -189,6 +210,18 @@ mod tests {
                 assert!(!tool.hint().get(language).is_empty());
             }
         }
+    }
+
+    #[test]
+    fn workspace_tabs_use_the_owner_workflow_order() {
+        assert_eq!(
+            WorkspaceTab::ALL.map(|tab| tab.label().get(Language::English)),
+            ["Prepare", "Preview", "Print"]
+        );
+        assert_eq!(
+            WorkspaceTab::ALL.map(|tab| tab.label().get(Language::Russian)),
+            ["Подготовка", "Предпросмотр", "Печать"]
+        );
     }
 
     #[test]

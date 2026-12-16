@@ -10,6 +10,9 @@ pub enum Language {
 pub enum Text {
     Ready,
     Settings,
+    WorkspacePrepare,
+    WorkspacePreview,
+    WorkspacePrint,
     Platforms,
     AddPlatform,
     DuplicatePlatform,
@@ -539,6 +542,9 @@ impl Text {
     const ALL: &'static [Self] = &[
         Self::Ready,
         Self::Settings,
+        Self::WorkspacePrepare,
+        Self::WorkspacePreview,
+        Self::WorkspacePrint,
         Self::Platforms,
         Self::AddPlatform,
         Self::DuplicatePlatform,
@@ -1059,6 +1065,9 @@ impl Text {
         match self {
             Self::Ready => "Готово к работе",
             Self::Settings => "Настройки",
+            Self::WorkspacePrepare => "Подготовка",
+            Self::WorkspacePreview => "Предпросмотр",
+            Self::WorkspacePrint => "Печать",
             Self::Platforms => "Платформы",
             Self::AddPlatform => "Добавить платформу",
             Self::DuplicatePlatform => "Дублировать платформу",
@@ -1604,6 +1613,9 @@ impl Text {
         match self {
             Self::Ready => "Ready",
             Self::Settings => "Settings",
+            Self::WorkspacePrepare => "Prepare",
+            Self::WorkspacePreview => "Preview",
+            Self::WorkspacePrint => "Print",
             Self::Platforms => "Platforms",
             Self::AddPlatform => "Add platform",
             Self::DuplicatePlatform => "Duplicate platform",
@@ -2194,6 +2206,9 @@ mod tests {
     #[test]
     fn required_slicer_terms_are_stable() {
         let required = [
+            (Text::WorkspacePrepare, "Подготовка"),
+            (Text::WorkspacePreview, "Предпросмотр"),
+            (Text::WorkspacePrint, "Печать"),
             (Text::HollowDetails, "Создание полости"),
             (Text::Hollow, "Создание полости"),
             (Text::Drain, "Дренажные отверстия"),

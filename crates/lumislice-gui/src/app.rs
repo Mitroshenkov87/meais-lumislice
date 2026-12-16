@@ -11,7 +11,8 @@ use crate::platform::{Platform, PlatformId, PlatformRevision, Platforms, SliceCo
 use crate::print_settings::{LayerEdit, PrintSettings, ProjectPrintProfile, VariableLayerHeight};
 use crate::scene::{ModelId, Scene, SceneModel, SupportOrigin};
 use crate::tools::{
-    Command, ToolbarTool, ViewMode, TOOLBAR_GROUPS, TOOLBAR_GROUP_SIZES, VIEWPORT_TOOLS,
+    Command, ToolbarTool, ViewMode, WorkspaceTab, TOOLBAR_GROUPS, TOOLBAR_GROUP_SIZES,
+    VIEWPORT_TOOLS,
 };
 use crate::viewport::SupportSelection;
 use crate::{branding, custom_printer, custom_resin, engine, icons, layout, theme, viewport};
@@ -146,6 +147,7 @@ struct HighlightWorkerResult {
 
 pub struct LumisliceApp {
     language: Language,
+    workspace_tab: WorkspaceTab,
     platforms: Platforms,
     platform_rename: String,
     show_platform_rename: bool,
@@ -417,6 +419,7 @@ impl LumisliceApp {
         let platforms = Platforms::new(initial_platform);
         let mut app = Self {
             language,
+            workspace_tab: preferences.workspace_tab,
             platforms,
             platform_rename: String::new(),
             show_platform_rename: false,
@@ -548,6 +551,9 @@ impl LumisliceApp {
             preferences_dir,
             last_saved_preferences: preferences,
         };
+        if app.workspace_tab == WorkspaceTab::Preview {
+            app.view_mode = ViewMode::Layers;
+        }
         if let Some(path) = initial_model {
             app.load_path(path)?;
         }
@@ -576,10 +582,26 @@ impl LumisliceApp {
         text.get(self.language)
     }
 
+    fn set_workspace_tab(&mut self, tab: WorkspaceTab) {
+        self.workspace_tab = tab;
+        self.rotate_flyout_open = false;
+        match tab {
+            WorkspaceTab::Prepare | WorkspaceTab::Print => {
+                self.view_mode = ViewMode::Model;
+            }
+            WorkspaceTab::Preview => {
+                self.view_mode = ViewMode::Layers;
+                self.manual_supports = false;
+                self.measurement.set_kind(None);
+            }
+        }
+    }
+
     fn preference_snapshot(&self) -> crate::recent::Preferences {
         crate::recent::Preferences {
             auto_orient_on_import: self.auto_orient_on_import,
             language: self.language,
+            workspace_tab: self.workspace_tab,
             panels: self.panels,
             printer_id: Some(self.printer().id.clone()),
             output_format: self.selected_output_format.clone(),
@@ -1006,7 +1028,7 @@ impl LumisliceApp {
         self.job = Some(Arc::new(inspected.job));
         self.job_is_imported = true;
         self.job_format = Some(format);
-        self.view_mode = ViewMode::Layers;
+        self.set_workspace_tab(WorkspaceTab::Preview);
         self.layer_selection = LayerSelection::default();
         self.layer_view.reset();
         self.layer_editor = LayerEditor::default();
@@ -1387,7 +1409,7 @@ impl LumisliceApp {
                 self.measurement.set_kind(None);
                 self.selected_support = None;
                 self.two_point_start = None;
-                self.view_mode = ViewMode::Model;
+                self.set_workspace_tab(WorkspaceTab::Prepare);
             }
             Command::Slice => self.start_slicing(ctx),
             Command::Export => self.start_export(ctx),
@@ -2382,7 +2404,7 @@ impl LumisliceApp {
                         self.mini_view = None;
                         self.mini_texture = None;
                         self.mini_texture_number = None;
-                        self.view_mode = ViewMode::Layers;
+                        self.set_workspace_tab(WorkspaceTab::Preview);
                         self.estimate_job = None;
                         self.estimate = Some(estimate);
                         self.job = Some(jobs[0].job.clone());
@@ -2498,6 +2520,34 @@ impl LumisliceApp {
                 });
             });
         ctx.request_repaint_after(Duration::from_millis(16));
+    }
+
+    fn workspace_tabs(&mut self, ui: &mut egui::Ui) {
+        let mut selected = None;
+        layout::workspace_tabs().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let tabs_width = 3.0 * 120.0 + 2.0 * 8.0;
+                ui.add_space(((ui.available_width() - tabs_width) * 0.5).max(0.0));
+                for tab in WorkspaceTab::ALL {
+                    let text = RichText::new(self.t(tab.label()))
+                        .size(14.0)
+                        .color(theme::TEXT)
+                        .strong();
+                    let response = if self.workspace_tab == tab {
+                        theme::selected_button(ui, text, true, Some(egui::vec2(120.0, 30.0)))
+                    } else {
+                        theme::secondary_button(ui, text, true, Some(egui::vec2(120.0, 30.0)))
+                    };
+                    if response.clicked() {
+                        selected = Some(tab);
+                    }
+                }
+            });
+        });
+        if let Some(tab) = selected {
+            self.set_workspace_tab(tab);
+        }
     }
 
     fn platform_tabs(&mut self, ui: &mut egui::Ui) {
@@ -2972,6 +3022,25 @@ impl LumisliceApp {
         }
     }
 
+    fn models_sidebar(&mut self, ui: &mut egui::Ui) {
+        if self.workspace_tab != WorkspaceTab::Prepare {
+            return;
+        }
+        layout::models().show(ui, |ui| {
+            ui.label(
+                RichText::new(self.t(Text::Models))
+                    .size(14.0)
+                    .color(theme::TEXT)
+                    .strong(),
+            );
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .id_salt("models-sidebar-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| self.scene_controls(ui));
+        });
+    }
+
     fn controls(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let mut panel_open = self.panels.right_open;
@@ -2992,7 +3061,7 @@ impl LumisliceApp {
             }
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(self.t(Text::Settings))
+                    RichText::new(self.t(self.workspace_tab.label()))
                         .size(14.0)
                         .color(theme::TEXT)
                         .strong(),
@@ -3011,42 +3080,108 @@ impl LumisliceApp {
             egui::ScrollArea::vertical()
                 .id_salt("controls-scroll")
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    layout::section(
-                        ui,
-                        "scene-section",
-                        RichText::new(self.t(Text::Models))
-                            .color(theme::TEXT)
-                            .strong(),
-                        true,
-                        None,
-                        |ui| self.scene_controls(ui),
-                    );
-                    self.printer_simple_controls(ui);
-                    ui.add_space(4.0);
-                    self.primary_actions(ui, &ctx);
-                    ui.add_space(4.0);
-                    let advanced_open = self.panels.advanced_open;
-                    let response = layout::section(
-                        ui,
-                        "advanced-section",
-                        RichText::new(self.t(Text::Advanced))
-                            .color(theme::TEXT)
-                            .strong(),
-                        false,
-                        Some(advanced_open),
-                        |ui| self.advanced_controls(ui, &ctx),
-                    );
-                    if response.header_response.clicked() {
-                        self.panels.toggle_advanced();
-                    }
-                    ui.add_space(4.0);
+                .show(ui, |ui| match self.workspace_tab {
+                    WorkspaceTab::Prepare => self.prepare_controls(ui, &ctx),
+                    WorkspaceTab::Preview => self.preview_controls(ui, &ctx),
+                    WorkspaceTab::Print => self.print_controls(ui, &ctx),
                 });
         });
         if toggle_panel {
             panel_open = !panel_open;
         }
         self.panels.right_open = panel_open;
+    }
+
+    fn prepare_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.printer_simple_controls(ui);
+        ui.add_space(4.0);
+        self.primary_actions(ui, ctx);
+        ui.add_space(4.0);
+        let advanced_open = self.panels.advanced_open;
+        let response = layout::section(
+            ui,
+            "advanced-section",
+            RichText::new(self.t(Text::Advanced))
+                .color(theme::TEXT)
+                .strong(),
+            false,
+            Some(advanced_open),
+            |ui| self.advanced_controls(ui, ctx),
+        );
+        if response.header_response.clicked() {
+            self.panels.toggle_advanced();
+        }
+    }
+
+    fn preview_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        layout::section(
+            ui,
+            "preview-output-section",
+            RichText::new(self.t(Text::SliceExport))
+                .color(theme::TEXT)
+                .strong(),
+            true,
+            None,
+            |ui| self.output_controls(ui, ctx),
+        );
+        layout::section(
+            ui,
+            "preview-estimate-section",
+            RichText::new(self.t(Text::Estimate))
+                .color(theme::TEXT)
+                .strong(),
+            true,
+            None,
+            |ui| self.estimate_controls(ui),
+        );
+        layout::section(
+            ui,
+            "preview-print-settings-section",
+            self.t(Text::PrintSettings),
+            false,
+            None,
+            |ui| self.print_settings_controls(ui),
+        );
+        layout::section(
+            ui,
+            "preview-view-tools-section",
+            self.t(Text::ViewTools),
+            false,
+            None,
+            |ui| self.view_tools_controls(ui, ctx),
+        );
+        layout::section(
+            ui,
+            "preview-viewport-settings-section",
+            self.t(Text::ViewportPersonalization),
+            false,
+            None,
+            |ui| self.viewport_settings_controls(ui),
+        );
+    }
+
+    fn print_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.printer_simple_controls(ui);
+        layout::section(
+            ui,
+            "print-output-section",
+            RichText::new(self.t(Text::SliceExport))
+                .color(theme::TEXT)
+                .strong(),
+            true,
+            None,
+            |ui| self.output_controls(ui, ctx),
+        );
+        layout::section(
+            ui,
+            "print-estimate-section",
+            RichText::new(self.t(Text::Estimate))
+                .color(theme::TEXT)
+                .strong(),
+            true,
+            None,
+            |ui| self.estimate_controls(ui),
+        );
     }
 
     fn primary_actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -5737,7 +5872,7 @@ impl LumisliceApp {
         self.mini_view = None;
         self.mini_texture = None;
         self.mini_texture_number = None;
-        self.view_mode = ViewMode::Layers;
+        self.set_workspace_tab(WorkspaceTab::Preview);
     }
 
     fn output_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -5797,7 +5932,7 @@ impl LumisliceApp {
         .on_hover_text(self.t(Text::LayerPreviewHint))
         .clicked()
         {
-            self.view_mode = ViewMode::Layers;
+            self.set_workspace_tab(WorkspaceTab::Preview);
         }
         let format = self
             .export_output()
@@ -6524,6 +6659,9 @@ impl LumisliceApp {
     }
 
     fn viewport_toolbar(&mut self, ui: &mut egui::Ui, viewport_rect: egui::Rect) {
+        if self.workspace_tab == WorkspaceTab::Print {
+            return;
+        }
         let ctx = ui.ctx().clone();
         let toolbar_rect = egui::Rect::from_min_size(
             viewport_rect.left_top() + egui::vec2(10.0, 10.0),
@@ -6541,44 +6679,50 @@ impl LumisliceApp {
                     .inner_margin(egui::Margin::same(4))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-                        for tool in VIEWPORT_TOOLS {
-                            let enabled = self.view_mode == ViewMode::Model
-                                && self.command_enabled(tool.command());
-                            let selected = match tool {
-                                ToolbarTool::Move => {
-                                    self.transform_mode == viewport::GizmoMode::Move
+                        if self.workspace_tab == WorkspaceTab::Prepare {
+                            for tool in VIEWPORT_TOOLS {
+                                let enabled = self.view_mode == ViewMode::Model
+                                    && self.command_enabled(tool.command());
+                                let selected = match tool {
+                                    ToolbarTool::Move => {
+                                        self.transform_mode == viewport::GizmoMode::Move
+                                    }
+                                    ToolbarTool::Rotate => {
+                                        self.transform_mode == viewport::GizmoMode::Rotate
+                                    }
+                                    ToolbarTool::Scale => {
+                                        self.transform_mode == viewport::GizmoMode::Scale
+                                    }
+                                    _ => false,
+                                };
+                                let response =
+                                    self.viewport_tool_button(ui, tool, enabled, selected);
+                                if response.clicked() {
+                                    if tool == ToolbarTool::Rotate90 {
+                                        self.rotate_flyout_open = !self.rotate_flyout_open;
+                                    } else {
+                                        self.rotate_flyout_open = false;
+                                        self.execute_command(tool.command(), &ctx);
+                                    }
                                 }
-                                ToolbarTool::Rotate => {
-                                    self.transform_mode == viewport::GizmoMode::Rotate
-                                }
-                                ToolbarTool::Scale => {
-                                    self.transform_mode == viewport::GizmoMode::Scale
-                                }
-                                _ => false,
-                            };
-                            let response = self.viewport_tool_button(ui, tool, enabled, selected);
-                            if response.clicked() {
-                                if tool == ToolbarTool::Rotate90 {
-                                    self.rotate_flyout_open = !self.rotate_flyout_open;
-                                } else {
-                                    self.rotate_flyout_open = false;
-                                    self.execute_command(tool.command(), &ctx);
+                                if tool == ToolbarTool::Scale {
+                                    ui.separator();
                                 }
                             }
-                            if tool == ToolbarTool::Scale {
-                                ui.separator();
-                            }
+                            ui.separator();
                         }
-                        ui.separator();
-                        for mode in [ViewMode::Model, ViewMode::Layers] {
-                            let enabled = mode == ViewMode::Model || self.job.is_some();
-                            let selected = self.view_mode == mode;
-                            let response = self.view_mode_button(ui, mode, enabled, selected);
-                            if response.clicked() && self.view_mode.select(mode, self.job.is_some())
-                            {
-                                self.rotate_flyout_open = false;
-                                if mode == ViewMode::Layers {
-                                    self.manual_supports = false;
+                        if self.workspace_tab != WorkspaceTab::Print {
+                            for mode in [ViewMode::Model, ViewMode::Layers] {
+                                let enabled = mode == ViewMode::Model || self.job.is_some();
+                                let selected = self.view_mode == mode;
+                                let response = self.view_mode_button(ui, mode, enabled, selected);
+                                if response.clicked()
+                                    && self.view_mode.select(mode, self.job.is_some())
+                                {
+                                    self.set_workspace_tab(match mode {
+                                        ViewMode::Model => WorkspaceTab::Prepare,
+                                        ViewMode::Layers => WorkspaceTab::Preview,
+                                    });
                                 }
                             }
                         }
@@ -7032,6 +7176,7 @@ impl eframe::App for LumisliceApp {
         self.update_window_title(ui.ctx());
         self.ensure_overhang_detection(ui.ctx());
         self.menu_bar(ui);
+        self.workspace_tabs(ui);
         self.platform_tabs(ui);
         self.toolbar(ui);
         layout::status_bar().show(ui, |ui| {
@@ -7083,6 +7228,7 @@ impl eframe::App for LumisliceApp {
                 }
             });
         });
+        self.models_sidebar(ui);
         self.controls(ui);
         egui::CentralPanel::default().show(ui, |ui| {
             let viewport_rect = match self.view_mode {

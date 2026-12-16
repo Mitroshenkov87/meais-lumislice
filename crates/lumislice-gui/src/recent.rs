@@ -44,6 +44,7 @@ const PREFERENCES_FILE: &str = "preferences.toml";
 pub struct Preferences {
     pub auto_orient_on_import: bool,
     pub language: crate::i18n::Language,
+    pub workspace_tab: crate::tools::WorkspaceTab,
     pub panels: crate::layout::EditorPanels,
     pub printer_id: Option<String>,
     pub output_format: Option<String>,
@@ -65,6 +66,7 @@ impl Default for Preferences {
         Self {
             auto_orient_on_import: true,
             language: crate::i18n::Language::default(),
+            workspace_tab: crate::tools::WorkspaceTab::default(),
             panels: crate::layout::EditorPanels::default(),
             printer_id: None,
             output_format: None,
@@ -260,6 +262,7 @@ mod tests {
         let preferences = Preferences {
             auto_orient_on_import: false,
             language: crate::i18n::Language::English,
+            workspace_tab: crate::tools::WorkspaceTab::Preview,
             panels: crate::layout::EditorPanels {
                 right_open: false,
                 advanced_open: true,
