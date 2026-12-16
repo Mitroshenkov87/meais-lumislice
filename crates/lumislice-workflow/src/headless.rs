@@ -3,7 +3,7 @@ use crate::print_settings::{
     LayerEdit, MorphologyOperation, PrintSettings, ProjectPrintProfile, VariableLayerHeight,
 };
 use crate::scene::Scene;
-use lumislice_core::{Printer, PrinterDatabase, ResinDatabase};
+use lumislice_core::{Printer, ResinDatabase};
 use lumislice_supports::{SupportLevel, SupportStructure};
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -582,7 +582,7 @@ pub fn run(config: &Config) -> Result<Report, String> {
             output: None,
         });
     }
-    let database = PrinterDatabase::built_in().map_err(|error| error.to_string())?;
+    let database = crate::custom_printer::database_with_custom()?;
     let printer = match database.lookup(&config.printer) {
         Ok(printer) => printer.clone(),
         Err(error)
@@ -740,6 +740,13 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
     }
     config.settings.apply(&mut settings);
     settings.validate_with_layer_height_limit(printer.build_height_mm)?;
+    if config.export.is_some() {
+        let format = config
+            .format
+            .clone()
+            .unwrap_or_else(|| engine::OutputFormat::native(&printer));
+        crate::output::validate_output_settings(&printer, &format, &settings)?;
+    }
     let support_structure = config.support_structure.unwrap_or_else(|| {
         project_platform
             .as_ref()
@@ -845,6 +852,7 @@ pub fn print_report(report: &Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lumislice_core::PrinterDatabase;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn args(values: &[&str]) -> Vec<OsString> {
@@ -1023,6 +1031,37 @@ mod tests {
         assert_eq!(job.layers.len(), 40);
         assert_eq!(job.resolution, (64, 64));
         assert!(job.layers.iter().all(|layer| layer.image.nonzero() > 0));
+    }
+
+    #[test]
+    fn custom_printer_selected_format_slices_and_reads_back() {
+        let output = output_path("ctb");
+        let profile = crate::custom_printer::CustomPrinterProfile {
+            id: "custom-ctb".into(),
+            name: "Small custom CTB".into(),
+            build_volume_mm: [30.0, 30.0, 20.0],
+            resolution: [64, 64],
+            pixel_size_um: 468.75,
+            output_format: "ctb".into(),
+            ..crate::custom_printer::CustomPrinterProfile::default()
+        };
+        let printer = profile.printer().unwrap();
+        let config = Config {
+            models: vec![cube()],
+            printer: profile.id.clone(),
+            lay_flat: true,
+            slice: true,
+            export: Some(output.clone()),
+            layer_height_mm: Some(0.25),
+            ..Config::default()
+        };
+        let report = run_with_printer(&config, &printer).unwrap();
+        assert_eq!(report.layers, 40);
+        let bytes = std::fs::read(&output).unwrap();
+        let decoded = lumislice_fileformats::ctb::read(&bytes).unwrap();
+        std::fs::remove_file(output).unwrap();
+        assert_eq!(decoded.resolution, (64, 64));
+        assert_eq!(decoded.layers.len(), 40);
     }
 
     #[test]

@@ -556,7 +556,7 @@ fn resolve_profiles(config: &mut Config, overrides: ArgumentOverrides) -> Result
     let mut profile = None;
     let mut machine_name = None;
     if let Some(query) = &overrides.printer {
-        let database = PrinterDatabase::built_in().map_err(|error| error.to_string())?;
+        let database = lumislice_workflow::custom_printer::database_with_custom()?;
         let printer = database.lookup(query).map_err(|error| error.to_string())?;
         profile = Some(printer.machine_profile());
         machine_name = Some(printer.full_name());

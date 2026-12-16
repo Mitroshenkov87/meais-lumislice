@@ -364,13 +364,11 @@ impl LumisliceApp {
             .unwrap_or(0);
         let selected_output_format = preferences.output_format.as_deref().and_then(|suffix| {
             let printer = &printers[selected_printer];
-            if output_formats.capability(printer).is_none() && suffix != printer.file_format {
-                return None;
-            }
             let format =
                 crate::output::resolve_output_format(&output_formats, printer, Some(suffix))
                     .ok()?;
-            (format.extension() != printer.file_format).then(|| suffix.to_owned())
+            crate::output::validate_output_format(&output_formats, printer, &format).ok()?;
+            (suffix != printer.file_format).then(|| suffix.to_owned())
         });
         let selected_resin = preferences
             .resin_id
@@ -739,7 +737,11 @@ impl LumisliceApp {
 
     fn validated_output(&self) -> Result<engine::OutputFormat, String> {
         let format = self.selected_output()?;
-        crate::output::validate_output_format(&self.output_formats, self.printer(), &format)?;
+        crate::output::validate_output_settings(
+            self.printer(),
+            &format,
+            self.print_profile.settings(),
+        )?;
         Ok(format)
     }
 
@@ -4665,6 +4667,25 @@ impl LumisliceApp {
                                 .fixed_decimals(1),
                         )
                         .on_hover_text(self.t(Text::CustomPrinterHint));
+                    });
+                    ui.end_row();
+                    ui.label(self.t(Text::OutputFormat));
+                    layout::property_cell(ui, |ui| {
+                        egui::ComboBox::from_id_salt("custom-printer-output-format")
+                            .selected_text(format!(".{}", draft.output_format))
+                            .show_ui(ui, |ui| {
+                                for format in crate::output::custom_output_formats() {
+                                    let suffix = match format {
+                                        engine::OutputFormat::CtbEncrypted => "ctb-encrypted",
+                                        _ => format.extension(),
+                                    };
+                                    ui.selectable_value(
+                                        &mut draft.output_format,
+                                        suffix.to_owned(),
+                                        format!(".{suffix}"),
+                                    );
+                                }
+                            });
                     });
                     ui.end_row();
                 });

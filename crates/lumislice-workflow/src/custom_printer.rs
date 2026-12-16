@@ -3,6 +3,10 @@ use lumislice_core::{Printer, PrinterDatabase, PrinterDefaults};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+fn default_output_format() -> String {
+    "cbddlp".into()
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CustomPrinterProfile {
@@ -11,6 +15,8 @@ pub struct CustomPrinterProfile {
     pub build_volume_mm: [f32; 3],
     pub resolution: [u32; 2],
     pub pixel_size_um: f32,
+    #[serde(default = "default_output_format")]
+    pub output_format: String,
     #[serde(default)]
     pub mask: PrinterMask,
 }
@@ -23,6 +29,7 @@ impl Default for CustomPrinterProfile {
             build_volume_mm: [96.0, 54.0, 120.0],
             resolution: [1920, 1080],
             pixel_size_um: 50.0,
+            output_format: default_output_format(),
             mask: PrinterMask::default(),
         }
     }
@@ -41,7 +48,7 @@ impl CustomPrinterProfile {
             display_mm_y: self.build_volume_mm[1],
             build_height_mm: self.build_volume_mm[2],
             mirror: "LCD_mirror".into(),
-            file_format: "cbddlp".into(),
+            file_format: self.output_format.clone(),
             format_version: None,
             encryption_required: None,
             format_note: "User-defined printer profile".into(),
@@ -51,6 +58,8 @@ impl CustomPrinterProfile {
             defaults: PrinterDefaults::default(),
         };
         PrinterDatabase::new(vec![printer.clone()]).map_err(|error| error.to_string())?;
+        let format = lumislice_fileformats::output::OutputFormat::native(&printer);
+        crate::output::validate_printer_output(&printer, &format)?;
         Ok(printer)
     }
 
@@ -81,6 +90,17 @@ impl CustomPrinterProfile {
 struct CustomPrinterFile {
     #[serde(default)]
     printer: Vec<CustomPrinterProfile>,
+}
+
+pub fn database_with_custom() -> Result<PrinterDatabase, String> {
+    let database = PrinterDatabase::built_in().map_err(|error| error.to_string())?;
+    let mut printers = database.printers().to_vec();
+    if let Some(path) = profiles_path() {
+        for profile in load(&path)? {
+            printers.push(profile.printer()?);
+        }
+    }
+    PrinterDatabase::new(printers).map_err(|error| error.to_string())
 }
 
 pub fn profiles_path() -> Option<PathBuf> {
@@ -131,12 +151,14 @@ mod tests {
             build_volume_mm: [123.4, 234.5, 345.6],
             resolution: [1234, 2345],
             pixel_size_um: 100.0,
+            output_format: "ctb".into(),
             mask: PrinterMask::default(),
         };
         let printer = profile.printer().unwrap();
         let machine = printer.machine_profile();
         assert_eq!(machine.build_volume_mm(), profile.build_volume_mm);
         assert_eq!(machine.resolution, profile.resolution.into());
+        assert_eq!(printer.file_format, "ctb");
 
         let encoded = toml::to_string(&CustomPrinterFile {
             printer: vec![profile.clone()],
@@ -165,6 +187,35 @@ mod tests {
         save(&path, std::slice::from_ref(&profile)).unwrap();
         assert_eq!(load(&path).unwrap(), vec![profile]);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn legacy_profiles_default_to_cbddlp_and_unknown_or_machine_bound_writers_are_rejected() {
+        let legacy = r#"
+            [[printer]]
+            id = "legacy-custom"
+            name = "Legacy custom"
+            build_volume_mm = [96.0, 54.0, 120.0]
+            resolution = [1920, 1080]
+            pixel_size_um = 50.0
+        "#;
+        let decoded: CustomPrinterFile = toml::from_str(legacy).unwrap();
+        assert_eq!(decoded.printer[0].output_format, "cbddlp");
+        assert!(decoded.printer[0].printer().is_ok());
+
+        let mut invalid = CustomPrinterProfile {
+            id: "invalid-output".into(),
+            output_format: "cxline".into(),
+            ..CustomPrinterProfile::default()
+        };
+        assert!(invalid.printer().unwrap_err().contains("not implemented"));
+        invalid.output_format = "goo".into();
+        assert!(invalid
+            .printer()
+            .unwrap_err()
+            .contains("machine-specific built-in printer profile"));
+        invalid.output_format = "qdt".into();
+        assert!(invalid.printer().unwrap_err().contains("4000x8000"));
     }
 
     #[test]
