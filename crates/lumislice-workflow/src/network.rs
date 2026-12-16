@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::path::Path;
@@ -80,6 +81,13 @@ pub enum NetworkError {
     InvalidResponse(String),
     #[error("printer network I/O failed: {0}")]
     Io(#[from] std::io::Error),
+    #[error("printer returned HTTP {status} for {method} {path}: {message}")]
+    HttpStatus {
+        method: String,
+        path: String,
+        status: u16,
+        message: String,
+    },
     #[error("invalid printer network JSON: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -92,11 +100,42 @@ pub trait SupportedPrinterInterface {
     fn status(&self) -> Result<PrinterStatus>;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetworkOptions {
+    pub timeout: Duration,
+    pub max_retries: u32,
+    pub retry_delay: Duration,
+}
+
+impl Default for NetworkOptions {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(5),
+            max_retries: 2,
+            retry_delay: Duration::from_millis(50),
+        }
+    }
+}
+
 pub fn connect(
     descriptor: NetworkPrinterDescriptor,
     address: impl Into<String>,
     port: u16,
 ) -> Result<Box<dyn SupportedPrinterInterface + Send>> {
+    connect_with_options(descriptor, address, port, NetworkOptions::default())
+}
+
+pub fn connect_with_options(
+    descriptor: NetworkPrinterDescriptor,
+    address: impl Into<String>,
+    port: u16,
+    options: NetworkOptions,
+) -> Result<Box<dyn SupportedPrinterInterface + Send>> {
+    if options.timeout.is_zero() {
+        return Err(NetworkError::UnsupportedPrinter(
+            "network timeout must be greater than zero".into(),
+        ));
+    }
     if descriptor.id.trim().is_empty() || descriptor.name.trim().is_empty() {
         return Err(NetworkError::UnsupportedPrinter(
             "a supported printer id and name are required".into(),
@@ -109,7 +148,7 @@ pub fn connect(
             descriptor,
             address,
             port,
-            timeout: Duration::from_secs(5),
+            options,
         })),
     }
 }
@@ -186,7 +225,7 @@ struct HttpJsonV1Printer {
     descriptor: NetworkPrinterDescriptor,
     address: String,
     port: u16,
-    timeout: Duration,
+    options: NetworkOptions,
 }
 
 impl SupportedPrinterInterface for HttpJsonV1Printer {
@@ -201,18 +240,21 @@ impl SupportedPrinterInterface for HttpJsonV1Printer {
             ));
         }
         let path = format!("/api/v1/files/{}", percent_encode(file_name));
-        let response = self.request("POST", &path, bytes, "application/octet-stream")?;
-        if response.body.is_empty() {
-            return Ok(UploadReceipt {
-                id: None,
-                state: Some("accepted".into()),
-            });
+        let mut attempt = 0;
+        loop {
+            match self.upload_attempt(&path, bytes, true) {
+                Ok(receipt) => return Ok(receipt),
+                Err(error) if is_retryable(&error) && attempt < self.options.max_retries => {
+                    attempt += 1;
+                    std::thread::sleep(retry_delay(self.options, attempt));
+                }
+                Err(error) => return Err(error),
+            }
         }
-        Ok(serde_json::from_slice(&response.body)?)
     }
 
     fn status(&self) -> Result<PrinterStatus> {
-        let response = self.request("GET", "/api/v1/status", &[], "application/json")?;
+        let response = self.request_with_retries("GET", "/api/v1/status", &[], "application/json")?;
         let status: PrinterStatus = serde_json::from_slice(&response.body)?;
         if status.state.trim().is_empty()
             || status
@@ -229,12 +271,116 @@ impl SupportedPrinterInterface for HttpJsonV1Printer {
 }
 
 impl HttpJsonV1Printer {
+    fn upload_attempt(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        resume: bool,
+    ) -> Result<UploadReceipt> {
+        let mut offset = 0;
+        if resume {
+            let response = self.request("HEAD", path, &[], "application/octet-stream");
+            match response {
+                Ok(response) => {
+                    offset = response
+                        .headers
+                        .get("upload-offset")
+                        .ok_or_else(|| {
+                            NetworkError::InvalidResponse(
+                                "resumable upload response has no Upload-Offset".into(),
+                            )
+                        })?
+                        .parse::<usize>()
+                        .map_err(|_| {
+                            NetworkError::InvalidResponse(
+                                "resumable Upload-Offset is not an integer".into(),
+                            )
+                        })?;
+                    if offset > bytes.len() {
+                        return Err(NetworkError::InvalidResponse(format!(
+                            "resumable Upload-Offset {offset} exceeds the file size {}",
+                            bytes.len()
+                        )));
+                    }
+                }
+                Err(NetworkError::HttpStatus { status: 404 | 405, .. }) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if offset == bytes.len() && resume {
+            return Ok(UploadReceipt {
+                id: None,
+                state: Some("accepted".into()),
+            });
+        }
+        let (method, content_type) = if offset == 0 {
+            ("POST", "application/octet-stream")
+        } else {
+            ("PATCH", "application/offset+octet-stream")
+        };
+        let response = self.request_with_headers(
+            method,
+            path,
+            &bytes[offset..],
+            content_type,
+            &[
+                ("Upload-Offset", offset.to_string()),
+                (
+                    "Content-Range",
+                    if bytes.is_empty() {
+                        "bytes */0".into()
+                    } else {
+                        format!("bytes {offset}-{}/{}", bytes.len() - 1, bytes.len())
+                    },
+                ),
+            ],
+        )?;
+        if response.body.is_empty() {
+            return Ok(UploadReceipt {
+                id: None,
+                state: Some("accepted".into()),
+            });
+        }
+        Ok(serde_json::from_slice(&response.body)?)
+    }
+
+    fn request_with_retries(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        content_type: &str,
+    ) -> Result<HttpResponse> {
+        let mut attempt = 0;
+        loop {
+            match self.request(method, path, body, content_type) {
+                Ok(response) => return Ok(response),
+                Err(error) if is_retryable(&error) && attempt < self.options.max_retries => {
+                    attempt += 1;
+                    std::thread::sleep(retry_delay(self.options, attempt));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     fn request(
         &self,
         method: &str,
         path: &str,
         body: &[u8],
         content_type: &str,
+    ) -> Result<HttpResponse> {
+        self.request_with_headers(method, path, body, content_type, &[])
+    }
+
+    fn request_with_headers(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        content_type: &str,
+        extra_headers: &[(&str, String)],
     ) -> Result<HttpResponse> {
         let addresses: Vec<SocketAddr> = (self.address.as_str(), self.port)
             .to_socket_addrs()?
@@ -246,9 +392,16 @@ impl HttpJsonV1Printer {
         }
         let mut last_error = None;
         for address in addresses {
-            match TcpStream::connect_timeout(&address, self.timeout) {
+            match TcpStream::connect_timeout(&address, self.options.timeout) {
                 Ok(stream) => {
-                    return self.request_over(stream, method, path, body, content_type);
+                    return self.request_over(
+                        stream,
+                        method,
+                        path,
+                        body,
+                        content_type,
+                        extra_headers,
+                    );
                 }
                 Err(error) => last_error = Some(error),
             }
@@ -265,22 +418,47 @@ impl HttpJsonV1Printer {
         path: &str,
         body: &[u8],
         content_type: &str,
+        extra_headers: &[(&str, String)],
     ) -> Result<HttpResponse> {
-        stream.set_read_timeout(Some(self.timeout))?;
-        stream.set_write_timeout(Some(self.timeout))?;
+        stream.set_read_timeout(Some(self.options.timeout))?;
+        stream.set_write_timeout(Some(self.options.timeout))?;
+        let extra = extra_headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}\r\n"))
+            .collect::<String>();
         let header = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
             self.address,
             body.len()
         );
         stream.write_all(header.as_bytes())?;
         stream.write_all(body)?;
         stream.flush()?;
-        read_http_response(&mut stream)
+        let response = read_http_response(&mut stream)?;
+        if !(200..300).contains(&response.status) {
+            let message = String::from_utf8_lossy(&response.body)
+                .trim()
+                .chars()
+                .take(512)
+                .collect::<String>();
+            return Err(NetworkError::HttpStatus {
+                method: method.into(),
+                path: path.into(),
+                status: response.status,
+                message: if message.is_empty() {
+                    "no response detail".into()
+                } else {
+                    message
+                },
+            });
+        }
+        Ok(response)
     }
 }
 
 struct HttpResponse {
+    status: u16,
+    headers: BTreeMap<String, String>,
     body: Vec<u8>,
 }
 
@@ -313,12 +491,20 @@ fn read_http_response(stream: &mut TcpStream) -> Result<HttpResponse> {
         .and_then(|code| code.parse::<u16>().ok())
         .ok_or_else(|| NetworkError::InvalidResponse("HTTP status line is malformed".into()))?;
     let mut content_length = None;
+    let mut headers = BTreeMap::new();
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
-        if name.eq_ignore_ascii_case("content-length") {
-            content_length = Some(value.trim().parse::<usize>().map_err(|_| {
+        let name = name.to_ascii_lowercase();
+        let value = value.trim();
+        if headers.insert(name.clone(), value.to_owned()).is_some() {
+            return Err(NetworkError::InvalidResponse(format!(
+                "HTTP response repeats the {name} header"
+            )));
+        }
+        if name == "content-length" {
+            content_length = Some(value.parse::<usize>().map_err(|_| {
                 NetworkError::InvalidResponse("HTTP Content-Length is malformed".into())
             })?);
         }
@@ -352,12 +538,29 @@ fn read_http_response(stream: &mut TcpStream) -> Result<HttpResponse> {
         }
         body.extend_from_slice(&chunk[..count]);
     }
-    if !(200..300).contains(&status) {
-        return Err(NetworkError::InvalidResponse(format!(
-            "printer returned HTTP status {status}"
-        )));
-    }
-    Ok(HttpResponse { body })
+    Ok(HttpResponse {
+        status,
+        headers,
+        body,
+    })
+}
+
+fn is_retryable(error: &NetworkError) -> bool {
+    matches!(error, NetworkError::Io(_))
+        || matches!(
+            error,
+            NetworkError::HttpStatus {
+                status: 408 | 429 | 500..=599,
+                ..
+            }
+        )
+}
+
+fn retry_delay(options: NetworkOptions, attempt: u32) -> Duration {
+    options
+        .retry_delay
+        .checked_mul(1_u32 << attempt.saturating_sub(1).min(10))
+        .unwrap_or(Duration::from_secs(1))
 }
 
 fn validate_descriptor(descriptor: &NetworkPrinterDescriptor) -> Result<()> {
@@ -409,6 +612,9 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let (path_sender, path_receiver) = mpsc::channel();
         let server = std::thread::spawn(move || {
+            let (mut probe, _) = listener.accept().unwrap();
+            assert!(read_request(&mut probe).starts_with(b"HEAD /api/v1/files/"));
+            respond(&mut probe, "404 Not Found", b"");
             let (mut upload, _) = listener.accept().unwrap();
             let request = read_request(&mut upload);
             let split = request
@@ -443,6 +649,72 @@ mod tests {
     }
 
     #[test]
+    fn upload_resumes_from_the_server_offset_with_a_ranged_patch() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut probe, _) = listener.accept().unwrap();
+            assert!(read_request(&mut probe).starts_with(b"HEAD /api/v1/files/job.ctb "));
+            write!(
+                probe,
+                "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nUpload-Offset: 5\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let (mut upload, _) = listener.accept().unwrap();
+            let request = read_request(&mut upload);
+            let split = request
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .unwrap()
+                + 4;
+            let headers = String::from_utf8(request[..split].to_vec()).unwrap();
+            assert!(headers.starts_with("PATCH /api/v1/files/job.ctb "));
+            assert!(headers.contains("Upload-Offset: 5\r\n"));
+            assert!(headers.contains("Content-Range: bytes 5-10/11\r\n"));
+            assert_eq!(&request[split..], b" bytes");
+            respond(&mut upload, "200 OK", br#"{"id":"resumed","state":"queued"}"#);
+        });
+        let printer = connect(descriptor(), "127.0.0.1", port).unwrap();
+        let receipt = printer.upload("job.ctb", b"print bytes").unwrap();
+        assert_eq!(receipt.id.as_deref(), Some("resumed"));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn transient_status_failures_are_retried_and_http_errors_include_details() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            read_request(&mut first);
+            respond(&mut first, "503 Service Unavailable", b"busy");
+            let (mut second, _) = listener.accept().unwrap();
+            read_request(&mut second);
+            respond(&mut second, "200 OK", br#"{"state":"idle","job":null,"progress_percent":null,"current_layer":null,"total_layers":null,"message":null}"#);
+        });
+        let options = NetworkOptions {
+            retry_delay: Duration::ZERO,
+            ..NetworkOptions::default()
+        };
+        let printer = connect_with_options(descriptor(), "127.0.0.1", port, options).unwrap();
+        assert_eq!(printer.status().unwrap().state, "idle");
+        server.join().unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            respond(&mut stream, "422 Unprocessable Entity", b"invalid layer data");
+        });
+        let printer = connect_with_options(descriptor(), "127.0.0.1", port, options).unwrap();
+        let error = printer.status().unwrap_err().to_string();
+        assert!(error.contains("HTTP 422 for GET /api/v1/status"));
+        assert!(error.contains("invalid layer data"));
+        server.join().unwrap();
+    }
+
+    #[test]
     fn discovery_accepts_only_valid_supported_descriptors() {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = socket.local_addr().unwrap().port();
@@ -457,6 +729,31 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].descriptor.id, "mock-1");
         assert_eq!(found[0].port, 8080);
+    }
+
+    #[test]
+    fn read_timeout_is_bounded_and_reported() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            std::thread::sleep(Duration::from_millis(60));
+            drop(stream);
+        });
+        let printer = connect_with_options(
+            descriptor(),
+            "127.0.0.1",
+            port,
+            NetworkOptions {
+                timeout: Duration::from_millis(10),
+                max_retries: 0,
+                retry_delay: Duration::ZERO,
+            },
+        )
+        .unwrap();
+        assert!(matches!(printer.status(), Err(NetworkError::Io(_))));
+        server.join().unwrap();
     }
 
     #[test]
