@@ -820,13 +820,13 @@ impl Drop for EnvRestore {
 
 #[test]
 fn models_path_precedence_skips_relative_values() {
-    let _restore = EnvRestore::new(&["VOXPRINT_HOME", "VOXPRINT_MODELS_DIR"]);
+    let _restore = EnvRestore::new(&["MEAIS_HOME", "MEAIS_MODELS_DIR"]);
     let temp = temp_dir();
     let home = temp.path().join("home");
     let state = home.join("state");
     fs::create_dir_all(&state).unwrap();
-    std::env::set_var("VOXPRINT_HOME", &home);
-    std::env::remove_var("VOXPRINT_MODELS_DIR");
+    std::env::set_var("MEAIS_HOME", &home);
+    std::env::remove_var("MEAIS_MODELS_DIR");
     assert_eq!(SuitePaths::discover().unwrap().home(), home);
 
     let configured = temp.path().join("configured");
@@ -847,9 +847,9 @@ fn models_path_precedence_skips_relative_values() {
     fs::write(state.join("models_dir.txt"), "relative/models\n").unwrap();
     assert_eq!(models_dir(&home), home.join("models"));
     let environment = temp.path().join("environment");
-    std::env::set_var("VOXPRINT_MODELS_DIR", &environment);
+    std::env::set_var("MEAIS_MODELS_DIR", &environment);
     assert_eq!(models_dir(&home), environment);
-    std::env::set_var("VOXPRINT_MODELS_DIR", "relative/models");
+    std::env::set_var("MEAIS_MODELS_DIR", "relative/models");
     assert_eq!(models_dir(&home), home.join("models"));
 }
 

@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory = $true)][string]$InstallDir,
     [Parameter(Mandatory = $true)][string]$PhotoPath,
     [string]$WorkRoot = ("C:\Lumislice\rog-validation-" + (Get-Date -Format 'yyyyMMdd-HHmmss')),
-    [string]$ModelsDir = (Join-Path $env:LOCALAPPDATA 'VOXPrint AI Suite\models'),
+    [string]$ModelsDir = (Join-Path $env:LOCALAPPDATA 'MEAIS Suite\models'),
     [string]$CudaGenerationDir,
     [string]$CudaSdCli,
     [string[]]$Backends = @('cuda', 'vulkan'),

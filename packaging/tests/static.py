@@ -375,7 +375,7 @@ class PackagingTests(unittest.TestCase):
         smoke = (REPO / "packaging" / "tests" / "windows-installer-smoke.ps1").read_text()
         for required in (
             "Assert-Sidecars", "Assert-Hash", "Install-Lumislice", "Uninstall-Lumislice",
-            "VOXPRINT_MODELS_DIR", "Lumislice.Project\\shell\\open\\command", "PortableZip",
+            "MEAIS_MODELS_DIR", "Lumislice.Project\\shell\\open\\command", "PortableZip",
         ):
             self.assertIn(required, smoke)
         checklist = (REPO / "docs" / "m7-rog-validation.md").read_text()
