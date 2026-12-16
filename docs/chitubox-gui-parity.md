@@ -58,7 +58,7 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Export native printer file | Main Slice then **Экспорт .FORMAT** | 184 profiles have native writer/reader coverage; the remaining 14 profiles stop before slicing with an explicit CRMASLICE/CXLINE reason. |
 | [x] | Every profile declares its export capability | **Предпросмотр / Печать → Формат экспорта** | All 198 profiles declare native and compatible formats; the persisted GUI/headless selection uses the same writer validation and explicit capability errors. |
 | [x] | Save a prepared model | File or **Подготовка к печати → Сохранить модель как…** | STL, OBJ and 3MF export of the selected model. |
-| [x] | Export several models as separate files | **Файл → Экспортировать модели отдельно** | Model selection, STL/OBJ/3MF folder export, deterministic Unicode collision-safe names and per-file results. |
+| [x] | Export several models as separate files | **Файл → Экспортировать модели отдельно** | Model selection, slicing to separate native printer files, deterministic Unicode collision-safe names and per-file results. Selected-model STL/OBJ/3MF mesh export remains available through **Сохранить модель как…**. |
 | [x] | Print time, resin and cost estimate | Main **Оценка** section | Time, layer count, model/support resin volume, weight and bottle-based cost. |
 | [x] | Project save/open | File menu | Versioned atomic `.lmsproj`, embedded meshes, transforms, settings and supports. |
 | [x] | Recent files and unsaved changes | File menu and close prompt | Recent list, clear action and save/discard/cancel close flow. |
