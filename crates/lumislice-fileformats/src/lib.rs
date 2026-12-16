@@ -9,4 +9,5 @@ pub mod ctb_encrypted;
 pub mod inspect;
 pub mod output;
 pub mod profile;
+pub mod qdx;
 pub mod rle;
