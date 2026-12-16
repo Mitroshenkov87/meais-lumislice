@@ -234,14 +234,24 @@ impl Command {
             Self::Exit => "Ctrl+Q",
         }
     }
+
+    pub fn shortcut_display(self) -> &'static str {
+        let shortcut = self.shortcut();
+        if shortcut.is_empty() {
+            "—"
+        } else {
+            shortcut
+        }
+    }
 }
 
 pub fn command_for_key(
     key: egui::Key,
-    modifiers: egui::Modifiers,
+    mut modifiers: egui::Modifiers,
     keyboard_free: bool,
     workspace: WorkspaceTab,
 ) -> Option<Command> {
+    modifiers.command = false;
     let shift = egui::Modifiers::SHIFT;
     let alt = egui::Modifiers::ALT;
     let ctrl_shift = egui::Modifiers {
@@ -270,7 +280,9 @@ pub fn command_for_key(
     }
     match (key, modifiers) {
         (egui::Key::Slash, m) if m == shift => Some(Command::ShowShortcuts),
-        (egui::Key::Questionmark, egui::Modifiers::NONE) => Some(Command::ShowShortcuts),
+        (egui::Key::Questionmark, m) if m == shift || m == egui::Modifiers::NONE => {
+            Some(Command::ShowShortcuts)
+        }
         (egui::Key::Delete | egui::Key::X, egui::Modifiers::NONE) => Some(Command::Delete),
         (egui::Key::Home, egui::Modifiers::NONE) => Some(Command::ResetView),
         (egui::Key::G, egui::Modifiers::NONE) => Some(Command::Move),
@@ -411,6 +423,7 @@ mod tests {
             for language in [Language::Russian, Language::English] {
                 assert!(!command.label().get(language).is_empty());
                 assert!(!command.hint().get(language).is_empty());
+                assert!(!command.shortcut_display().is_empty());
             }
         }
     }
@@ -485,6 +498,44 @@ mod tests {
         assert_eq!(Command::Move.shortcut(), "G");
         assert_eq!(Command::FitToPlate.shortcut(), "");
         assert_eq!(Command::FrameSelection.shortcut(), "F");
+    }
+
+    #[test]
+    fn native_linux_ctrl_and_questionmark_events_route_correctly() {
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let ctrl_shift = egui::Modifiers {
+            ctrl: true,
+            shift: true,
+            command: true,
+            ..Default::default()
+        };
+        for (key, modifiers, expected) in [
+            (egui::Key::Space, ctrl, Command::OpenPalette),
+            (egui::Key::S, ctrl, Command::SaveProject),
+            (egui::Key::S, ctrl_shift, Command::SaveProjectAs),
+            (egui::Key::Z, ctrl, Command::Undo),
+            (egui::Key::Z, ctrl_shift, Command::Redo),
+            (egui::Key::H, ctrl, Command::Hollow),
+        ] {
+            assert_eq!(
+                command_for_key(key, modifiers, true, WorkspaceTab::Prepare),
+                Some(expected),
+                "{key:?} {modifiers:?}"
+            );
+        }
+        assert_eq!(
+            command_for_key(
+                egui::Key::Questionmark,
+                egui::Modifiers::SHIFT,
+                true,
+                WorkspaceTab::Prepare
+            ),
+            Some(Command::ShowShortcuts)
+        );
     }
 
     #[test]

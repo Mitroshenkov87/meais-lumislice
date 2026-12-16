@@ -3256,6 +3256,17 @@ impl LumisliceApp {
         });
     }
 
+    fn command_label(&self, command: Command) -> String {
+        match command {
+            Command::Rotate90(axis) => format!(
+                "{} {} +90°",
+                self.t(command.label()),
+                ["X", "Y", "Z"].get(axis).copied().unwrap_or("?")
+            ),
+            _ => self.t(command.label()).to_owned(),
+        }
+    }
+
     fn command_hint(&self, command: Command, default: Text) -> String {
         if matches!(command, Command::Slice | Command::Export) {
             let output = if command == Command::Export {
@@ -8145,18 +8156,12 @@ impl LumisliceApp {
                     .max_height(420.0)
                     .show(ui, |ui| {
                         for command in matching.iter().copied() {
-                            let axis = match command {
-                                Command::Rotate90(axis) => ["X", "Y", "Z"].get(axis).copied(),
-                                _ => None,
-                            };
-                            let label = axis.map_or_else(
-                                || self.t(command.label()).to_owned(),
-                                |axis| format!("{} {axis} +90°", self.t(command.label())),
-                            );
+                            let label = self.command_label(command);
                             let response = ui
                                 .add_enabled(
                                     self.command_enabled(command),
-                                    egui::Button::new(label).shortcut_text(command.shortcut()),
+                                    egui::Button::new(label)
+                                        .shortcut_text(command.shortcut_display()),
                                 )
                                 .on_hover_text(self.command_hint(command, command.hint()));
                             if response.clicked() {
@@ -8202,12 +8207,13 @@ impl LumisliceApp {
                     .show(ui, |ui| {
                         for command in Command::INVENTORY {
                             ui.horizontal(|ui| {
-                                ui.label(self.t(command.label()));
+                                ui.label(self.command_label(*command));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         ui.label(
-                                            RichText::new(command.shortcut()).color(theme::MUTED),
+                                            RichText::new(command.shortcut_display())
+                                                .color(theme::MUTED),
                                         );
                                     },
                                 );
