@@ -13,14 +13,14 @@
 </p>
 
 <p align="center">
-  <b>Сайт: <a href="https://mitroshenkov87.github.io/lumislice/ru/">mitroshenkov87.github.io/lumislice</a></b> — скачать, установка и скриншоты
+  <b>Сайт: <a href="https://mitroshenkov87.github.io/meais-lumislice/ru/">mitroshenkov87.github.io/meais-lumislice</a></b> — скачать, установка и скриншоты
 </p>
 
 **MEAIS Lumislice — бесплатный слайсер с открытым кодом для фотополимерных (MSLA / LCD / DLP) 3D-принтеров.** Выберите принтер из встроенного списка из 198 моделей, загрузите модель, добавьте поддержки, нарежьте и сохраните файл, который читает ваш принтер. Без регистрации и телеметрии, работает без интернета в Windows и Linux.
 
 ![Главное окно MEAIS Lumislice](docs/screenshots/01-main-ru.png)
 
-> Программа нарезает и экспортирует настоящие файлы печати. Как и с любым слайсером, первые слои первой печати лучше проконтролировать. О найденных ошибках пишите в [Issues](https://github.com/Mitroshenkov87/lumislice/issues).
+> Программа нарезает и экспортирует настоящие файлы печати. Как и с любым слайсером, первые слои первой печати лучше проконтролировать. О найденных ошибках пишите в [Issues](https://github.com/Mitroshenkov87/meais-lumislice/issues).
 
 ## Возможности
 
@@ -44,12 +44,12 @@
 | **Просмотр слоя** | **Экспорт** |
 | ![Просмотр слоя](docs/screenshots/06-layer-ru.png)<br>**Просмотр слоя:** один срез модели так, как его засветит экран принтера. Белое затвердеет, чёрное останется жидким. Маленький 3D-вид показывает, где находится этот слой. | ![Экспорт в .ctb](docs/screenshots/07-export-ru.png)<br>**Экспорт.** Сохраните файл, который читает принтер, здесь `.ctb`. |
 
-**Бонус:** фигурка девушки-скорпиона со скриншотов, STL в масштабе 1:20 — [скачать](https://github.com/Mitroshenkov87/lumislice/releases/latest/download/scorpion-girl-1to20.stl).
+**Бонус:** фигурка девушки-скорпиона со скриншотов, STL в масштабе 1:20 — [скачать](https://github.com/Mitroshenkov87/meais-lumislice/releases/latest/download/scorpion-girl-1to20.stl).
 
 
 ## Скачать и установить
 
-Последняя сборка лежит на **[странице релизов](https://github.com/Mitroshenkov87/lumislice/releases)**. Контрольные суммы всех файлов — в `SHA256SUMS.txt`.
+Последняя сборка лежит на **[странице релизов](https://github.com/Mitroshenkov87/meais-lumislice/releases)**. Контрольные суммы всех файлов — в `SHA256SUMS.txt`.
 
 ### Windows 10 / 11 (64 бита)
 
@@ -106,7 +106,7 @@ lumislice
 Нужен стабильный [Rust](https://rustup.rs). В Linux также `pkg-config`, `libwayland-dev` и `libxkbcommon-dev`.
 
 ```sh
-git clone https://github.com/Mitroshenkov87/lumislice.git
+git clone https://github.com/Mitroshenkov87/meais-lumislice.git
 cd lumislice
 cargo run --release -p lumislice-gui -- --open assets/cube.stl   # программа
 cargo run --release -p lumislice-cli -- --help                   # консольный слайсер

@@ -13,12 +13,12 @@
 </p>
 
 <p align="center">
-  <b>Website: <a href="https://mitroshenkov87.github.io/lumislice/">mitroshenkov87.github.io/lumislice</a></b> — download, install guide and screenshots
+  <b>Website: <a href="https://mitroshenkov87.github.io/meais-lumislice/">mitroshenkov87.github.io/meais-lumislice</a></b> — download, install guide and screenshots
 </p>
 
 <p align="center">
-  <a href="https://github.com/Mitroshenkov87/lumislice/releases"><img alt="Download" src="https://img.shields.io/github/v/release/Mitroshenkov87/lumislice?label=download&color=7b3fa0"></a>
-  <a href="https://github.com/Mitroshenkov87/lumislice/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Mitroshenkov87/lumislice/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/Mitroshenkov87/meais-lumislice/releases"><img alt="Download" src="https://img.shields.io/github/v/release/Mitroshenkov87/meais-lumislice?label=download&color=7b3fa0"></a>
+  <a href="https://github.com/Mitroshenkov87/meais-lumislice/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Mitroshenkov87/meais-lumislice/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="License" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue">
 </p>
 
@@ -26,7 +26,7 @@
 
 ![MEAIS Lumislice main window](docs/screenshots/01-main-en.png)
 
-> MEAIS Lumislice slices and exports real print files. As with any slicer, watch the first layers of your first print. Bug reports are welcome in [Issues](https://github.com/Mitroshenkov87/lumislice/issues).
+> MEAIS Lumislice slices and exports real print files. As with any slicer, watch the first layers of your first print. Bug reports are welcome in [Issues](https://github.com/Mitroshenkov87/meais-lumislice/issues).
 
 ## Features
 
@@ -50,12 +50,12 @@
 | **Export** | |
 | ![Export to .ctb](docs/screenshots/07-export-en.png)<br>**Export.** Save the file your printer reads, here a `.ctb`. | |
 
-**Bonus:** the scorpion-girl figure from the screenshots, STL at 1:20 scale — [download](https://github.com/Mitroshenkov87/lumislice/releases/latest/download/scorpion-girl-1to20.stl).
+**Bonus:** the scorpion-girl figure from the screenshots, STL at 1:20 scale — [download](https://github.com/Mitroshenkov87/meais-lumislice/releases/latest/download/scorpion-girl-1to20.stl).
 
 
 ## Download and install
 
-Get the latest build from the **[Releases page](https://github.com/Mitroshenkov87/lumislice/releases)**. Every file has a checksum in `SHA256SUMS.txt`.
+Get the latest build from the **[Releases page](https://github.com/Mitroshenkov87/meais-lumislice/releases)**. Every file has a checksum in `SHA256SUMS.txt`.
 
 ### Windows 10 / 11 (64-bit)
 
@@ -119,7 +119,7 @@ For each printer, MEAIS Lumislice picks the matching format automatically.
 Requires the stable [Rust toolchain](https://rustup.rs). On Linux also install `pkg-config`, `libwayland-dev` and `libxkbcommon-dev`.
 
 ```sh
-git clone https://github.com/Mitroshenkov87/lumislice.git
+git clone https://github.com/Mitroshenkov87/meais-lumislice.git
 cd lumislice
 cargo run --release -p lumislice-gui -- --open assets/cube.stl   # desktop app
 cargo run --release -p lumislice-cli -- --help                   # command-line slicer

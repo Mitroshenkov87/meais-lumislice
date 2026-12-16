@@ -21,8 +21,8 @@
   </description>
   <launchable type="desktop-id">lumislice.desktop</launchable>
   <icon type="stock">lumislice</icon>
-  <url type="homepage">https://github.com/Mitroshenkov87/lumislice</url>
-  <url type="bugtracker">https://github.com/Mitroshenkov87/lumislice/issues</url>
+  <url type="homepage">https://github.com/Mitroshenkov87/meais-lumislice</url>
+  <url type="bugtracker">https://github.com/Mitroshenkov87/meais-lumislice/issues</url>
   <categories>
     <category>Graphics</category>
     <category>3DGraphics</category>

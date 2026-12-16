@@ -24,7 +24,7 @@
 
 #define AppName "MEAIS Lumislice"
 #define AppExeName "lumislice.exe"
-#define AppUrl "https://github.com/Mitroshenkov87/lumislice"
+#define AppUrl "https://github.com/Mitroshenkov87/meais-lumislice"
 
 [Setup]
 AppId={{1B81E8A1-DF12-453C-B198-BD3359E44340}
