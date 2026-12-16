@@ -2115,9 +2115,11 @@ mod tests {
 
     #[test]
     fn build_volume_vertices_follow_grid_color_spacing_and_visibility() {
-        let mut settings = ViewSettings::default();
-        settings.grid_color = [12, 34, 56];
-        settings.grid_spacing_mm = 10.0;
+        let mut settings = ViewSettings {
+            grid_color: [12, 34, 56],
+            grid_spacing_mm: 10.0,
+            ..ViewSettings::default()
+        };
         let mut visible = Vec::new();
         push_build_volume(&mut visible, [40.0, 30.0], 50.0, &settings);
         let grid_color = linear_color(settings.grid_color);

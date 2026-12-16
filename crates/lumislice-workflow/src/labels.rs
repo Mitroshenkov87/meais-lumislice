@@ -558,7 +558,7 @@ mod tests {
         second_options.offset_mm = [3.0, 0.0];
         let second = ModelLabel::new(2, second_options, &base).unwrap();
         let both = rebuild_labels(&base, &[first.clone(), second.clone()]).unwrap();
-        let restored = rebuild_labels(&base, &[second.clone()]).unwrap();
+        let restored = rebuild_labels(&base, std::slice::from_ref(&second)).unwrap();
         assert_ne!(both.tris, restored.tris);
         assert_eq!(restored.tris, apply_label(&base, &second).unwrap().tris);
     }

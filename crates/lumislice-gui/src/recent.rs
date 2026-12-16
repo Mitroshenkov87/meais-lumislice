@@ -309,16 +309,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let defaults = crate::viewport::ViewSettings::default();
         assert_eq!(load_preferences(dir.path()).viewport, defaults);
-        let mut preferences = Preferences::default();
-        preferences.viewport = crate::viewport::ViewSettings {
-            background_color: [9, 8, 7],
-            platform_color: [6, 5, 4],
-            grid_color: [3, 2, 1],
-            model_color: [20, 40, 60],
-            show_grid: false,
-            grid_spacing_mm: 12.5,
-            light_direction: [0.0, 3.0, 4.0],
-            light_intensity: 1.4,
+        let mut preferences = Preferences {
+            viewport: crate::viewport::ViewSettings {
+                background_color: [9, 8, 7],
+                platform_color: [6, 5, 4],
+                grid_color: [3, 2, 1],
+                model_color: [20, 40, 60],
+                show_grid: false,
+                grid_spacing_mm: 12.5,
+                light_direction: [0.0, 3.0, 4.0],
+                light_intensity: 1.4,
+            },
+            ..Preferences::default()
         };
         save_preferences(dir.path(), &preferences).unwrap();
         assert_eq!(load_preferences(dir.path()).viewport, preferences.viewport);

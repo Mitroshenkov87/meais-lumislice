@@ -751,6 +751,13 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
         || project_platform
             .as_ref()
             .is_some_and(|platform| platform.supports.crosslinks);
+    let mut support_parameters = if let Some(level) = config.supports {
+        lumislice_supports::SupportProfile::load(level).map_err(|error| error.to_string())?
+    } else {
+        scene.support_profile()
+    };
+    support_parameters.structure = support_structure;
+    support_parameters.crosslinks = crosslinks;
     let models = if project_platform
         .as_ref()
         .is_some_and(|platform| platform.slice_active_only)
@@ -770,7 +777,7 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
         engine::SliceOptions {
             support_structure,
             crosslinks,
-            support_parameters: Some(scene.support_profile()),
+            support_parameters: Some(support_parameters),
         },
         |_, _| {},
     )?;

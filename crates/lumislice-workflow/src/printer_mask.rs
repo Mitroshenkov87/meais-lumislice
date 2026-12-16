@@ -2,24 +2,13 @@ use lumislice_core::LayerImage;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct PrinterMask {
     pub enabled: bool,
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
-}
-
-impl Default for PrinterMask {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            width: 0,
-            height: 0,
-            pixels: Vec::new(),
-        }
-    }
 }
 
 impl PrinterMask {

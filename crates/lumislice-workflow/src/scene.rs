@@ -119,6 +119,7 @@ struct ModelGeometry {
     mesh: Arc<Mesh>,
     label_base_mesh: Arc<Mesh>,
     labels: Vec<ModelLabel>,
+    source: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -537,7 +538,13 @@ impl Scene {
             return false;
         };
         let mut after = Self::geometry(model);
-        after.label_base_mesh = mesh;
+        after.label_base_mesh = Arc::clone(&mesh);
+        after.source = None;
+        if after.labels.is_empty() {
+            after.mesh = mesh;
+            self.execute_geometry(id, after);
+            return true;
+        }
         let Ok(rebased_labels) = after
             .labels
             .iter()
@@ -682,6 +689,7 @@ impl Scene {
             mesh: Arc::clone(&model.mesh),
             label_base_mesh: Arc::clone(&model.label_base_mesh),
             labels: model.labels.clone(),
+            source: model.source.clone(),
         }
     }
 
@@ -705,6 +713,7 @@ impl Scene {
             model.mesh = Arc::clone(&geometry.mesh);
             model.label_base_mesh = Arc::clone(&geometry.label_base_mesh);
             model.labels = geometry.labels.clone();
+            model.source = geometry.source.clone();
         }
     }
 

@@ -71,7 +71,7 @@ enum WorkerResult {
         id: ModelId,
         meshes: Vec<Mesh>,
         consumed: Vec<ModelId>,
-        report: Option<lumislice_mesh_ops::AdvancedRepairReport>,
+        report: Option<Box<lumislice_mesh_ops::AdvancedRepairReport>>,
     },
     ShellsExtracted {
         id: ModelId,
@@ -637,6 +637,21 @@ impl LumisliceApp {
         let format = self.selected_output()?;
         crate::output::validate_output_format(&self.output_formats, self.printer(), &format)?;
         Ok(format)
+    }
+
+    fn export_output(&self) -> Result<engine::OutputFormat, String> {
+        if self.job_is_imported {
+            let format = self
+                .job_format
+                .clone()
+                .ok_or_else(|| "The sliced job has no output format".to_owned())?;
+            format
+                .ensure_supported()
+                .map_err(|error| error.to_string())?;
+            Ok(format)
+        } else {
+            self.validated_output()
+        }
     }
 
     fn output_choices(&self) -> Vec<crate::output::OutputFormatChoice> {
@@ -1332,13 +1347,7 @@ impl LumisliceApp {
                     && self.print_profile.settings().validate().is_ok()
                     && self.validated_output().is_ok()
             }
-            Command::Export => {
-                idle && self.job.is_some()
-                    && self
-                        .job_format
-                        .as_ref()
-                        .is_some_and(engine::OutputFormat::is_supported)
-            }
+            Command::Export => idle && self.job.is_some() && self.export_output().is_ok(),
             Command::ResetView | Command::Exit => true,
         }
     }
@@ -1551,13 +1560,18 @@ impl LumisliceApp {
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let world_result = |meshes: Vec<Mesh>, consumed, report| WorkerResult::WorldMeshes {
-                operation,
-                id,
-                meshes,
-                consumed,
-                report,
-            };
+            let world_result =
+                |meshes: Vec<Mesh>,
+                 consumed,
+                 report: Option<lumislice_mesh_ops::AdvancedRepairReport>| {
+                    WorkerResult::WorldMeshes {
+                        operation,
+                        id,
+                        meshes,
+                        consumed,
+                        report: report.map(Box::new),
+                    }
+                };
             let result = match operation {
                 Operation::Hollow => engine::hollow_model_with_infill(
                     &mesh,
@@ -1902,17 +1916,13 @@ impl LumisliceApp {
         let Some(job) = self.job.clone() else {
             return;
         };
-        let Some(format) = self.job_format.clone() else {
-            return;
+        let format = match self.export_output() {
+            Ok(format) => format,
+            Err(error) => {
+                self.set_error(error);
+                return;
+            }
         };
-        if !format.is_supported() {
-            self.set_error(format!(
-                "{}: .{}",
-                self.t(Text::NativeWriterMissing),
-                format.extension()
-            ));
-            return;
-        }
         let file_stem = self
             .scene
             .selected_model()
@@ -2258,7 +2268,7 @@ impl LumisliceApp {
                         self.geometry.clear_results();
                         if let Some(report) = report {
                             self.mesh_report = Some(report.after.clone());
-                            self.geometry.repair_report = Some(report);
+                            self.geometry.repair_report = Some(*report);
                         }
                         self.status = format!(
                             "{} · {}: {} · {}: {} · {}: {}",
@@ -2842,10 +2852,18 @@ impl LumisliceApp {
 
     fn command_hint(&self, command: Command, default: Text) -> String {
         if matches!(command, Command::Slice | Command::Export) {
-            let format = self
-                .selected_output()
-                .unwrap_or_else(|_| engine::OutputFormat::native(self.printer()));
-            if self.validated_output().is_err() {
+            let output = if command == Command::Export {
+                self.export_output()
+            } else {
+                self.validated_output()
+            };
+            let format = output.unwrap_or_else(|_| engine::OutputFormat::native(self.printer()));
+            let valid = if command == Command::Export {
+                self.export_output().is_ok()
+            } else {
+                self.validated_output().is_ok()
+            };
+            if !valid {
                 return format!(
                     "{}: .{}",
                     self.t(Text::UnsupportedExportHint),
@@ -5083,10 +5101,11 @@ impl LumisliceApp {
         if self.support_authoring == viewport::SupportAuthoringMode::TwoPoint {
             if let Some((start, mirror_start)) = self.two_point_start.take() {
                 if start.model_id == model_id {
-                    let external = if self.support_symmetry.is_some() && mirror_start.is_some() {
-                        vec![(0, start.support_id), (1, mirror_start.unwrap().support_id)]
-                    } else {
-                        vec![(0, start.support_id)]
+                    let external = match (self.support_symmetry.is_some(), mirror_start) {
+                        (true, Some(mirror)) => {
+                            vec![(0, start.support_id), (1, mirror.support_id)]
+                        }
+                        _ => vec![(0, start.support_id)],
                     };
                     let added = self.author_supports(model_id, &[edit.position], &[], &external);
                     self.selected_support = added.first().copied();
@@ -5779,9 +5798,8 @@ impl LumisliceApp {
             self.view_mode = ViewMode::Layers;
         }
         let format = self
-            .job_format
-            .clone()
-            .unwrap_or_else(|| engine::OutputFormat::native(self.printer()));
+            .export_output()
+            .unwrap_or_else(|_| engine::OutputFormat::native(self.printer()));
         if self.parameter_jobs.len() > 1 {
             let mut selected = self.selected_parameter_job;
             ui.label(self.t(Text::PrintJobs));
@@ -5813,7 +5831,7 @@ impl LumisliceApp {
             self.t(Text::Export),
             format.extension().to_ascii_uppercase()
         );
-        let export_hint = if self.validated_output().is_ok() {
+        let export_hint = if self.export_output().is_ok() {
             format!("{}\nCtrl+E", self.t(Text::ExportHint))
         } else {
             format!(

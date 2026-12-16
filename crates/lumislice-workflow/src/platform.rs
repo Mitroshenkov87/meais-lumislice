@@ -223,6 +223,10 @@ impl Platforms {
         self.platforms.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.platforms.is_empty()
+    }
+
     pub fn active_id(&self) -> PlatformId {
         self.active
     }

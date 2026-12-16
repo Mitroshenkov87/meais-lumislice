@@ -4,6 +4,13 @@ All notable changes to Lumislice are recorded here.
 
 ## Unreleased
 
+### M9 GUI integration
+
+- Add declared output-format selection, geometry repair and Boolean/cut/split tools, multi-selection editing, mesh text labels, and shared scene undo/redo.
+- Add advanced manual support authoring, per-support settings, adaptive layers, grayscale controls, printer masks, and independent multi-platform background slicing.
+- Add layer inspection/editing, prepared-model export, separate-model sliced export, and project v2 persistence for platforms, selections, labels, supports, and masks.
+- Add collision and measurement tools, configurable viewport settings, and the expanded MDL catalog/model-management workflow with Russian and English UI text.
+
 ### CHITUBOX GUI parity
 
 - Add the evidence-mapped `docs/chitubox-gui-parity.md` checklist with concrete GUI locations, workflow status and remaining feature gaps.
