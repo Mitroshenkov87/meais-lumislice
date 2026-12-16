@@ -5,7 +5,7 @@ This document describes how Lumislice is organised and which parts exist today. 
 ## Goals
 
 - Pick a printer from the built-in list and print: no manual parameter entry.
-- Write the files the printers read as-is through the native format registry, covering 184 built-in defaults and explicitly blocking the 14 defaults without an implemented writer.
+- Write the files the printers read as-is through the native format registry, covering 196 built-in defaults and explicitly blocking the 2 defaults without an implemented writer.
 - One engine shared by the command-line tool and the desktop application.
 - Slicing on the CPU, with GPU slicing as a possible future backend.
 
@@ -51,7 +51,7 @@ model file ─► import ─► repair ─► scale ─► orient
 10. **Slice.** `lumislice-workflow/src/engine.rs` intersects each world mesh with layer planes, builds contours, and rasterises grayscale layer images on parallel CPU workers. Variable-height schedules, per-layer edits, per-model parameter jobs, and cross-section-area adaptive layers are supported.
 11. **Image processing.** Anti-aliasing, blur, XY compensation, morphology, light PWM, grayscale calibration, display correction, and optional printer masks are applied according to `PrintSettings` and writer capabilities.
 12. **Previews.** Writers generate the preview representation required by each format; CTB and related formats include 200×125 and 400×300 previews.
-13. **File writer.** The central registry in `lumislice-fileformats/src/output.rs` selects the printer's native writer and supplies its actual ID/name/profile to machine-specific formats. Native coverage is 184 defaults; 12 `crmaslice` and 2 `cxline` defaults remain explicitly blocked. Implemented `pws` and `qdt` alternates are selectable; the declared `slc` alternate remains unavailable without a printer-specific specification.
+13. **File writer.** The central registry in `lumislice-fileformats/src/output.rs` selects the printer's native writer and supplies its actual ID/name/profile to machine-specific formats. Native coverage is 196 defaults; 2 `cxline` defaults remain explicitly blocked. Implemented `pws`, `qdt`, and `slc` alternates are selectable.
 
 ## Slicing: CPU reference and optional GPU mode
 
@@ -113,5 +113,5 @@ The GUI integration is split between `lumislice-gui/src/text_generation.rs`, `ge
 ## Roadmap
 
 1. Optional GPU slicing and GPU issue analysis, with profiling and pixel-equivalence tests.
-2. CRMASLICE and CXLINE writers only after authoritative specifications or validated vendor artifacts resolve their formats; the Phrozen SLC alternate has the same requirement.
+2. CXLINE writers only after authoritative specifications or validated vendor artifacts resolve their formats. Physical Carima CRMASLICE and Phrozen SLC acceptance also remains to be validated.
 3. Other deferred proposals and their demand/implementation constraints are tracked in `feature-research.md`.

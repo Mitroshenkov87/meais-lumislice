@@ -1,6 +1,6 @@
 use crate::{
     anycubic, anycubic_binary, cbddlp, ctb, ctb_encrypted, cws, cxdlp, cxdlpv4, fdg, fhd, goo, lgs,
-    photon, photons, phz, prz, qdt, qdx, svgx, wow,
+    photon, photons, phz, prz, qdt, qdx, slc, svgx, wow,
 };
 use lumislice_core::{Error, MachineProfile, PrintJob, Printer, Result};
 
@@ -54,6 +54,8 @@ pub const IMPLEMENTED_FORMATS: &[&str] = &[
     "fhd",
     "qdx",
     "qdt",
+    "slc",
+    "crmaslice",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +76,8 @@ pub enum OutputFormat {
     Fdg,
     Lgs(&'static str),
     Zip,
+    Crmaslice,
+    Slc,
     Svgx,
     Wow,
     Fhd,
@@ -114,6 +118,8 @@ impl OutputFormat {
             "prz" => return Self::Prz,
             "fdg" => return Self::Fdg,
             "zip" => return Self::Zip,
+            "crmaslice" => return Self::Crmaslice,
+            "slc" => return Self::Slc,
             "svgx" => return Self::Svgx,
             "wow" => return Self::Wow,
             "fhd" => return Self::Fhd,
@@ -158,6 +164,8 @@ impl OutputFormat {
             Self::Prz => "prz",
             Self::Fdg => "fdg",
             Self::Zip => "zip",
+            Self::Crmaslice => "crmaslice",
+            Self::Slc => "slc",
             Self::Svgx => "svgx",
             Self::Wow => "wow",
             Self::Fhd => "fhd",
@@ -264,16 +272,18 @@ pub fn write_with_options(
         }
         OutputFormat::Fdg => fdg::write(job),
         OutputFormat::Lgs(extension) => lgs::write(job, extension),
-        OutputFormat::Zip => {
+        OutputFormat::Zip | OutputFormat::Crmaslice => {
             let machine = crate::chitubox_zip::ZipMachine::from_printer_id(&printer.id)
                 .ok_or_else(|| {
                     Error::Invalid(format!(
-                        "ZIP output requires one of the nine declared Phrozen, WanHao, or Zortrax printer profiles; got {}",
+                        "{} output requires a declared printer ZIP profile; got {}",
+                        format.extension(),
                         printer.id
                     ))
                 })?;
             crate::chitubox_zip::write(job, machine)
         }
+        OutputFormat::Slc => slc::write(job),
         OutputFormat::Svgx => svgx::write(job),
         OutputFormat::Wow => wow::write(job),
         OutputFormat::Fhd => fhd::write(job),
@@ -304,7 +314,7 @@ mod tests {
         };
         let native_resolution = matches!(
             printer.file_format.as_str(),
-            "cws" | "zip" | "qdx" | "svgx" | "wow" | "fhd"
+            "cws" | "zip" | "crmaslice" | "qdx" | "svgx" | "wow" | "fhd"
         );
         let resolution = if native_resolution {
             (printer.resolution_x, printer.resolution_y)
@@ -392,13 +402,15 @@ mod tests {
                 let expected = job(printer);
                 let bytes = write_native(&expected, printer)
                     .unwrap_or_else(|error| panic!("{}: {error}", printer.id));
-                let inspected =
-                    if matches!(format, OutputFormat::AnycubicBinary(_) | OutputFormat::Zip) {
-                        inspect::read_for_printer(&bytes, printer)
-                    } else {
-                        inspect::read(&bytes)
-                    }
-                    .unwrap_or_else(|error| panic!("{}: {error}", printer.id));
+                let inspected = if matches!(
+                    format,
+                    OutputFormat::AnycubicBinary(_) | OutputFormat::Zip | OutputFormat::Crmaslice
+                ) {
+                    inspect::read_for_printer(&bytes, printer)
+                } else {
+                    inspect::read(&bytes)
+                }
+                .unwrap_or_else(|error| panic!("{}: {error}", printer.id));
                 let decoded = &inspected.job;
                 assert_eq!(decoded.resolution, expected.resolution, "{}", printer.id);
                 assert_eq!(
@@ -453,15 +465,15 @@ mod tests {
                 blocked_ids.insert(printer.id.as_str());
             }
         }
-        assert_eq!(supported, 184);
+        assert_eq!(supported, 196);
         let expected_blocked = database
             .printers()
             .iter()
-            .filter(|printer| matches!(printer.file_format.as_str(), "crmaslice" | "cxline"))
+            .filter(|printer| printer.file_format == "cxline")
             .map(|printer| printer.id.as_str())
             .collect::<BTreeSet<_>>();
         assert_eq!(blocked_ids, expected_blocked);
-        assert_eq!(blocked_ids.len(), 14);
+        assert_eq!(blocked_ids.len(), 2);
         assert_eq!(
             database
                 .printers()
@@ -478,6 +490,26 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn shuffle_slc_alternate_writes_and_reads_contours() {
+        let database = PrinterDatabase::built_in().unwrap();
+        for id in ["phrozen-shuffle", "phrozen-shuffle-xl"] {
+            let printer = database.get(id).unwrap();
+            let expected = job(printer);
+            let bytes = write(&expected, printer, &OutputFormat::Slc).unwrap();
+            let contours = crate::slc::read_contours(&bytes).unwrap();
+            assert_eq!(contours.layers.len(), expected.layers.len(), "{id}");
+            assert_eq!(contours.resolution, expected.resolution, "{id}");
+            let inspected = inspect::read(&bytes).unwrap();
+            assert_eq!(inspected.format, "slc", "{id}");
+            assert_eq!(inspected.job.layers.len(), expected.layers.len(), "{id}");
+            assert_eq!(
+                inspected.job.layers[0].image.pixels, expected.layers[0].image.pixels,
+                "{id}"
+            );
+        }
     }
 
     #[test]

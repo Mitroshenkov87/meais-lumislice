@@ -26,5 +26,6 @@ pub mod prz;
 pub mod qdt;
 pub mod qdx;
 pub mod rle;
+pub mod slc;
 pub mod svgx;
 pub mod wow;

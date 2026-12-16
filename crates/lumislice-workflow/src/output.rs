@@ -179,10 +179,10 @@ mod tests {
     fn unsupported_and_undeclared_formats_remain_explicitly_blocked() {
         let database = PrinterDatabase::built_in().unwrap();
         let catalog = OutputFormatCatalog::built_in().unwrap();
-        let blocked = database.get("carima-dm400").unwrap();
+        let blocked = database.get("pionext-d158").unwrap();
         let error =
             validate_output_format(&catalog, blocked, &OutputFormat::native(blocked)).unwrap_err();
-        assert!(error.contains(".crmaslice export is unavailable"));
+        assert!(error.contains(".cxline export is unavailable"));
         assert!(error.contains("writer is not implemented"));
 
         let ctb_only = database.get("elegoo-mars-3-pro").unwrap();

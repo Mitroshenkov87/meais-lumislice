@@ -918,14 +918,24 @@ mod tests {
         .unwrap();
         assert_eq!(native.format, OutputFormat::AnycubicBinary("pm5"));
 
-        let error = parse_args([
+        let native = parse_args([
             "in.stl".into(),
             "out.crmaslice".into(),
             "--printer".into(),
             "Carima DM400".into(),
         ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(native.format, OutputFormat::Crmaslice);
+
+        let error = parse_args([
+            "in.stl".into(),
+            "out.cxline".into(),
+            "--printer".into(),
+            "PioNext D158".into(),
+        ])
         .unwrap_err();
-        assert!(error.contains(".crmaslice"));
+        assert!(error.contains(".cxline"));
 
         let configured = parse_args([
             "in.stl".into(),

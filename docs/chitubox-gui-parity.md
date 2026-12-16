@@ -9,7 +9,7 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | Check | CHITUBOX workflow | Lumislice GUI location | GUI implementation |
 | --- | --- | --- | --- |
 
-**Checklist totals: 59 done, 0 partial, 0 gap.** Native printer output is implemented for 184 of 198 profiles; the 12 CRMASLICE and 2 CXLINE profiles remain explicitly blocked as documented in `format-writer-limitations.md`.
+**Checklist totals: 59 done, 0 partial, 0 gap.** Native printer output is implemented for 196 of 198 profiles; the 2 CXLINE profiles remain explicitly blocked as documented in `format-writer-limitations.md`.
 | [x] | Open a model | **Models → Добавить модель / Add model**, File menu, or drag and drop | STL, OBJ, 3MF and GLB import; sliced printer files open in the layer viewer. |
 | [x] | Create a model from a photo or prompt | **Models → Создать модель / Create model** | Mock photo/text generation, progress, cancellation, retry, model download management and one undoable scene insertion. Real backends require their separately packaged sidecars and weights. |
 | [x] | Manage several models | **Models** list and 3D viewport | Add, select, duplicate, delete, undo and redo; all models or the active model can be sliced. |
@@ -54,8 +54,8 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Shared headless and CLI workflow | GUI `--headless` and `lumislice-cli` | Both use `lumislice-workflow` for model/project import, preparation, custom resins, advanced print settings, slicing and native export. |
 | [x] | Layer preview | **Предпросмотр** and vertical slider | Decoded layer image, layer number/Z, plain-language explanation and 3D position inset. |
 | [x] | Layer image tools | **Просмотр слоёв → Инструменты изображения** | Numeric zoom/pan, full-resolution magnifier, pixel grayscale/coordinates, reference parity/difference, brush/erase/fill/line/rectangle, per-layer undo, inclusive-range freehand stroke replay with atomic range undo, validated bounded-range PNG import/export and native export of edits. |
-| [x] | Open sliced printer files | **Добавить модель** file filter | CTB v4/v5, CBDDLP, Anycubic binary/archive, CXDLP/CXDLPv4, GOO/PRZ, PHZ/Photon, FDG/LGS, ZIP/CWS, SVGX, WOW/FHD, QDX and QDT inspection. |
-| [x] | Export native printer file | Main Slice then **Экспорт .FORMAT** | 184 profiles have native writer/reader coverage; the remaining 14 profiles stop before slicing with an explicit CRMASLICE/CXLINE reason. |
+| [x] | Open sliced printer files | **Добавить модель** file filter | CTB v4/v5, CBDDLP, Anycubic binary/archive, CXDLP/CXDLPv4, GOO/PRZ, PHZ/Photon, FDG/LGS, ZIP/CWS/CRMASLICE, SLC, SVGX, WOW/FHD, QDX and QDT inspection. |
+| [x] | Export native printer file | Main Slice then **Экспорт .FORMAT** | 196 profiles have native writer/reader coverage; the remaining 2 profiles stop before slicing with an explicit CXLINE reason. |
 | [x] | Every profile declares its export capability | **Предпросмотр / Печать → Формат экспорта** | All 198 profiles declare native and compatible formats; the persisted GUI/headless selection uses the same writer validation and explicit capability errors. |
 | [x] | Save a prepared model | File or **Подготовка к печати → Сохранить модель как…** | STL, OBJ and 3MF export of the selected model. |
 | [x] | Export several models as separate files | **Файл → Экспортировать модели отдельно** | Model selection, slicing to separate native printer files, deterministic Unicode collision-safe names and per-file results. Selected-model STL/OBJ/3MF mesh export remains available through **Сохранить модель как…**. |
@@ -72,6 +72,6 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 
 ## Release-blocking owner workflows
 
-The explicitly required import, multi-model arrange/layout, gizmo/numeric move/rotate/scale/mirror, automatic/manual orientation, **Создание полости**, automatic/manual arbitrary drains, automatic/manual supports, advanced structures, slicing settings, printer/resin profiles including custom profiles, layer preview, estimates, repair and project workflows are reachable in the GUI. Native export is implemented for 184 profiles; the 12 CRMASLICE and 2 CXLINE profiles explain their missing writer before slicing.
+The explicitly required import, multi-model arrange/layout, gizmo/numeric move/rotate/scale/mirror, automatic/manual orientation, **Создание полости**, automatic/manual arbitrary drains, automatic/manual supports, advanced structures, slicing settings, printer/resin profiles including custom profiles, layer preview, estimates, repair and project workflows are reachable in the GUI. Native export is implemented for 196 profiles; the 2 CXLINE profiles explain their missing writer before slicing.
 
-Physical printer output, GPU inference and physical Windows/ROG installation require separate hardware validation. CRMASLICE and CXLINE writer requirements and authoritative research references are recorded in `format-writer-limitations.md`.
+Physical printer output, GPU inference and physical Windows/ROG installation require separate hardware validation. CXLINE writer requirements and authoritative research references are recorded in `format-writer-limitations.md`. Carima CRMASLICE and Phrozen SLC acceptance remains unverified on physical printers.

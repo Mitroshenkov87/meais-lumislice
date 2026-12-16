@@ -1,15 +1,61 @@
 use crate::{
     anycubic, anycubic_binary, cbddlp, chitubox_zip, ctb, ctb_encrypted, cws, cxdlp, cxdlpv4, fdg,
-    fhd, goo, lgs, photon, photons, phz, prz, qdt, qdx, svgx, wow,
+    fhd, goo, lgs, photon, photons, phz, prz, qdt, qdx, slc, svgx, wow,
 };
 use lumislice_core::{Error, PrintJob, Printer, Result};
 use std::path::Path;
 
 pub const SLICED_FILE_EXTENSIONS: &[&str] = &[
-    "ctb", "cbddlp", "pm4u", "pm7", "pm7m", "pwsz", "pp1", "pp1m", "dl2p", "pm3m", "pwmb", "pm3r",
-    "pm3", "pm3n", "pm4n", "pwma", "pm5", "m5sp", "pm5s", "pwms", "pwmx", "pmx2", "px6s", "pwmo",
-    "pwx", "pw0", "dlp", "pws", "pmsq", "pwc", "photon", "photons", "phz", "cxdlp", "cxdlpv4",
-    "cws", "goo", "prz", "fdg", "lgs", "lgs30", "lgs4k", "zip", "svgx", "wow", "fhd", "qdx", "qdt",
+    "ctb",
+    "cbddlp",
+    "pm4u",
+    "pm7",
+    "pm7m",
+    "pwsz",
+    "pp1",
+    "pp1m",
+    "dl2p",
+    "pm3m",
+    "pwmb",
+    "pm3r",
+    "pm3",
+    "pm3n",
+    "pm4n",
+    "pwma",
+    "pm5",
+    "m5sp",
+    "pm5s",
+    "pwms",
+    "pwmx",
+    "pmx2",
+    "px6s",
+    "pwmo",
+    "pwx",
+    "pw0",
+    "dlp",
+    "pws",
+    "pmsq",
+    "pwc",
+    "photon",
+    "photons",
+    "phz",
+    "cxdlp",
+    "cxdlpv4",
+    "cws",
+    "goo",
+    "prz",
+    "fdg",
+    "lgs",
+    "lgs30",
+    "lgs4k",
+    "zip",
+    "crmaslice",
+    "svgx",
+    "wow",
+    "fhd",
+    "qdx",
+    "qdt",
+    "slc",
 ];
 
 #[derive(Clone, Debug)]
@@ -64,6 +110,12 @@ pub fn read(data: &[u8]) -> Result<InspectedFile> {
             })
         }
         _ if data.starts_with(b"PK\x03\x04") => read_zip(data),
+        _ if data.starts_with(b"-SLCVER 2.0") => Ok(InspectedFile {
+            job: slc::read(data)?,
+            format: "slc".into(),
+            version: Some(2),
+            encrypted: false,
+        }),
         _ if data.get(4..13) == Some(cxdlp::MAGIC)
             && data.get(13..15) == Some(cxdlpv4::VERSION.to_be_bytes().as_slice()) => Ok(InspectedFile {
             job: cxdlpv4::read(data)?,
@@ -121,12 +173,17 @@ pub fn read_for_printer(data: &[u8], printer: &Printer) -> Result<InspectedFile>
             })?;
             Ok(plain(cws::read(data, machine)?, "cws"))
         }
-        crate::output::OutputFormat::Zip => {
+        crate::output::OutputFormat::Zip | crate::output::OutputFormat::Crmaslice => {
             let machine =
                 chitubox_zip::ZipMachine::from_printer_id(&printer.id).ok_or_else(|| {
                     Error::Invalid(format!("no printer ZIP reader profile for {}", printer.id))
                 })?;
-            Ok(plain(chitubox_zip::read(data, machine)?, "zip"))
+            let format = if machine.is_carima() {
+                "crmaslice"
+            } else {
+                "zip"
+            };
+            Ok(plain(chitubox_zip::read(data, machine)?, format))
         }
         crate::output::OutputFormat::AnycubicBinary(suffix) => Ok(InspectedFile {
             version: Some(anycubic_binary::file_version(data)?),
@@ -152,7 +209,14 @@ fn read_zip(data: &[u8]) -> Result<InspectedFile> {
         return Ok(plain(job, "cws"));
     }
     chitubox_zip::read_auto(data)
-        .map(|job| plain(job, "zip"))
+        .map(|job| {
+            let format = if job.machine_name.starts_with("Carima ") {
+                "crmaslice"
+            } else {
+                "zip"
+            };
+            plain(job, format)
+        })
         .map_err(|_| Error::Invalid("ZIP archive is not a supported sliced printer file".into()))
 }
 
@@ -229,6 +293,7 @@ mod tests {
             assert!(is_supported_path(Path::new(&format!("job.{expected}"))));
         }
         assert!(is_supported_path(Path::new("job.qdt")));
-        assert!(!is_supported_path(Path::new("job.slc")));
+        assert!(is_supported_path(Path::new("job.slc")));
+        assert!(is_supported_path(Path::new("job.crmaslice")));
     }
 }

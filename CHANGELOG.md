@@ -60,9 +60,10 @@ All notable changes to Lumislice are recorded here.
 ### File formats and inspection
 
 - Import GLB 2.0 meshes with embedded buffers, indexed or unindexed triangles, interleaved accessors, and hierarchical node transforms. 3MF import now applies build-item and nested component transforms, including mirrored winding, and loads only objects referenced by the build.
-- Open CTB v4, encrypted CTB v5, CBDDLP, Anycubic ZIP and binary containers (including PWS), Photon/Photon S/PHZ, CXDLP v3/v4, CWS, GOO/PRZ, FDG, LGS/LGS30/LGS4K, printer ZIP, SVGX, WOW/FHD, and QDX printer files in the desktop layer viewer or inspect them headlessly with `--inspect <file>`.
+- Open CTB v4, encrypted CTB v5, CBDDLP, Anycubic ZIP and binary containers (including PWS), Photon/Photon S/PHZ, CXDLP v3/v4, CWS, GOO/PRZ, FDG, LGS/LGS30/LGS4K, printer ZIP/CRMASLICE, SLC, SVGX, WOW/FHD, and QDX printer files in the desktop layer viewer or inspect them headlessly with `--inspect <file>`.
 - CBDDLP exports now contain real 116×116 and 290×290 RGB565 previews generated from the sliced layers.
-- Centralized native output-format selection, machine-aware writing, and inspection now cover **184 of 198 defaults** (106 previous plus **78 new**). Exactly **14 defaults** remain explicitly blocked before model loading and slicing: 12 `crmaslice` and 2 `cxline`; no substitute format is selected.
+- Centralized native output-format selection, machine-aware writing, and inspection now cover **196 of 198 defaults** (106 previous plus **90 new**). Exactly **2 defaults** remain explicitly blocked before model loading and slicing, both `cxline`; no substitute format is selected.
+- Add SLC 2.0 contour writing/reading for the two declared Phrozen Shuffle alternates and CRMASLICE G-code/PNG ZIP writing/reading for 12 Carima profiles. Physical acceptance on Phrozen and Carima printers remains unverified.
 
 ### Release hardening
 

@@ -1092,7 +1092,7 @@ mod tests {
     #[test]
     fn unsupported_native_export_is_blocked_before_model_loading_or_slicing() {
         let mut printer = small_printer();
-        printer.file_format = "crmaslice".into();
+        printer.file_format = "cxline".into();
         let config = Config {
             models: vec![PathBuf::from("/tmp/lumislice-file-that-does-not-exist.stl")],
             inspect: None,
@@ -1102,13 +1102,13 @@ mod tests {
             supports: None,
             hollow: false,
             slice: true,
-            export: Some(output_path("crmaslice")),
+            export: Some(output_path("cxline")),
             layer_height_mm: None,
             drain_diameter_mm: None,
             ..Config::default()
         };
         let error = run_with_printer(&config, &printer).unwrap_err();
-        assert!(error.contains(".crmaslice export is unavailable"));
+        assert!(error.contains(".cxline export is unavailable"));
         assert!(error.contains("writer is not implemented"));
         assert!(!error.contains("No such file"));
     }
@@ -1123,8 +1123,8 @@ mod tests {
                 "not declared",
             ),
             (
-                "carima-dm400",
-                engine::OutputFormat::parse("crmaslice"),
+                "pionext-d158",
+                engine::OutputFormat::parse("cxline"),
                 "writer is not implemented",
             ),
         ] {

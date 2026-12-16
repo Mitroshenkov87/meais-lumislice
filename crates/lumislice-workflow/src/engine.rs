@@ -1852,10 +1852,7 @@ mod tests {
         printer.file_format = "goo".into();
         assert_eq!(OutputFormat::native(&printer), OutputFormat::Goo);
         printer.file_format = "crmaslice".into();
-        assert_eq!(
-            OutputFormat::native(&printer),
-            OutputFormat::Unsupported("crmaslice".into())
-        );
+        assert_eq!(OutputFormat::native(&printer), OutputFormat::Crmaslice);
         printer.file_format = "ctb".into();
         printer.format_version = Some(5);
         assert_eq!(OutputFormat::native(&printer), OutputFormat::CtbEncrypted);

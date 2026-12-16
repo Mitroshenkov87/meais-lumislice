@@ -1,8 +1,8 @@
 # Format writer limitations
 
-Final integrated result: **78 additional native defaults are implemented**, on top of the previous 106, so **184 of 198 built-in profiles write and read their native format**. **Exactly 14 defaults remain explicitly blocked: 12 `crmaslice` and 2 `cxline`.** QDX is implemented as `lumislice_fileformats::qdx` and registered in central parsing, writing, inspection, workflow export, and GUI/recent-file filters.
+Final integrated result: **90 additional native defaults are implemented**, on top of the previous 106, so **196 of 198 built-in profiles write and read their native format**. **Exactly 2 defaults remain explicitly blocked, both `cxline`.** CRMASLICE is implemented through the shared G-code/PNG ZIP writer, and QDX is implemented as `lumislice_fileformats::qdx`; both are registered in central parsing, writing, inspection, workflow export, and GUI/recent-file filters.
 
-The counts are enforced by the [all-profile writer/reader and exact-block test](../crates/lumislice-fileformats/src/output.rs) against the 198 [default-format declarations](../crates/lumislice-core/data/output-formats.toml). The [central registry](../crates/lumislice-fileformats/src/output.rs) also includes the declared, implemented `pws` and `qdt` alternates. The declared `slc` alternate remains unavailable for the reason below; neither alternate changes the native-default count.
+The counts are enforced by the [all-profile writer/reader and exact-block test](../crates/lumislice-fileformats/src/output.rs) against the 198 [default-format declarations](../crates/lumislice-core/data/output-formats.toml). The [central registry](../crates/lumislice-fileformats/src/output.rs) also includes the declared, implemented `pws`, `qdt`, and `slc` alternates. Alternates do not change the native-default count.
 
 ## Search coverage
 
@@ -14,7 +14,7 @@ QDX has a public PNG-to-QDX [encoder](https://github.com/umbacos/QDXgenerator/bl
 
 The public [UVtools QDT implementation](https://github.com/sn4k3/UVtools/blob/90b4382ccdc7ab48fe835f8945fc7175ad390db0/UVtools.Core/FileFormats/QDTFile.cs) specifies the `019` header, 8000×4000 raster, 800×400 thumbnails, vertical white runs, relative same-column moves, absolute column changes, alternating-layer mirroring, and a trailer containing only the layer count. [`qdt.rs`](../crates/lumislice-fileformats/src/qdt.rs) implements those rules independently, rotates to and from the Galaxy profile's 4000×8000 orientation, thresholds grayscale at 128, and validates coordinates, run lengths, layer numbering, and trailer count. Tests include a golden relative-run vector and a two-layer full-resolution writer/reader round trip that checks binary pixels and orientation.
 
-## `.crmaslice` — blocked, 12 printers
+## `.crmaslice` — implemented, 12 printers
 
 Exact printer IDs:
 
@@ -23,11 +23,11 @@ Exact printer IDs:
 - `carima-imd-110`, `carima-imd-124`, `carima-imd-57`, `carima-imd-76`, `carima-imd-96`
 - `carima-iml`, `carima-x1`
 
-The [Carima Slicer V2 page](https://carima.com/Carima_Slicer_V2) provides proprietary slicing software, while the CHITUBOX matrix establishes only the printer-to-suffix association. No public Carima SDK, container schema, G-code dialect specification, or writer API was found.
+The implementation uses the existing G-code/PNG ZIP writer with the `.crmaslice` extension: `preview.png`, `preview_cropping.png`, one-based layer PNGs, and `run.gcode`. All 12 profiles have writer/reader round-trip coverage, including archive entries, raster layers, and print settings.
 
-Encrust's [CRMASLICE decision](https://github.com/vvvlladimir/Encrust/blob/d37a3e59408a6bf86cd1e9258fe176350e651c7a/docs/decisions/0374-write-prz-as-goo-and-crmaslice-as-zip.md) asserts that these printers consume its [G-code/PNG ZIP](https://github.com/vvvlladimir/Encrust/blob/d37a3e59408a6bf86cd1e9258fe176350e651c7a/docs/formats/gcode-zip.md). Its provenance names no authoritative specification or reproducible Carima artifact, and the decision provides no printer validation. Renaming an existing ZIP writer would therefore assume the archive entries, preview sizes, header keys, and machine G-code that still need confirmation.
+This representation rests on Encrust's [CRMASLICE decision](https://github.com/vvvlladimir/Encrust/blob/d37a3e59408a6bf86cd1e9258fe176350e651c7a/docs/decisions/0374-write-prz-as-goo-and-crmaslice-as-zip.md) and [G-code/PNG ZIP description](https://github.com/vvvlladimir/Encrust/blob/d37a3e59408a6bf86cd1e9258fe176350e651c7a/docs/formats/gcode-zip.md). Encrust is AGPL-licensed; its published description was used only as format documentation, and no implementation code was copied. Compatibility with a real Carima machine is **unverified**.
 
-Unblock with a Carima format/SDK specification, or a vendor-produced `.crmaslice` export accompanied by its source project, complete settings, expected layer images, and confirmation that the target machine accepts it.
+A vendor-produced `.crmaslice` export and a physical print are still needed to confirm archive entries, preview dimensions, header keys, machine G-code, and printer acceptance.
 
 ## `.cxline` — blocked, 2 printers
 
@@ -41,13 +41,13 @@ CXDLP raster files cannot be relabeled as CXLINE: the located CXLINE description
 
 Unblock with the vendor CXLINE SDK/specification, or known-good D158 and D160 exports with complete slicer settings, asymmetric expected layers, and printer-accepted path/raster comparisons. Those artifacts must resolve the conflicts above and verify checksum, preview, and path semantics.
 
-## `.slc` — unavailable alternate for 2 printers
+## `.slc` — implemented alternate for 2 printers
 
 Exact printer IDs: `phrozen-shuffle`, `phrozen-shuffle-xl`.
 
-The CHITUBOX matrix establishes the `.slc` suffix association but does not specify the representation. No Phrozen SDK, container schema, encoder, or authoritative sample specification was found, and the pinned UVtools tree has no SLC handler. Generic 3D Systems stereolithography-contour material describes a different use of the suffix; it does not establish Phrozen's layer representation, exposure/motion metadata, previews, orientation, or printer acceptance. Relabeling the existing ZIP or CBDDLP writers would therefore invent a format.
+[`slc.rs`](../crates/lumislice-fileformats/src/slc.rs) implements the public [3D Systems SLC 2.0 description](https://paulbourke.net/dataformats/slc/): an ASCII header ending in CR LF `0x1A`, a 256-byte reserved section, little-endian sampling entries, closed contour layers, and the `0xFFFFFFFF` terminator. The writer thresholds sliced layer masks at 128, traces pixel-edge boundaries, emits exterior contours counter-clockwise and interior contours clockwise, and supports variable layer-thickness sampling entries. The reader parses contours directly and can reconstruct binary layer rasters.
 
-Unblock with Phrozen's SLC specification or known-good exports for both printer variants, including source projects, complete settings, expected layers, and evidence that the target machines accept the files. Those artifacts must define a reader/writer contract and round-trip expectations before `.slc` is enabled.
+Tests compare source and decoded contours/layers, verify winding and holes, expand repeated contour intervals, exercise both Shuffle alternates, and reject malformed input. SLC does not carry the source job's exposure/motion settings or grayscale pixels. Printer acceptance on Phrozen Shuffle and Shuffle XL is **unverified**; known-good vendor exports and physical prints are still needed.
 
 ## Why QDT cannot substitute for `.qdx`
 

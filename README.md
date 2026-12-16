@@ -37,7 +37,7 @@
 - **Slice and preview.** Slice at 0.01–0.3 mm layers with anti-aliasing and blur options, then scrub through every layer in the layer preview.
 - **Print estimate.** Print time, resin volume and weight, support volume and cost, from your bottle price and resin density.
 - **Print settings.** Exposure, bottom layers, transition layers, lift height and speed, retract speed and light-off delay, with printer and resin profiles.
-- **Export the file your printer expects.** Native writer/reader coverage for 184 of 198 built-in printers, including CTB (v4/v5), CBDDLP, Anycubic, Photon/PHZ, CXDLP, CWS, GOO/PRZ, FDG/LGS, SVGX, WOW/FHD, QDX and QDT. The 12 CRMASLICE and 2 CXLINE defaults are explicitly blocked; Phrozen's SLC alternate is unavailable. See [format limitations](docs/format-writer-limitations.md).
+- **Export the file your printer expects.** Native writer/reader coverage for 196 of 198 built-in printers, including CTB (v4/v5), CBDDLP, Anycubic, Photon/PHZ, CXDLP, CWS, GOO/PRZ, FDG/LGS, CRMASLICE, SLC, SVGX, WOW/FHD, QDX and QDT. The 2 CXLINE defaults are explicitly blocked; physical Carima CRMASLICE and Phrozen SLC acceptance is unverified. See [format limitations](docs/format-writer-limitations.md).
 - **Projects.** Save and reopen everything (models, printer, settings, supports) as `.lmsproj`, with recent files and a prompt before you lose changes.
 - **Russian and English interface**, switched from *View → Interface language*, and a dark theme.
 - **Command-line slicer** (`lumislice-cli`) for scripts and batch jobs.
@@ -114,7 +114,7 @@ Press **Ctrl+S** at any time to save the whole scene as a project.
 | CWS, printer ZIP, GOO, PRZ, FDG, LGS | Other declared vendor profiles | yes |
 | SVGX, WOW, FHD, QDX, QDT | Flashforge, SparkMaker, and EMAKE3D profiles/alternates | yes |
 
-For each printer with an implemented writer, MEAIS Lumislice picks a matching format automatically. Native coverage is 184 of 198 profiles; the remaining 12 CRMASLICE and 2 CXLINE defaults are blocked until their formats are specified. The declared Phrozen SLC alternate is also unavailable.
+For each printer with an implemented writer, MEAIS Lumislice picks a matching format automatically. Native coverage is 196 of 198 profiles; the remaining 2 CXLINE defaults are blocked until their formats are specified. The declared Phrozen SLC alternate is implemented, with physical printer acceptance still unverified.
 
 ## Build from source
 

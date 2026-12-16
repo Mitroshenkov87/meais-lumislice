@@ -1,8 +1,8 @@
 //! Printer ZIP archives with full-resolution PNG layers.
 //!
 //! Phrozen profiles use the PHZ-style ZIP layout: two previews and one-based
-//! numbered layer images. Wanhao and Zortrax profiles add `run.gcode`, which
-//! stores machine settings and absolute-positioning print commands.
+//! numbered layer images. Wanhao, Zortrax, and Carima profiles add `run.gcode`,
+//! which stores machine settings and absolute-positioning print commands.
 
 use crate::archive;
 use lumislice_core::{
@@ -27,7 +27,65 @@ pub enum ZipMachine {
     WanhaoD7,
     WanhaoD8,
     ZortraxInkspire,
+    Carima(&'static CarimaMachine),
 }
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct CarimaMachine {
+    pub id: &'static str,
+    pub name: &'static str,
+}
+
+pub static CARIMA_MACHINES: &[CarimaMachine] = &[
+    CarimaMachine {
+        id: "carima-dm400",
+        name: "Carima DM400",
+    },
+    CarimaMachine {
+        id: "carima-imc-110",
+        name: "Carima IMC-110",
+    },
+    CarimaMachine {
+        id: "carima-imc-57",
+        name: "Carima IMC-57",
+    },
+    CarimaMachine {
+        id: "carima-imc-76",
+        name: "Carima IMC-76",
+    },
+    CarimaMachine {
+        id: "carima-imc-96",
+        name: "Carima IMC-96",
+    },
+    CarimaMachine {
+        id: "carima-imd-110",
+        name: "Carima IMD-110",
+    },
+    CarimaMachine {
+        id: "carima-imd-124",
+        name: "Carima IMD-124",
+    },
+    CarimaMachine {
+        id: "carima-imd-57",
+        name: "Carima IMD-57",
+    },
+    CarimaMachine {
+        id: "carima-imd-76",
+        name: "Carima IMD-76",
+    },
+    CarimaMachine {
+        id: "carima-imd-96",
+        name: "Carima IMD-96",
+    },
+    CarimaMachine {
+        id: "carima-iml",
+        name: "Carima IML",
+    },
+    CarimaMachine {
+        id: "carima-x1",
+        name: "Carima X1",
+    },
+];
 
 pub const MACHINES: &[ZipMachine] = &[
     ZipMachine::PhrozenShuffle4K,
@@ -41,12 +99,16 @@ pub const MACHINES: &[ZipMachine] = &[
     ZipMachine::ZortraxInkspire,
 ];
 
+fn all_machines() -> impl Iterator<Item = ZipMachine> {
+    MACHINES
+        .iter()
+        .copied()
+        .chain(CARIMA_MACHINES.iter().map(ZipMachine::Carima))
+}
+
 impl ZipMachine {
     pub fn from_printer_id(id: &str) -> Option<Self> {
-        MACHINES
-            .iter()
-            .copied()
-            .find(|machine| machine.printer_id() == id)
+        all_machines().find(|machine| machine.printer_id() == id)
     }
 
     pub const fn printer_id(self) -> &'static str {
@@ -60,6 +122,7 @@ impl ZipMachine {
             Self::WanhaoD7 => "wanhao-d7",
             Self::WanhaoD8 => "wanhao-d8",
             Self::ZortraxInkspire => "zortrax-inkspire",
+            Self::Carima(machine) => machine.id,
         }
     }
 
@@ -74,14 +137,19 @@ impl ZipMachine {
             Self::WanhaoD7 => "WanHao D7",
             Self::WanhaoD8 => "WanHao D8",
             Self::ZortraxInkspire => "Zortrax Inkspire",
+            Self::Carima(machine) => machine.name,
         }
     }
 
     pub const fn has_gcode(self) -> bool {
         matches!(
             self,
-            Self::WanhaoD7 | Self::WanhaoD8 | Self::ZortraxInkspire
+            Self::WanhaoD7 | Self::WanhaoD8 | Self::ZortraxInkspire | Self::Carima(_)
         )
+    }
+
+    pub const fn is_carima(self) -> bool {
+        matches!(self, Self::Carima(_))
     }
 }
 
@@ -222,7 +290,7 @@ pub fn read_auto(data: &[u8]) -> Result<PrintJob> {
         let gcode = String::from_utf8(bytes)
             .map_err(|_| Error::Invalid("printer ZIP run.gcode is not UTF-8".into()))?;
         let name = header_value(&gcode, "machineType").unwrap_or_default();
-        let by_name = MACHINES.iter().copied().find(|machine| {
+        let by_name = all_machines().find(|machine| {
             machine.has_gcode() && machine.machine_name().eq_ignore_ascii_case(name)
         });
         if let Some(machine) = by_name {
@@ -244,9 +312,7 @@ pub fn read_auto(data: &[u8]) -> Result<PrintJob> {
 
 fn machine_for_resolution(resolution: (u32, u32), has_gcode: bool) -> Result<ZipMachine> {
     let database = PrinterDatabase::built_in()?;
-    MACHINES
-        .iter()
-        .copied()
+    all_machines()
         .find(|machine| {
             machine.has_gcode() == has_gcode
                 && database.get(machine.printer_id()).is_some_and(|printer| {
@@ -838,6 +904,38 @@ mod tests {
             }
         }
         assert_eq!(ZipMachine::from_printer_id("phrozen-sonic-mini"), None);
+    }
+
+    #[test]
+    fn all_twelve_carima_profiles_round_trip_gcode_zip_archives() {
+        assert_eq!(CARIMA_MACHINES.len(), 12);
+        for profile in CARIMA_MACHINES {
+            let machine = ZipMachine::from_printer_id(profile.id).unwrap();
+            assert_eq!(machine, ZipMachine::Carima(profile));
+            assert!(machine.has_gcode());
+            assert!(machine.is_carima());
+            let job = sample_job((12, 8));
+            let bytes = write(&job, machine).unwrap();
+            let mut archive = ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
+            for name in [
+                "preview.png",
+                "preview_cropping.png",
+                "1.png",
+                "2.png",
+                GCODE_FILE,
+            ] {
+                assert!(archive.by_name(name).is_ok(), "{}: {name}", profile.id);
+            }
+            let gcode = String::from_utf8(entry(&mut archive, GCODE_FILE)).unwrap();
+            assert!(gcode.contains(&format!(";machineType:{}", profile.name)));
+            let decoded = read(&bytes, machine).unwrap();
+            assert_eq!(decoded.machine_name, profile.name);
+            assert_eq!(decoded.layers.len(), job.layers.len());
+            assert_eq!(decoded.layers[1].params, job.normal);
+            for (actual, expected) in decoded.layers.iter().zip(&job.layers) {
+                assert_eq!(actual.image.pixels, expected.image.pixels, "{}", profile.id);
+            }
+        }
     }
 
     #[test]
