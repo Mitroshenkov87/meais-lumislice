@@ -119,7 +119,7 @@ First stable release.
 ### Downloads and documentation
 
 - Release packages built by GitHub Actions: Windows installer, Windows portable zip, Linux AppImage, Debian/Ubuntu `.deb` and Linux `tar.gz`, with `SHA256SUMS.txt`.
-- [Website](https://mitroshenkov87.github.io/lumislice/) with download, install guide and screenshots, in English and Russian.
+- [Website](https://mitroshenkov87.github.io/meais-lumislice/) with download, install guide and screenshots, in English and Russian.
 - Bonus sample: the scorpion-girl 1:20 STL, bundled in the packages and attached to the release.
 
 ### Known issues

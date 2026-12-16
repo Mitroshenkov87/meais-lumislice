@@ -11,8 +11,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $oldPath = $env:PATH
-$oldVoxHome = $env:VOXPRINT_HOME
-$oldVoxModels = $env:VOXPRINT_MODELS_DIR
+$oldMeaisHome = $env:MEAIS_HOME
+$oldMeaisModels = $env:MEAIS_MODELS_DIR
 $installed = $false
 $succeeded = $false
 $installDir = $null
@@ -124,8 +124,8 @@ try {
     }
     $modelHash = (Get-FileHash -LiteralPath $blob -Algorithm SHA256).Hash.ToLowerInvariant()
     $projectHash = (Get-FileHash -LiteralPath $project -Algorithm SHA256).Hash.ToLowerInvariant()
-    $env:VOXPRINT_HOME = $userHome
-    $env:VOXPRINT_MODELS_DIR = $models
+    $env:MEAIS_HOME = $userHome
+    $env:MEAIS_MODELS_DIR = $models
 
     Install-Lumislice $Setup $installDir (Join-Path $WorkRoot 'install.log')
     foreach ($file in 'lumislice.exe', 'lumislice-cli.exe', 'generation\lumislice-gen-vulkan.exe', 'generation\sd-cli.exe') {
@@ -195,8 +195,8 @@ try {
     Write-Host "installer lifecycle smoke OK: $WorkRoot"
 } finally {
     $env:PATH = $oldPath
-    $env:VOXPRINT_HOME = $oldVoxHome
-    $env:VOXPRINT_MODELS_DIR = $oldVoxModels
+    $env:MEAIS_HOME = $oldMeaisHome
+    $env:MEAIS_MODELS_DIR = $oldMeaisModels
     if (-not $succeeded -and $installed -and $installDir) {
         try { Uninstall-Lumislice $installDir } catch { Write-Warning "cleanup uninstall failed: $_" }
     }

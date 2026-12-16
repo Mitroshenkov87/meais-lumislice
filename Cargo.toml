@@ -18,7 +18,7 @@ members = [
 version = "10.11.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/Mitroshenkov87/lumislice"
+repository = "https://github.com/Mitroshenkov87/meais-lumislice"
 authors = ["Lumislice contributors"]
 
 [workspace.dependencies]

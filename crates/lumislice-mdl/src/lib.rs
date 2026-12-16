@@ -1,4 +1,4 @@
-//! Native model download and shared-store support compatible with VOXPrint MDL.
+//! Native model download and shared-store support compatible with MEAIS MDL.
 //!
 //! The crate keeps model bytes in a content-addressed store, verifies signed
 //! catalog metadata, and exposes deterministic per-application model views.

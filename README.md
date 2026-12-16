@@ -1,10 +1,10 @@
-# Lumislice
+# MEAIS Lumislice
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/branding/lumislice-lockup-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/branding/lumislice-lockup-light.png">
-    <img src="assets/branding/lumislice-lockup-light.png" alt="Lumislice" width="480">
+    <img src="assets/branding/lumislice-lockup-light.png" alt="MEAIS Lumislice" width="480">
   </picture>
 </p>
 
@@ -13,20 +13,20 @@
 </p>
 
 <p align="center">
-  <b>Website: <a href="https://mitroshenkov87.github.io/lumislice/">mitroshenkov87.github.io/lumislice</a></b> — download, install guide and screenshots
+  <b>Website: <a href="https://mitroshenkov87.github.io/meais-lumislice/">mitroshenkov87.github.io/meais-lumislice</a></b> — download, install guide and screenshots
 </p>
 
 <p align="center">
-  <a href="https://github.com/Mitroshenkov87/lumislice/releases"><img alt="Download" src="https://img.shields.io/github/v/release/Mitroshenkov87/lumislice?label=download&color=7b3fa0"></a>
-  <a href="https://github.com/Mitroshenkov87/lumislice/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Mitroshenkov87/lumislice/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/Mitroshenkov87/meais-lumislice/releases"><img alt="Download" src="https://img.shields.io/github/v/release/Mitroshenkov87/meais-lumislice?label=download&color=7b3fa0"></a>
+  <a href="https://github.com/Mitroshenkov87/meais-lumislice/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Mitroshenkov87/meais-lumislice/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="License" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue">
 </p>
 
-**Lumislice is a free, open-source slicer for resin (MSLA / LCD / DLP) 3D printers.** Pick your printer from a built-in list of 198 models, load a model, add supports, slice, and save a file your printer reads. No accounts, no telemetry, runs offline on Windows and Linux.
+**MEAIS Lumislice is a free, open-source slicer for resin (MSLA / LCD / DLP) 3D printers.** Pick your printer from a built-in list of 198 models, load a model, add supports, slice, and save a file your printer reads. No accounts, no telemetry, runs offline on Windows and Linux.
 
-![Lumislice main window](docs/screenshots/01-main-en.png)
+![MEAIS Lumislice main window](docs/screenshots/01-main-en.png)
 
-> Lumislice slices and exports real print files. As with any slicer, watch the first layers of your first print. Bug reports are welcome in [Issues](https://github.com/Mitroshenkov87/lumislice/issues).
+> MEAIS Lumislice slices and exports real print files. As with any slicer, watch the first layers of your first print. Bug reports are welcome in [Issues](https://github.com/Mitroshenkov87/meais-lumislice/issues).
 
 ## Features
 
@@ -50,12 +50,12 @@
 | **Export** | |
 | ![Export to .ctb](docs/screenshots/07-export-en.png)<br>**Export.** Save the file your printer reads, here a `.ctb`. | |
 
-**Bonus:** the scorpion-girl figure from the screenshots, STL at 1:20 scale — [download](https://github.com/Mitroshenkov87/lumislice/releases/latest/download/scorpion-girl-1to20.stl).
+**Bonus:** the scorpion-girl figure from the screenshots, STL at 1:20 scale — [download](https://github.com/Mitroshenkov87/meais-lumislice/releases/latest/download/scorpion-girl-1to20.stl).
 
 
 ## Download and install
 
-Get the latest build from the **[Releases page](https://github.com/Mitroshenkov87/lumislice/releases)**. Every file has a checksum in `SHA256SUMS.txt`.
+Get the latest build from the **[Releases page](https://github.com/Mitroshenkov87/meais-lumislice/releases)**. Every file has a checksum in `SHA256SUMS.txt`.
 
 ### Windows 10 / 11 (64-bit)
 
@@ -112,14 +112,14 @@ Press **Ctrl+S** at any time to save the whole scene as a project.
 | CBDDLP | older Chitu-mainboard printers | yes |
 | `pm4u`, `pm7`, `pm7m`, `pwsz`, `pp1`, `pp1m` | Anycubic printers | yes |
 
-For each printer, Lumislice picks the matching format automatically.
+For each printer, MEAIS Lumislice picks the matching format automatically.
 
 ## Build from source
 
 Requires the stable [Rust toolchain](https://rustup.rs). On Linux also install `pkg-config`, `libwayland-dev` and `libxkbcommon-dev`.
 
 ```sh
-git clone https://github.com/Mitroshenkov87/lumislice.git
+git clone https://github.com/Mitroshenkov87/meais-lumislice.git
 cd lumislice
 cargo run --release -p lumislice-gui -- --open assets/cube.stl   # desktop app
 cargo run --release -p lumislice-cli -- --help                   # command-line slicer
@@ -149,6 +149,6 @@ Known issues in 10.11 are listed in the [changelog](CHANGELOG.md#known-issues):
 
 ## License
 
-Lumislice is licensed under either of **MIT** ([LICENSE-MIT](LICENSE-MIT)) or **Apache License 2.0** ([LICENSE-APACHE](LICENSE-APACHE)) at your option. Third-party open-source components keep their own licenses.
+MEAIS Lumislice is licensed under either of **MIT** ([LICENSE-MIT](LICENSE-MIT)) or **Apache License 2.0** ([LICENSE-APACHE](LICENSE-APACHE)) at your option. Third-party open-source components keep their own licenses.
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

@@ -43,7 +43,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        &format!("Lumislice {}", branding::display_version()),
+        &format!("MEAIS Lumislice {}", branding::display_version()),
         options,
         Box::new(|cc| {
             theme::apply(&cc.egui_ctx);

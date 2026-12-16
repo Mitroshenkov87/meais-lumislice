@@ -80,9 +80,9 @@ cp -R "$generation_dir" "${root}/usr/lib/lumislice/generation"
 {
     cat <<'EOF'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: Lumislice
+Upstream-Name: MEAIS Lumislice
 Upstream-Contact: Lumislice contributors
-Source: https://github.com/Mitroshenkov87/lumislice
+Source: https://github.com/Mitroshenkov87/meais-lumislice
 
 Files: *
 Copyright: Lumislice contributors
@@ -126,7 +126,7 @@ Installed-Size: ${installed_size}
 Depends: libc6 (>= 2.31), libvulkan1
 Recommends: mesa-vulkan-drivers, libxkbcommon-x11-0, libwayland-client0, libx11-6, xdg-desktop-portal
 Maintainer: Lumislice contributors <noreply@github.com>
-Homepage: https://github.com/Mitroshenkov87/lumislice
+Homepage: https://github.com/Mitroshenkov87/meais-lumislice
 Description: Resin 3D printer slicer
  Lumislice prepares 3D models for MSLA resin printers: arrange and orient
  models, generate supports, hollow parts, slice them into layers and export

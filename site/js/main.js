@@ -82,7 +82,7 @@
   }
 
   /* ---------- Latest release: real download links ---------- */
-  var API = 'https://api.github.com/repos/Mitroshenkov87/lumislice/releases/latest';
+  var API = 'https://api.github.com/repos/Mitroshenkov87/meais-lumislice/releases/latest';
   var CACHE_KEY = 'lumislice-release-v1';
   var CACHE_MS = 15 * 60 * 1000;
   var PATTERNS = {

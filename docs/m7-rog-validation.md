@@ -52,7 +52,7 @@ Run both backends at preview and reference settings:
 packaging\validation\Invoke-RogValidation.ps1 `
   -InstallDir 'C:\Lumislice\installed' `
   -PhotoPath 'C:\Lumislice\work\input\real-photo.jpg' `
-  -ModelsDir "$env:LOCALAPPDATA\VOXPrint AI Suite\models" `
+  -ModelsDir "$env:LOCALAPPDATA\MEAIS Suite\models" `
   -CudaGenerationDir 'C:\Lumislice\runtime\lux3d-cuda' `
   -CudaSdCli 'C:\Lumislice\runtime\sd-cuda\sd-cli.exe' `
   -UVtoolsCmd 'C:\Tools\UVtools\UVtoolsCmd.exe' `
