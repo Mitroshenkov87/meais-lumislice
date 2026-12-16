@@ -202,6 +202,8 @@ impl LumisliceApp {
         cc: &eframe::CreationContext<'_>,
         initial_model: Option<PathBuf>,
     ) -> Result<Self, String> {
+        cc.egui_ctx
+            .send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
         let preferences_dir = crate::recent::config_dir();
         let preferences = preferences_dir
             .as_deref()
