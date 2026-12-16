@@ -26,6 +26,10 @@ The graphical application uses these components:
   https://github.com/image-rs/image
 - bytemuck by Lokathor and contributors, licensed under Zlib OR Apache-2.0 OR MIT.
   https://github.com/Lokathor/bytemuck
+- skrifa by the Google Fonts fontations contributors, licensed under MIT OR Apache-2.0.
+  https://github.com/googlefonts/fontations
+- Ubuntu Light, embedded by epaint_default_fonts and used for model text labels, licensed under Ubuntu-font-1.0.
+  https://design.ubuntu.com/font
 
 Anycubic output uses these components:
 - serde_json by the serde contributors, licensed under MIT OR Apache-2.0.

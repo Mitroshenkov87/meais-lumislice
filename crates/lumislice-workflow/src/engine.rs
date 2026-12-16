@@ -1215,6 +1215,39 @@ mod tests {
     }
 
     #[test]
+    fn embossed_cyrillic_label_changes_the_actual_sliced_layers() {
+        let printer = small_printer();
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.layer_height_mm = 0.25;
+        let mut scene = Scene::default();
+        let id = scene.add_model("Cube".into(), None, cube(), [30.0, 30.0]);
+        let plain = slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
+        scene
+            .add_label(
+                id,
+                crate::labels::LabelOptions {
+                    text: "ЖЯ".into(),
+                    height_mm: 2.0,
+                    depth_mm: 0.5,
+                    ..crate::labels::LabelOptions::default()
+                },
+            )
+            .unwrap();
+        let labeled = slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
+        assert!(labeled.layers.len() > plain.layers.len());
+        let plain_pixels: u64 = plain.layers.iter().map(|layer| layer.image.nonzero()).sum();
+        let labeled_pixels: u64 = labeled
+            .layers
+            .iter()
+            .map(|layer| layer.image.nonzero())
+            .sum();
+        assert_ne!(plain_pixels, labeled_pixels);
+        assert!(labeled.layers[plain.layers.len()..]
+            .iter()
+            .any(|layer| layer.image.nonzero() > 0));
+    }
+
+    #[test]
     fn native_output_format_tracks_the_printer_profile() {
         let mut printer = small_printer();
         printer.file_format = "pm4u".into();

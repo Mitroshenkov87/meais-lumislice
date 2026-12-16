@@ -19,9 +19,9 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Manual orientation and lay-flat placement | Rotation gizmo, exact rotation fields, 90° actions and **Положить на плиту** | Direct selection of a model face as the base plane is a remaining refinement. |
 | [x] | Fit a model to the build plate | Transform toolbar / **Вписать в платформу** | Uniform scaling, centering and Z drop. |
 | [x] | Out-of-bounds feedback | 3D viewport and Slice action | Out-of-bounds models are highlighted and slicing is blocked until corrected. |
-| [~] | Multi-selection editing | Models list | One active model is editable; CHITUBOX multi-selection transforms are not provided. |
+| [x] | Multi-selection editing | Models list, exact transforms and 3D viewport | Ctrl toggles and Shift selects a range; move, rotate, scale, mirror, duplicate and delete apply to the selection with one undo/redo action. Supports follow, the active model supplies detail values, and the full selection is saved in projects. |
 | [ ] | Split, cut and Boolean model operations | No corresponding GUI control | Geometry operations are absent. |
-| [ ] | Tags and text labels on models | No corresponding GUI control | Authoring and mesh embossing are absent. |
+| [x] | Tags and text labels on models | **Дополнительно → Метки и текст / Tags and text** | Russian and English authoring, Cyrillic outlines, six face placements with offset/rotation, embossed or engraved solid mesh geometry, label removal, undo/redo and editable project persistence. |
 | [x] | Automatic repair and analysis | **Дополнительно → Подготовка к печати → Анализ сетки / Подготовить к печати** | Deterministic tolerant weld, cleanup, bounded-hole filling, manifold validation, orientation, scaling and reports. |
 | [~] | Advanced repair choices | Preparation section | One deterministic repair route is exposed; separate intersection, shell, coating and sharp-triangle tools are absent. |
 | [x] | Wall-thickness inspection | **Подготовка к печати → Проверка толщины стенок** | Sampled minimum, violation count and world-space markers. A continuous viewport heat map is a remaining refinement. |

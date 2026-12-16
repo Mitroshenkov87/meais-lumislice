@@ -70,6 +70,12 @@ An automated `cargo deny check licenses` run was attempted, but cargo-deny could
 
 `lumislice-supports` uses the same **manifold-rust** component for support-body and raft boolean unions. Support profiles are loaded from the repository's deduplicated TOML tables; no additional geometry package is required. The detection code uses triangle normals, centroid contact points, and connected components instead of a ray-casting library, so `parry3d` is not added.
 
+## Text-label outlines and tessellation
+
+Embossed and engraved model labels use **skrifa 0.22.3** to read OpenType glyph outlines and advances. It is maintained in the Google Fonts fontations project and licensed under **MIT OR Apache-2.0**: <https://github.com/googlefonts/fontations> and <https://crates.io/crates/skrifa>.
+
+The Cyrillic-capable **Ubuntu Light** font bytes are reused from the existing **epaint_default_fonts 0.38.0** GUI dependency. The font is licensed under **Ubuntu-font-1.0**; the crate also carries MIT OR Apache-2.0 and OFL-1.1 terms for its other fonts. Font contours are flattened by Lumislice, then cleaned, tessellated, extruded, and combined with model solids by the existing **manifold-rust** kernel. No additional font-tessellation crate is introduced.
+
 ## GUI stack
 
 The GUI uses `eframe` and `egui-wgpu` 0.38.0 with `wgpu` 30.0.2. The viewport is an `egui_wgpu` paint callback with a WGSL shader. Craft was evaluated at commit `ff3ef99e1f7a5f314c9260f9ab0334e2cc847f69`; its requested UI and mesh crates resolve 568 packages and additional UI forks. The smaller standard stack builds and runs the required window without those forks.

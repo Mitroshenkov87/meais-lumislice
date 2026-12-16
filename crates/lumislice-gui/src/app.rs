@@ -2,6 +2,7 @@ use crate::analysis::{FaceHighlight, HighlightMap};
 use crate::custom_printer::CustomPrinterProfile;
 use crate::custom_resin::CustomResinProfile;
 use crate::i18n::{Language, Text};
+use crate::labels::{LabelFace, LabelMode, LabelOptions};
 use crate::layer_preview::LayerSelection;
 use crate::print_settings::{LayerEdit, PrintSettings, ProjectPrintProfile, VariableLayerHeight};
 use crate::scene::{ModelId, Scene, SceneModel, SupportOrigin};
@@ -133,6 +134,7 @@ pub struct LumisliceApp {
     selected_vendor: usize,
     print_profile: ProjectPrintProfile,
     scene: Scene,
+    label_draft: LabelOptions,
     slice_scope: SliceScope,
     transform_edit_active: bool,
     transform_mode: viewport::GizmoMode,
@@ -339,6 +341,7 @@ impl LumisliceApp {
             selected_vendor: 0,
             print_profile,
             scene: Scene::default(),
+            label_draft: LabelOptions::default(),
             slice_scope: if preferences.slice_active_only {
                 SliceScope::Active
             } else {
@@ -841,8 +844,10 @@ impl LumisliceApp {
         self.status_is_error = true;
     }
 
-    fn select_model(&mut self, id: ModelId) {
-        if self.scene.select(id) && self.slice_scope == SliceScope::Active {
+    fn select_model_with_modifiers(&mut self, id: ModelId, ctrl: bool, shift: bool) {
+        if self.scene.select_with_modifiers(id, ctrl, shift)
+            && self.slice_scope == SliceScope::Active
+        {
             self.invalidate_job();
         }
     }
@@ -873,13 +878,13 @@ impl LumisliceApp {
     }
 
     fn duplicate_selected(&mut self) {
-        if self.scene.duplicate_selected().is_some() {
+        if !self.scene.duplicate_selection().is_empty() {
             self.invalidate_job();
         }
     }
 
     fn delete_selected(&mut self) {
-        if self.scene.remove_selected() {
+        if self.scene.remove_selection() {
             self.invalidate_job();
         }
     }
@@ -1161,7 +1166,7 @@ impl LumisliceApp {
             return;
         };
         let id = model.id;
-        let mesh = model.mesh.as_ref().clone();
+        let mesh = model.label_base_mesh.as_ref().clone();
         let world_mesh = model.world_mesh();
         let (sender, receiver) = std::sync::mpsc::channel();
         let wall_thickness = self.wall_thickness;
@@ -2137,6 +2142,14 @@ impl LumisliceApp {
         );
         layout::section(
             ui,
+            "text-labels-section",
+            self.t(Text::TextLabels),
+            false,
+            None,
+            |ui| self.label_controls(ui),
+        );
+        layout::section(
+            ui,
             "printer-details-section",
             self.t(Text::PrinterDetails),
             false,
@@ -2248,18 +2261,34 @@ impl LumisliceApp {
                     for (id, name) in models {
                         if ui
                             .selectable_label(
-                                self.scene.selected() == Some(id),
+                                self.scene.is_selected(id),
                                 RichText::new(name).color(theme::TEXT),
                             )
                             .on_hover_text(self.t(Text::ModelListHint))
                             .clicked()
                         {
-                            self.select_model(id);
+                            let modifiers = ui.input(|input| input.modifiers);
+                            self.select_model_with_modifiers(id, modifiers.ctrl, modifiers.shift);
                         }
                     }
                 });
         }
         let has_active = self.scene.selected_model().is_some();
+        if self.scene.selected_count() > 1 {
+            ui.label(
+                RichText::new(format!(
+                    "{}: {} · {}: {}",
+                    self.t(Text::SelectedModels),
+                    self.scene.selected_count(),
+                    self.t(Text::ActiveDetailModel),
+                    self.scene
+                        .selected_model()
+                        .map(|model| model.name.as_str())
+                        .unwrap_or("—")
+                ))
+                .color(theme::GOLD),
+            );
+        }
         let can_edit = has_active && self.busy.is_none();
         ui.horizontal(|ui| {
             if theme::secondary_button(ui, self.t(Text::Duplicate), can_edit, None)
@@ -2460,9 +2489,9 @@ impl LumisliceApp {
         }
         if changed && transform != original {
             let result = if self.transform_edit_active {
-                self.scene.set_transform_coalesced(id, transform)
+                self.scene.set_active_transform_coalesced(id, transform)
             } else {
-                self.scene.set_transform(id, transform)
+                self.scene.set_active_transform(id, transform)
             };
             if let Err(error) = result {
                 self.set_error(error);
@@ -2472,6 +2501,173 @@ impl LumisliceApp {
             self.transform_edit_active = true;
         } else {
             self.transform_edit_active = false;
+        }
+    }
+
+    fn label_controls(&mut self, ui: &mut egui::Ui) {
+        let Some(model) = self.scene.selected_model() else {
+            ui.label(RichText::new(self.t(Text::NoModel)).color(theme::MUTED));
+            return;
+        };
+        let model_id = model.id;
+        let language = self.language;
+        let existing: Vec<_> = model
+            .labels
+            .iter()
+            .map(|label| (label.id, label.options.text.clone(), label.options.mode))
+            .collect();
+        let mut remove_label = None;
+        for (id, text, mode) in existing {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {}",
+                        text,
+                        self.t(match mode {
+                            LabelMode::Emboss => Text::Emboss,
+                            LabelMode::Engrave => Text::Engrave,
+                        })
+                    ))
+                    .color(theme::TEXT),
+                );
+                if ui
+                    .small_button("-")
+                    .on_hover_text(self.t(Text::RemoveLabel))
+                    .clicked()
+                {
+                    remove_label = Some(id);
+                }
+            });
+        }
+        ui.label(RichText::new(self.t(Text::TextLabelsHint)).color(theme::MUTED));
+        let enabled = self.busy.is_none();
+        let mut apply = false;
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.label(self.t(Text::LabelText));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.label_draft.text)
+                    .hint_text(Text::LabelTextHint.get(language))
+                    .desired_width(ui.available_width()),
+            );
+            layout::property_grid(ui, "text-label-properties", |ui| {
+                ui.label(self.t(Text::LabelMode));
+                layout::property_cell(ui, |ui| {
+                    egui::ComboBox::from_id_salt("label-mode")
+                        .selected_text(self.t(match self.label_draft.mode {
+                            LabelMode::Emboss => Text::Emboss,
+                            LabelMode::Engrave => Text::Engrave,
+                        }))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.label_draft.mode,
+                                LabelMode::Emboss,
+                                Text::Emboss.get(language),
+                            );
+                            ui.selectable_value(
+                                &mut self.label_draft.mode,
+                                LabelMode::Engrave,
+                                Text::Engrave.get(language),
+                            );
+                        });
+                });
+                ui.end_row();
+                ui.label(self.t(Text::LabelFace));
+                layout::property_cell(ui, |ui| {
+                    egui::ComboBox::from_id_salt("label-face")
+                        .selected_text(self.t(label_face_text(self.label_draft.face)))
+                        .show_ui(ui, |ui| {
+                            for face in [
+                                LabelFace::Top,
+                                LabelFace::Bottom,
+                                LabelFace::Front,
+                                LabelFace::Back,
+                                LabelFace::Left,
+                                LabelFace::Right,
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.label_draft.face,
+                                    face,
+                                    label_face_text(face).get(language),
+                                );
+                            }
+                        });
+                });
+                ui.end_row();
+                ui.label(self.t(Text::LabelHeight));
+                layout::property_value(
+                    ui,
+                    egui::DragValue::new(&mut self.label_draft.height_mm)
+                        .range(0.5..=200.0)
+                        .speed(0.1)
+                        .fixed_decimals(2),
+                );
+                ui.end_row();
+                ui.label(self.t(Text::LabelDepth));
+                layout::property_value(
+                    ui,
+                    egui::DragValue::new(&mut self.label_draft.depth_mm)
+                        .range(0.05..=20.0)
+                        .speed(0.05)
+                        .fixed_decimals(2),
+                );
+                ui.end_row();
+                ui.label(self.t(Text::LabelOffset));
+                layout::property_cell(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (axis, label) in ["X", "Y"].into_iter().enumerate() {
+                            ui.add(
+                                egui::DragValue::new(&mut self.label_draft.offset_mm[axis])
+                                    .prefix(format!("{label} "))
+                                    .range(-10000.0..=10000.0)
+                                    .speed(0.1)
+                                    .fixed_decimals(2),
+                            );
+                        }
+                    });
+                });
+                ui.end_row();
+                ui.label(self.t(Text::LabelRotation));
+                layout::property_value(
+                    ui,
+                    egui::DragValue::new(&mut self.label_draft.rotation_deg)
+                        .range(-36000.0..=36000.0)
+                        .speed(1.0)
+                        .fixed_decimals(1),
+                );
+                ui.end_row();
+            });
+            if theme::primary_button(
+                ui,
+                self.t(Text::ApplyLabel),
+                true,
+                Some(egui::vec2(ui.available_width(), 26.0)),
+            )
+            .clicked()
+            {
+                apply = true;
+            }
+        });
+        if apply {
+            match self.scene.add_label(model_id, self.label_draft.clone()) {
+                Ok(_) => {
+                    self.label_draft.text.clear();
+                    self.invalidate_job();
+                    self.status = self.t(Text::LabelAdded).to_owned();
+                    self.status_is_error = false;
+                }
+                Err(error) => self.set_error(error),
+            }
+        }
+        if let Some(label_id) = remove_label {
+            match self.scene.remove_label(model_id, label_id) {
+                Ok(true) => {
+                    self.invalidate_job();
+                    self.status = self.t(Text::LabelRemoved).to_owned();
+                    self.status_is_error = false;
+                }
+                Ok(false) => {}
+                Err(error) => self.set_error(error),
+            }
         }
     }
 
@@ -4629,8 +4825,20 @@ impl eframe::App for LumisliceApp {
                         event.support_moved = None;
                     }
                     self.selected_support = event.support_selected;
-                    if let Some(id) = event.selected {
-                        self.select_model(id);
+                    if let Some(selection) = event.selected {
+                        if selection.keep_selection {
+                            if self.scene.activate_selected(selection.id)
+                                && self.slice_scope == SliceScope::Active
+                            {
+                                self.invalidate_job();
+                            }
+                        } else {
+                            self.select_model_with_modifiers(
+                                selection.id,
+                                selection.ctrl,
+                                selection.shift,
+                            );
+                        }
                     }
                     if let Some(edit) = event.transform {
                         let changed = self
@@ -4638,8 +4846,9 @@ impl eframe::App for LumisliceApp {
                             .model(edit.id)
                             .is_some_and(|model| model.transform != edit.transform);
                         if changed {
-                            let result =
-                                self.scene.set_transform_coalesced(edit.id, edit.transform);
+                            let result = self
+                                .scene
+                                .set_active_transform_coalesced(edit.id, edit.transform);
                             if let Err(error) = result {
                                 self.set_error(error);
                             } else {
@@ -4827,6 +5036,17 @@ fn format_duration(seconds: f64, language: Language) -> String {
         }
         (Language::English, 0, 0) => format!("{seconds} s"),
         _ => unreachable!(),
+    }
+}
+
+fn label_face_text(face: LabelFace) -> Text {
+    match face {
+        LabelFace::Top => Text::FaceTop,
+        LabelFace::Bottom => Text::FaceBottom,
+        LabelFace::Front => Text::FaceFront,
+        LabelFace::Back => Text::FaceBack,
+        LabelFace::Left => Text::FaceLeft,
+        LabelFace::Right => Text::FaceRight,
     }
 }
 
