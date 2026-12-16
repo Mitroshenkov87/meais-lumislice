@@ -4,7 +4,7 @@ use crate::custom_resin::CustomResinProfile;
 use crate::i18n::{Language, Text};
 use crate::labels::{LabelFace, LabelMode, LabelOptions};
 use crate::layer_preview::LayerSelection;
-use crate::layer_tools::{LayerEditor, LayerTool, LayerView, ReferenceMode};
+use crate::layer_tools::{LayerEditor, LayerShape, LayerTool, LayerView, ReferenceMode};
 use crate::measurement::{MeasurementKind, MeasurementValue};
 use crate::model_export::ModelExportResult;
 use crate::platform::{Platform, PlatformId, PlatformRevision, Platforms, SliceCompletion};
@@ -52,6 +52,7 @@ enum Operation {
     Coat,
     DetectSharp,
     RemoveSharp,
+    LayerAnalysis,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,6 +67,12 @@ enum WorkerResult {
         operation: Operation,
         id: ModelId,
         mesh: Mesh,
+    },
+    Hollowed {
+        operation: Operation,
+        id: ModelId,
+        mesh: Mesh,
+        recipe: crate::project::HollowingRecipe,
     },
     WorldMeshes {
         operation: Operation,
@@ -134,6 +141,9 @@ enum WorkerResult {
     NetworkUploaded {
         receipt: crate::network::UploadReceipt,
     },
+    LayerIssuesAnalyzed {
+        report: crate::layer_analysis::LayerIssueReport,
+    },
     Failed {
         error: String,
     },
@@ -199,6 +209,8 @@ pub struct LumisliceApp {
     transform_mode: viewport::GizmoMode,
     gizmo_state: viewport::GizmoState,
     panels: layout::EditorPanels,
+    arrange_spacing: f32,
+    arrange_rotation_step: u32,
     wall_thickness: f32,
     drain: bool,
     drain_diameter: f32,
@@ -211,9 +223,12 @@ pub struct LumisliceApp {
     collision_highlights: Arc<crate::collision::CollisionHighlightMap>,
     measurement: crate::measurement::Measurement,
     infill_density: f32,
+    infill_pattern: lumislice_core::LatticePattern,
+    infill_cell_size: f32,
     drain_center: [f32; 3],
     drain_direction: [f32; 3],
     drain_length: f32,
+    drain_placement: bool,
     support_level: SupportLevel,
     support_authoring: viewport::SupportAuthoringMode,
     support_symmetry: Option<lumislice_supports::SymmetryAxis>,
@@ -236,6 +251,12 @@ pub struct LumisliceApp {
     layer_texture_revision: u64,
     layer_reference: Option<Arc<PrintJob>>,
     layer_reference_name: String,
+    layer_issues: Option<crate::layer_analysis::LayerIssueReport>,
+    selected_layer_issue: Option<usize>,
+    layer_issue_flash_started: Option<Instant>,
+    pending_layer_center: Option<[f32; 2]>,
+    layer_png_from: u32,
+    layer_png_to: u32,
     layer_texture: Option<egui::TextureHandle>,
     layer_texture_number: Option<u32>,
     mini_view: Option<Box<crate::mini_view::MiniView>>,
@@ -243,6 +264,7 @@ pub struct LumisliceApp {
     mini_texture_number: Option<u32>,
     overhangs_enabled: bool,
     auto_orient_on_import: bool,
+    orientation_settings: crate::orient::OrientationSettings,
     overhang_angle_degrees: f32,
     overhang_highlights: Arc<HighlightMap>,
     highlight_revision: u64,
@@ -255,6 +277,9 @@ pub struct LumisliceApp {
     splash_started: Instant,
     splash_duration: Duration,
     show_about: bool,
+    show_command_palette: bool,
+    command_palette_query: String,
+    show_shortcuts: bool,
     busy: Option<Operation>,
     slice_progress: Option<(u32, u32)>,
     worker_rx: Option<Receiver<WorkerResult>>,
@@ -410,6 +435,7 @@ impl LumisliceApp {
             drain: preferences.drain,
             drain_diameter_mm: preferences.drain_diameter,
             infill_density_percent: 30.0,
+            ..crate::project::HollowingSettings::default()
         };
         initial_platform.supports.level = preferences
             .support_level
@@ -475,6 +501,8 @@ impl LumisliceApp {
             transform_mode: viewport::GizmoMode::default(),
             gizmo_state: viewport::GizmoState::default(),
             panels: preferences.panels,
+            arrange_spacing: 2.0,
+            arrange_rotation_step: 90,
             wall_thickness: preferences.wall_thickness,
             drain: preferences.drain,
             drain_diameter: preferences.drain_diameter,
@@ -487,9 +515,12 @@ impl LumisliceApp {
             collision_highlights: Arc::new(crate::collision::CollisionHighlightMap::new()),
             measurement: crate::measurement::Measurement::default(),
             infill_density: 30.0,
+            infill_pattern: lumislice_core::LatticePattern::ThreeAxis,
+            infill_cell_size: 0.0,
             drain_center: [0.0, 0.0, 0.0],
             drain_direction: [1.0, 0.0, 0.0],
             drain_length: 10.0,
+            drain_placement: false,
             support_level: preferences
                 .support_level
                 .parse()
@@ -515,6 +546,12 @@ impl LumisliceApp {
             layer_texture_revision: u64::MAX,
             layer_reference: None,
             layer_reference_name: String::new(),
+            layer_issues: None,
+            selected_layer_issue: None,
+            layer_issue_flash_started: None,
+            pending_layer_center: None,
+            layer_png_from: 1,
+            layer_png_to: 1,
             layer_texture: None,
             layer_texture_number: None,
             mini_view: None,
@@ -522,6 +559,7 @@ impl LumisliceApp {
             mini_texture_number: None,
             overhangs_enabled: preferences.overhangs_enabled,
             auto_orient_on_import: preferences.auto_orient_on_import,
+            orientation_settings: preferences.orientation,
             overhang_angle_degrees: preferences.overhang_angle_degrees,
             overhang_highlights: Arc::new(HighlightMap::new()),
             highlight_revision: 0,
@@ -534,6 +572,9 @@ impl LumisliceApp {
             splash_started: Instant::now(),
             splash_duration,
             show_about: false,
+            show_command_palette: false,
+            command_palette_query: String::new(),
+            show_shortcuts: false,
             busy: None,
             slice_progress: None,
             worker_rx: None,
@@ -592,6 +633,7 @@ impl LumisliceApp {
             WorkspaceTab::Preview => {
                 self.view_mode = ViewMode::Layers;
                 self.manual_supports = false;
+                self.drain_placement = false;
                 self.measurement.set_kind(None);
             }
         }
@@ -602,6 +644,7 @@ impl LumisliceApp {
             auto_orient_on_import: self.auto_orient_on_import,
             language: self.language,
             workspace_tab: self.workspace_tab,
+            orientation: self.orientation_settings,
             panels: self.panels,
             printer_id: Some(self.printer().id.clone()),
             output_format: self.selected_output_format.clone(),
@@ -744,6 +787,8 @@ impl LumisliceApp {
         self.drain = platform.preparation.hollowing.drain;
         self.drain_diameter = platform.preparation.hollowing.drain_diameter_mm;
         self.infill_density = platform.preparation.hollowing.infill_density_percent;
+        self.infill_pattern = platform.preparation.hollowing.infill_pattern;
+        self.infill_cell_size = platform.preparation.hollowing.infill_cell_size_mm;
         self.drain_center = platform.preparation.drain_center;
         self.drain_direction = platform.preparation.drain_direction;
         self.drain_length = platform.preparation.drain_length_mm;
@@ -772,6 +817,7 @@ impl LumisliceApp {
         self.layer_editor = LayerEditor::default();
         self.layer_reference = None;
         self.layer_reference_name.clear();
+        self.clear_layer_issues();
         self.layer_texture = None;
         self.layer_texture_number = None;
         self.mini_view = None;
@@ -935,6 +981,7 @@ impl LumisliceApp {
         self.layer_editor = LayerEditor::default();
         self.layer_reference = None;
         self.layer_reference_name.clear();
+        self.clear_layer_issues();
         self.layer_texture = None;
         self.layer_texture_number = None;
         self.mini_view = None;
@@ -1004,7 +1051,10 @@ impl LumisliceApp {
         let id = engine::load_model_into_scene(&mut self.scene, &printer, path.clone())?;
         if self.auto_orient_on_import && self.scene.select(id) {
             let volume = self.machine_profile().build_volume_mm();
-            if let Err(error) = self.scene.auto_orient_selected(Some(volume)) {
+            if let Err(error) = self
+                .scene
+                .auto_orient_selected_with_settings(Some(volume), self.orientation_settings)
+            {
                 crate::logging::log(&format!("auto-orient failed: {error}"));
             }
         }
@@ -1034,6 +1084,7 @@ impl LumisliceApp {
         self.layer_editor = LayerEditor::default();
         self.layer_reference = None;
         self.layer_reference_name.clear();
+        self.clear_layer_issues();
         self.layer_texture = None;
         self.layer_texture_number = None;
         self.mini_view = None;
@@ -1067,6 +1118,8 @@ impl LumisliceApp {
             drain: self.drain,
             drain_diameter_mm: self.drain_diameter,
             infill_density_percent: self.infill_density,
+            infill_pattern: self.infill_pattern,
+            infill_cell_size_mm: self.infill_cell_size,
         }
     }
 
@@ -1234,6 +1287,7 @@ impl LumisliceApp {
         }
         self.layer_edit_revision = self.layer_edit_revision.wrapping_add(1);
         self.layer_texture_number = None;
+        self.clear_layer_issues();
         self.status = self.t(message).to_owned();
         self.status_is_error = false;
     }
@@ -1270,7 +1324,10 @@ impl LumisliceApp {
 
     fn auto_orient_selected(&mut self) {
         let volume = self.machine_profile().build_volume_mm();
-        match self.scene.auto_orient_selected(Some(volume)) {
+        match self
+            .scene
+            .auto_orient_selected_with_settings(Some(volume), self.orientation_settings)
+        {
             Ok(Some(orientation)) => {
                 self.invalidate_job();
                 self.status = format!(
@@ -1318,7 +1375,13 @@ impl LumisliceApp {
 
     fn auto_arrange(&mut self) {
         let plate = self.machine_profile().display_mm;
-        match self.scene.auto_arrange(plate.into()) {
+        match self.scene.auto_arrange_with_options(
+            plate.into(),
+            crate::scene::ArrangeOptions {
+                spacing_mm: self.arrange_spacing,
+                rotation_step_degrees: self.arrange_rotation_step,
+            },
+        ) {
             Ok(()) => self.invalidate_job(),
             Err(error) => self.set_error(error),
         }
@@ -1406,6 +1469,7 @@ impl LumisliceApp {
             Command::Supports => self.start_support_generation(ctx),
             Command::ManualSupports => {
                 self.manual_supports = !self.manual_supports;
+                self.drain_placement = false;
                 self.measurement.set_kind(None);
                 self.selected_support = None;
                 self.two_point_start = None;
@@ -1478,7 +1542,21 @@ impl LumisliceApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input(|input| input.key_pressed(egui::Key::Space) && input.modifiers.ctrl) {
+            self.show_command_palette = true;
+            self.command_palette_query.clear();
+            ctx.memory_mut(|memory| {
+                memory.request_focus(egui::Id::unique("command-palette-search"))
+            });
+            return;
+        }
         let keyboard_free = !ctx.egui_wants_keyboard_input();
+        if keyboard_free
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Slash))
+        {
+            self.show_shortcuts = true;
+            return;
+        }
         let command = ctx.input_mut(|input| {
             let ctrl = egui::Modifiers::CTRL;
             let none = egui::Modifiers::NONE;
@@ -1518,7 +1596,10 @@ impl LumisliceApp {
                 Some(Command::Rotate)
             } else if keyboard_free && input.consume_key(none, egui::Key::S) {
                 Some(Command::Scale)
-            } else if keyboard_free && input.consume_key(none, egui::Key::B) {
+            } else if keyboard_free
+                && self.workspace_tab != WorkspaceTab::Preview
+                && input.consume_key(none, egui::Key::B)
+            {
                 Some(Command::DropOnPlate)
             } else if keyboard_free && input.consume_key(none, egui::Key::A) {
                 Some(Command::AutoArrange)
@@ -1534,6 +1615,31 @@ impl LumisliceApp {
         });
         if let Some(command) = command {
             self.execute_command(command, ctx);
+        } else if self.workspace_tab == WorkspaceTab::Preview && keyboard_free {
+            let tool = ctx.input_mut(|input| {
+                if input.consume_key(egui::Modifiers::NONE, egui::Key::B) {
+                    Some(LayerTool::Brush)
+                } else if input.consume_key(egui::Modifiers::NONE, egui::Key::L) {
+                    Some(LayerTool::Line)
+                } else {
+                    None
+                }
+            });
+            if let Some(tool) = tool {
+                self.layer_view.tool = tool;
+            }
+            let direction = ctx.input_mut(|input| {
+                if input.consume_key(egui::Modifiers::NONE, egui::Key::Q) {
+                    Some(-1)
+                } else if input.consume_key(egui::Modifiers::NONE, egui::Key::E) {
+                    Some(1)
+                } else {
+                    None
+                }
+            });
+            if let Some(direction) = direction {
+                self.focus_relative_layer_issue(direction);
+            }
         }
     }
 
@@ -1542,8 +1648,31 @@ impl LumisliceApp {
             return;
         };
         let id = model.id;
-        let mesh = model.label_base_mesh.as_ref().clone();
+        let mesh = match operation {
+            Operation::Hollow => model.preparation_base_mesh.as_ref().clone(),
+            Operation::DrainManual if model.hollowing_recipe.is_some() => {
+                model.preparation_base_mesh.as_ref().clone()
+            }
+            _ => model.label_base_mesh.as_ref().clone(),
+        };
         let world_mesh = model.world_mesh();
+        let hollowing_recipe = match operation {
+            Operation::Hollow => {
+                let mut recipe = model.hollowing_recipe.clone().unwrap_or_default();
+                recipe.settings = self.hollowing_settings();
+                Some(recipe)
+            }
+            Operation::DrainManual => model.hollowing_recipe.clone().map(|mut recipe| {
+                recipe.drains.push(crate::project::DrainRecipe {
+                    center_mm: self.drain_center,
+                    direction_xyz: self.drain_direction,
+                    diameter_mm: self.drain_diameter,
+                    length_mm: self.drain_length,
+                });
+                recipe
+            }),
+            _ => None,
+        };
         let operand = match operation {
             Operation::Boolean(_) => {
                 let Some(operand_id) = self.geometry.operand.filter(|operand_id| {
@@ -1560,12 +1689,10 @@ impl LumisliceApp {
             _ => None,
         };
         let wall_thickness = self.wall_thickness;
-        let drain = self.drain;
         let drain_diameter = self.drain_diameter;
         let target_height = self.target_height;
         let prepare_hollow = self.prepare_hollow;
         let thickness_threshold = self.thickness_threshold;
-        let infill_density = self.infill_density;
         let plane =
             lumislice_mesh_ops::Plane::new(self.geometry.plane_point, self.geometry.plane_normal);
         let shells = self.geometry.shells.clone();
@@ -1593,18 +1720,17 @@ impl LumisliceApp {
                     }
                 };
             let result = match operation {
-                Operation::Hollow => engine::hollow_model_with_infill(
-                    &mesh,
-                    wall_thickness,
-                    infill_density,
-                    drain,
-                    drain_diameter,
-                )
-                .map(|mesh| WorkerResult::Mesh {
-                    operation,
-                    id,
-                    mesh,
-                }),
+                Operation::Hollow => {
+                    let recipe = hollowing_recipe.clone().unwrap();
+                    engine::evaluate_hollowing_recipe(&mesh, &recipe).map(|mesh| {
+                        WorkerResult::Hollowed {
+                            operation,
+                            id,
+                            mesh,
+                            recipe,
+                        }
+                    })
+                }
                 Operation::Analyze => Ok(WorkerResult::Analyzed {
                     report: engine::analyze_model(&world_mesh),
                 }),
@@ -1636,6 +1762,17 @@ impl LumisliceApp {
                     mesh,
                     report: Box::new(report),
                 }),
+                Operation::DrainManual if hollowing_recipe.is_some() => {
+                    let recipe = hollowing_recipe.clone().unwrap();
+                    engine::evaluate_hollowing_recipe(&mesh, &recipe).map(|mesh| {
+                        WorkerResult::Hollowed {
+                            operation,
+                            id,
+                            mesh,
+                            recipe,
+                        }
+                    })
+                }
                 Operation::DrainManual => engine::drain_model(&mesh, drain_diameter, manual_hole)
                     .map(|mesh| WorkerResult::Mesh {
                         operation,
@@ -2234,6 +2371,24 @@ impl LumisliceApp {
                     self.status_is_error = false;
                 }
             }
+            WorkerResult::Hollowed {
+                operation,
+                id,
+                mesh,
+                recipe,
+            } => {
+                if self.scene.apply_hollowing(id, Arc::new(mesh), recipe) {
+                    self.invalidate_job();
+                    self.status = self
+                        .t(if operation == Operation::DrainManual {
+                            Text::DrainDone
+                        } else {
+                            Text::HollowDone
+                        })
+                        .to_owned();
+                    self.status_is_error = false;
+                }
+            }
             WorkerResult::WorldMeshes {
                 operation,
                 id,
@@ -2404,6 +2559,7 @@ impl LumisliceApp {
                         self.mini_view = None;
                         self.mini_texture = None;
                         self.mini_texture_number = None;
+                        self.clear_layer_issues();
                         self.set_workspace_tab(WorkspaceTab::Preview);
                         self.estimate_job = None;
                         self.estimate = Some(estimate);
@@ -2495,6 +2651,18 @@ impl LumisliceApp {
                     receipt.id.unwrap_or_default(),
                     receipt.state.unwrap_or_default()
                 );
+            }
+            WorkerResult::LayerIssuesAnalyzed { report } => {
+                self.status = format!("{}: {}", self.t(Text::LayerIssuesDone), report.issues.len());
+                self.status_is_error = false;
+                self.layer_issues = Some(report);
+                if !self
+                    .layer_issues
+                    .as_ref()
+                    .is_none_or(|report| report.issues.is_empty())
+                {
+                    self.focus_layer_issue(0);
+                }
             }
             WorkerResult::Failed { error } => self.set_error(error),
             WorkerResult::SliceProgress { .. } => unreachable!(),
@@ -2883,6 +3051,22 @@ impl LumisliceApp {
                 });
                 ui.menu_button(self.t(Text::Help), |ui| {
                     if ui
+                        .add(
+                            egui::Button::new(self.t(Text::CommandPalette))
+                                .shortcut_text("Ctrl+Space"),
+                        )
+                        .clicked()
+                    {
+                        self.show_command_palette = true;
+                        self.command_palette_query.clear();
+                        ui.close();
+                    }
+                    if ui.button(self.t(Text::ShortcutMap)).clicked() {
+                        self.show_shortcuts = true;
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui
                         .button(self.t(Text::About))
                         .on_hover_text(self.t(Text::AboutHint))
                         .clicked()
@@ -3113,6 +3297,199 @@ impl LumisliceApp {
         }
     }
 
+    fn clear_layer_issues(&mut self) {
+        self.layer_issues = None;
+        self.selected_layer_issue = None;
+        self.layer_issue_flash_started = None;
+        self.pending_layer_center = None;
+    }
+
+    fn start_layer_analysis(&mut self, ctx: &egui::Context) {
+        let Some(job) = self.job.clone() else {
+            return;
+        };
+        if self.busy.is_some() {
+            return;
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::layer_analysis::analyze_layers(
+                &job,
+                crate::layer_analysis::LayerAnalysisOptions::default(),
+            )
+            .map(|report| WorkerResult::LayerIssuesAnalyzed { report })
+            .unwrap_or_else(|error| WorkerResult::Failed { error });
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.worker_rx = Some(receiver);
+        self.busy = Some(Operation::LayerAnalysis);
+        self.clear_layer_issues();
+        self.status = self.t(Text::Working).to_owned();
+        self.status_is_error = false;
+    }
+
+    fn focus_layer_issue(&mut self, index: usize) {
+        let Some(issue) = self
+            .layer_issues
+            .as_ref()
+            .and_then(|report| report.issues.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        let layer_count = self.job.as_ref().map_or(0, |job| job.layers.len());
+        self.layer_selection.set_number(issue.layer, layer_count);
+        self.pending_layer_center = Some(issue.center_px);
+        self.selected_layer_issue = Some(index);
+        self.layer_issue_flash_started = Some(Instant::now());
+        self.set_workspace_tab(WorkspaceTab::Preview);
+    }
+
+    fn focus_relative_layer_issue(&mut self, direction: i32) {
+        let Some(len) = self.layer_issues.as_ref().map(|report| report.issues.len()) else {
+            return;
+        };
+        if len == 0 {
+            return;
+        }
+        let current = self.selected_layer_issue.unwrap_or(0);
+        let next = if direction < 0 {
+            current.checked_sub(1).unwrap_or(len - 1)
+        } else {
+            (current + 1) % len
+        };
+        self.focus_layer_issue(next);
+    }
+
+    fn layer_issue_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut focus = None;
+        ui.horizontal(|ui| {
+            if theme::secondary_button(
+                ui,
+                self.t(Text::AnalyzeLayerIssues),
+                self.busy.is_none() && self.job.is_some(),
+                None,
+            )
+            .clicked()
+            {
+                self.start_layer_analysis(ctx);
+            }
+            if theme::secondary_button(
+                ui,
+                "Q",
+                !self
+                    .layer_issues
+                    .as_ref()
+                    .is_none_or(|report| report.issues.is_empty()),
+                Some(egui::vec2(28.0, 24.0)),
+            )
+            .on_hover_text(self.t(Text::PreviousIssue))
+            .clicked()
+            {
+                self.focus_relative_layer_issue(-1);
+            }
+            if theme::secondary_button(
+                ui,
+                "E",
+                !self
+                    .layer_issues
+                    .as_ref()
+                    .is_none_or(|report| report.issues.is_empty()),
+                Some(egui::vec2(28.0, 24.0)),
+            )
+            .on_hover_text(self.t(Text::NextIssue))
+            .clicked()
+            {
+                self.focus_relative_layer_issue(1);
+            }
+        });
+        let Some(report) = &self.layer_issues else {
+            ui.label(RichText::new(self.t(Text::LayerIssuesEmpty)).color(theme::MUTED));
+            return;
+        };
+        ui.label(format!(
+            "{}: {} · {}: {}",
+            self.t(Text::Layers),
+            report.analyzed_layers,
+            self.t(Text::LayerIssues),
+            report.issues.len()
+        ));
+        if report.issues.is_empty() {
+            ui.label(RichText::new(self.t(Text::NoLayerIssues)).color(theme::MUTED));
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .id_salt("layer-issue-list")
+            .max_height(180.0)
+            .show(ui, |ui| {
+                for (index, issue) in report.issues.iter().enumerate() {
+                    let label = format!(
+                        "{} {} · {} · {} px",
+                        self.t(Text::LayerNumber),
+                        issue.layer,
+                        localized(
+                            self.language,
+                            layer_issue_kind_en(issue.kind),
+                            layer_issue_kind_ru(issue.kind)
+                        ),
+                        issue.area_px
+                    );
+                    let response = if self.selected_layer_issue == Some(index) {
+                        theme::selected_button(ui, label, true, None)
+                    } else {
+                        theme::secondary_button(ui, label, true, None)
+                    };
+                    if response.clicked() {
+                        focus = Some(index);
+                    }
+                }
+            });
+        if let Some(index) = focus {
+            self.focus_layer_issue(index);
+        }
+    }
+
+    fn layer_png_controls(&mut self, ui: &mut egui::Ui) {
+        let layer_count = self.job.as_ref().map_or(0, |job| job.layers.len());
+        let maximum = u32::try_from(layer_count).unwrap_or(u32::MAX).max(1);
+        let mut import = false;
+        let mut export = false;
+        ui.label(self.t(Text::LayerPngRange));
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut self.layer_png_from)
+                    .range(1..=maximum)
+                    .fixed_decimals(0),
+            );
+            ui.label("–");
+            ui.add(
+                egui::DragValue::new(&mut self.layer_png_to)
+                    .range(1..=maximum)
+                    .fixed_decimals(0),
+            );
+        });
+        ui.horizontal(|ui| {
+            if theme::secondary_button(ui, self.t(Text::ImportPng), self.job.is_some(), None)
+                .clicked()
+            {
+                import = true;
+            }
+            if theme::secondary_button(ui, self.t(Text::ExportPng), self.job.is_some(), None)
+                .clicked()
+            {
+                export = true;
+            }
+        });
+        if import {
+            self.import_layer_png_range();
+        }
+        if export {
+            self.export_layer_png_range();
+        }
+    }
+
     fn preview_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         layout::section(
             ui,
@@ -3123,6 +3500,24 @@ impl LumisliceApp {
             true,
             None,
             |ui| self.output_controls(ui, ctx),
+        );
+        layout::section(
+            ui,
+            "preview-layer-issues-section",
+            RichText::new(self.t(Text::LayerIssues))
+                .color(theme::TEXT)
+                .strong(),
+            true,
+            None,
+            |ui| self.layer_issue_controls(ui, ctx),
+        );
+        layout::section(
+            ui,
+            "preview-layer-png-section",
+            self.t(Text::LayerPng),
+            false,
+            None,
+            |ui| self.layer_png_controls(ui),
         );
         layout::section(
             ui,
@@ -3446,6 +3841,52 @@ impl LumisliceApp {
                 self.auto_orient_selected();
             }
         });
+        self.orientation_controls(ui);
+    }
+
+    fn orientation_controls(&mut self, ui: &mut egui::Ui) {
+        layout::property_grid(ui, "orientation-objective-grid", |ui| {
+            ui.label(self.t(Text::OrientationObjective));
+            layout::property_cell(ui, |ui| {
+                egui::ComboBox::from_id_salt("orientation-objective")
+                    .selected_text(orientation_objective_text(
+                        self.orientation_settings.objective,
+                        self.language,
+                    ))
+                    .show_ui(ui, |ui| {
+                        for objective in crate::orient::OrientationObjective::ALL {
+                            ui.selectable_value(
+                                &mut self.orientation_settings.objective,
+                                objective,
+                                orientation_objective_text(objective, self.language),
+                            );
+                        }
+                    });
+            });
+            ui.end_row();
+        });
+        if self.orientation_settings.objective == crate::orient::OrientationObjective::ProtectedFace
+        {
+            ui.label(self.t(Text::ProtectedFaceNormal));
+            let protected_hint = self.t(Text::ProtectedFaceNormal);
+            vector_fields(
+                ui,
+                &mut self.orientation_settings.protected_face_normal,
+                -1.0..=1.0,
+                0.05,
+                protected_hint,
+            );
+        }
+        if self.orientation_settings.objective == crate::orient::OrientationObjective::Weighted {
+            ui.label(self.t(Text::OrientationWeights));
+            for value in [
+                &mut self.orientation_settings.support_weight,
+                &mut self.orientation_settings.height_weight,
+                &mut self.orientation_settings.section_weight,
+            ] {
+                ui.add(egui::DragValue::new(value).range(0.0..=100.0).speed(0.01));
+            }
+        }
     }
 
     fn model_details_controls(&self, ui: &mut egui::Ui) {
@@ -3495,6 +3936,31 @@ impl LumisliceApp {
         {
             self.auto_arrange();
         }
+        layout::property_grid(ui, "arrange-options-grid", |ui| {
+            ui.label(self.t(Text::ArrangeSpacing));
+            layout::property_value(
+                ui,
+                egui::DragValue::new(&mut self.arrange_spacing)
+                    .range(0.0..=50.0)
+                    .speed(0.1),
+            );
+            ui.end_row();
+            ui.label(self.t(Text::ArrangeRotationStep));
+            layout::property_cell(ui, |ui| {
+                egui::ComboBox::from_id_salt("arrange-rotation-step")
+                    .selected_text(format!("{}°", self.arrange_rotation_step))
+                    .show_ui(ui, |ui| {
+                        for step in [0, 15, 30, 45, 90, 180] {
+                            ui.selectable_value(
+                                &mut self.arrange_rotation_step,
+                                step,
+                                format!("{step}°"),
+                            );
+                        }
+                    });
+            });
+            ui.end_row();
+        });
         let exact_open = self.panels.exact_values_open;
         let response = layout::section(
             ui,
@@ -3860,6 +4326,17 @@ impl LumisliceApp {
         {
             self.open_custom_resin_editor();
         }
+        if theme::secondary_button(
+            ui,
+            self.t(Text::SaveResinVariant),
+            self.busy.is_none(),
+            Some(egui::vec2(ui.available_width(), 26.0)),
+        )
+        .on_hover_text(self.t(Text::SaveResinVariantHint))
+        .clicked()
+        {
+            self.save_resin_variant();
+        }
         let choices = self.output_choices();
         let selected_suffix = self
             .selected_output_format
@@ -4107,6 +4584,28 @@ impl LumisliceApp {
         }
         if save {
             self.save_custom_printer();
+        }
+    }
+
+    fn save_resin_variant(&mut self) {
+        let settings = self.print_profile.settings().clone();
+        let base = self
+            .selected_resin
+            .map(|index| self.resins[index].id.clone())
+            .unwrap_or_else(|| self.t(Text::Resin).to_owned());
+        let base = format!("{base} · {:.3} mm", settings.layer_height_mm);
+        let mut name = base.clone();
+        let mut serial = 2;
+        while self.resins.iter().any(|resin| resin.id == name) {
+            name = format!("{base} ({serial})");
+            serial += 1;
+        }
+        self.custom_resin_draft = crate::custom_resin::profile_from_settings(name, &settings);
+        self.custom_resin_settings = settings;
+        self.custom_resin_original = None;
+        self.save_custom_resin();
+        if !self.status_is_error {
+            self.status = self.t(Text::CustomResinVariantSaved).to_owned();
         }
     }
 
@@ -5087,6 +5586,33 @@ impl LumisliceApp {
                     .speed(1.0),
             );
             ui.end_row();
+            ui.label(self.t(Text::LatticePattern));
+            layout::property_cell(ui, |ui| {
+                egui::ComboBox::from_id_salt("lattice-pattern")
+                    .selected_text(lattice_pattern_text(self.infill_pattern, self.language))
+                    .show_ui(ui, |ui| {
+                        for pattern in [
+                            lumislice_core::LatticePattern::ThreeAxis,
+                            lumislice_core::LatticePattern::Bcc,
+                            lumislice_core::LatticePattern::Fcc,
+                        ] {
+                            ui.selectable_value(
+                                &mut self.infill_pattern,
+                                pattern,
+                                lattice_pattern_text(pattern, self.language),
+                            );
+                        }
+                    });
+            });
+            ui.end_row();
+            ui.label(self.t(Text::InfillCellSize));
+            layout::property_value(
+                ui,
+                egui::DragValue::new(&mut self.infill_cell_size)
+                    .range(0.0..=100.0)
+                    .speed(0.1),
+            );
+            ui.end_row();
             ui.label(self.t(Text::DrainPosition));
             layout::property_cell(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -5129,6 +5655,19 @@ impl LumisliceApp {
         }
         if theme::secondary_button(
             ui,
+            self.t(Text::PlaceDrain),
+            self.command_enabled(Command::Hollow),
+            Some(egui::vec2(ui.available_width(), 26.0)),
+        )
+        .clicked()
+        {
+            self.drain_placement = true;
+            self.manual_supports = false;
+            self.measurement.set_kind(Some(MeasurementKind::PointPoint));
+            self.set_workspace_tab(WorkspaceTab::Prepare);
+        }
+        if theme::secondary_button(
+            ui,
             self.t(Text::AddDrain),
             self.command_enabled(Command::Hollow),
             Some(egui::vec2(ui.available_width(), 26.0)),
@@ -5136,6 +5675,30 @@ impl LumisliceApp {
         .clicked()
         {
             self.start_mesh_operation(Operation::DrainManual, ctx);
+        }
+        let recipe = self
+            .scene
+            .selected_model()
+            .and_then(|model| model.hollowing_recipe.as_ref())
+            .map(|recipe| recipe.drains.len());
+        if let Some(drain_count) = recipe {
+            ui.label(format!("{}: {drain_count}", self.t(Text::Drain)));
+            if theme::secondary_button(
+                ui,
+                self.t(Text::ClearHollowing),
+                self.busy.is_none(),
+                Some(egui::vec2(ui.available_width(), 26.0)),
+            )
+            .clicked()
+            {
+                if let Some(id) = self.scene.selected() {
+                    if self.scene.clear_hollowing(id) {
+                        self.invalidate_job();
+                        self.status = self.t(Text::HollowingCleared).to_owned();
+                        self.status_is_error = false;
+                    }
+                }
+            }
         }
     }
 
@@ -5643,6 +6206,7 @@ impl LumisliceApp {
             ui.end_row();
         });
         if kind != previous_kind {
+            self.drain_placement = false;
             self.measurement.set_kind(kind);
             if kind.is_some() {
                 self.manual_supports = false;
@@ -6143,6 +6707,20 @@ impl LumisliceApp {
         {
             self.layer_view.pan += response.drag_delta();
         }
+        if let Some(center) = self.pending_layer_center.take() {
+            let centered_view = LayerView {
+                pan: egui::Vec2::ZERO,
+                ..self.layer_view.clone()
+            };
+            let unshifted =
+                crate::layer_tools::image_rect(image_area, width, height, &centered_view);
+            let point = unshifted.left_top()
+                + egui::vec2(
+                    center[0] / width.max(1) as f32 * unshifted.width(),
+                    center[1] / height.max(1) as f32 * unshifted.height(),
+                );
+            self.layer_view.pan = image_area.center() - point;
+        }
         let native_rect =
             crate::layer_tools::image_rect(image_area, width, height, &self.layer_view);
         self.handle_layer_canvas(&response, native_rect, index);
@@ -6159,6 +6737,45 @@ impl LumisliceApp {
                 egui::Stroke::new(1.0, theme::BORDER),
                 egui::StrokeKind::Outside,
             );
+            let issue = self.selected_layer_issue.and_then(|selected| {
+                self.layer_issues
+                    .as_ref()?
+                    .issues
+                    .get(selected)
+                    .filter(|issue| issue.layer == number)
+            });
+            if let Some(issue) = issue {
+                let to_screen = |x: f32, y: f32| {
+                    native_rect.left_top()
+                        + egui::vec2(
+                            x / width.max(1) as f32 * native_rect.width(),
+                            y / height.max(1) as f32 * native_rect.height(),
+                        )
+                };
+                let highlight = egui::Rect::from_min_max(
+                    to_screen(issue.bounds_px[0] as f32, issue.bounds_px[1] as f32),
+                    to_screen(
+                        issue.bounds_px[2] as f32 + 1.0,
+                        issue.bounds_px[3] as f32 + 1.0,
+                    ),
+                );
+                let elapsed = self
+                    .layer_issue_flash_started
+                    .map_or(0.0, |started| started.elapsed().as_secs_f32());
+                let alpha = (160.0 + 80.0 * (elapsed * 8.0).sin()).round() as u8;
+                ui.painter().rect_stroke(
+                    highlight.expand(2.0),
+                    2.0,
+                    egui::Stroke::new(
+                        2.0,
+                        egui::Color32::from_rgba_unmultiplied(255, 135, 125, alpha),
+                    ),
+                    egui::StrokeKind::Outside,
+                );
+                if elapsed < 2.0 {
+                    ui.ctx().request_repaint_after(Duration::from_millis(40));
+                }
+            }
         } else {
             ui.painter().text(
                 image_area.center(),
@@ -6242,6 +6859,8 @@ impl LumisliceApp {
                                 (LayerTool::Brush, Text::LayerBrush),
                                 (LayerTool::Erase, Text::LayerErase),
                                 (LayerTool::Fill, Text::LayerFill),
+                                (LayerTool::Line, Text::LayerLine),
+                                (LayerTool::Rectangle, Text::LayerRectangle),
                             ] {
                                 if ui
                                     .selectable_label(self.layer_view.tool == tool, self.t(text))
@@ -6282,7 +6901,11 @@ impl LumisliceApp {
                         ui.horizontal_wrapped(|ui| {
                             if matches!(
                                 self.layer_view.tool,
-                                LayerTool::Brush | LayerTool::Erase | LayerTool::Fill
+                                LayerTool::Brush
+                                    | LayerTool::Erase
+                                    | LayerTool::Fill
+                                    | LayerTool::Line
+                                    | LayerTool::Rectangle
                             ) {
                                 ui.label(self.t(Text::LayerBrushRadius));
                                 ui.add(
@@ -6290,7 +6913,13 @@ impl LumisliceApp {
                                         .range(0..=64),
                                 );
                             }
-                            if matches!(self.layer_view.tool, LayerTool::Brush | LayerTool::Fill) {
+                            if matches!(
+                                self.layer_view.tool,
+                                LayerTool::Brush
+                                    | LayerTool::Fill
+                                    | LayerTool::Line
+                                    | LayerTool::Rectangle
+                            ) {
                                 ui.label(self.t(Text::LayerGrayValue));
                                 ui.add(
                                     egui::DragValue::new(&mut self.layer_view.brush_value)
@@ -6345,6 +6974,54 @@ impl LumisliceApp {
         );
     }
 
+    fn import_layer_png_range(&mut self) {
+        let paths = rfd::FileDialog::new()
+            .add_filter("PNG", &["png"])
+            .pick_files();
+        let Some(paths) = paths else {
+            return;
+        };
+        let Some(job) = self.job.as_ref() else {
+            return;
+        };
+        let from = self.layer_png_from.saturating_sub(1) as usize;
+        let to = self.layer_png_to.saturating_sub(1) as usize;
+        match crate::layer_io::read_png_range(job, from, to, &paths) {
+            Ok(images) => {
+                let job = Arc::make_mut(self.job.as_mut().unwrap());
+                match self.layer_editor.replace_range(job, from, &images) {
+                    Ok(true) => self.finish_layer_edit(Text::LayerImportDone),
+                    Ok(false) => {}
+                    Err(error) => self.set_error(error),
+                }
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    fn export_layer_png_range(&mut self) {
+        let Some(folder) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        let Some(job) = self.job.as_ref() else {
+            return;
+        };
+        let from = self.layer_png_from.saturating_sub(1) as usize;
+        let to = self.layer_png_to.saturating_sub(1) as usize;
+        match crate::layer_io::write_png_range(job, from, to, &folder) {
+            Ok(paths) => {
+                self.status = format!(
+                    "{}: {} PNG · {}",
+                    self.t(Text::ExportDone),
+                    paths.len(),
+                    display_path(&folder)
+                );
+                self.status_is_error = false;
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
     fn open_layer_reference(&mut self) {
         let path = rfd::FileDialog::new()
             .add_filter(
@@ -6392,7 +7069,11 @@ impl LumisliceApp {
             }
             return;
         }
-        if !matches!(tool, LayerTool::Brush | LayerTool::Erase) || self.job.is_none() {
+        if !matches!(
+            tool,
+            LayerTool::Brush | LayerTool::Erase | LayerTool::Line | LayerTool::Rectangle
+        ) || self.job.is_none()
+        {
             return;
         }
         let value = if tool == LayerTool::Erase {
@@ -6407,10 +7088,28 @@ impl LumisliceApp {
             {
                 let radius = self.layer_view.brush_radius;
                 let job = Arc::make_mut(self.job.as_mut().unwrap());
-                match self
-                    .layer_editor
-                    .begin_stroke(job, layer, point, radius, value)
-                {
+                let result = match tool {
+                    LayerTool::Line => self.layer_editor.begin_shape(
+                        job,
+                        layer,
+                        point,
+                        radius,
+                        value,
+                        LayerShape::Line,
+                    ),
+                    LayerTool::Rectangle => self.layer_editor.begin_shape(
+                        job,
+                        layer,
+                        point,
+                        radius,
+                        value,
+                        LayerShape::Rectangle,
+                    ),
+                    _ => self
+                        .layer_editor
+                        .begin_stroke(job, layer, point, radius, value),
+                };
+                match result {
                     Ok(true) => self.layer_texture_number = None,
                     Ok(false) => {}
                     Err(error) => self.set_error(error),
@@ -6444,10 +7143,28 @@ impl LumisliceApp {
             {
                 let radius = self.layer_view.brush_radius;
                 let job = Arc::make_mut(self.job.as_mut().unwrap());
-                let result = self
-                    .layer_editor
-                    .begin_stroke(job, layer, point, radius, value)
-                    .map(|_| self.layer_editor.end_stroke(job));
+                let result = match tool {
+                    LayerTool::Line => self.layer_editor.begin_shape(
+                        job,
+                        layer,
+                        point,
+                        radius,
+                        value,
+                        LayerShape::Line,
+                    ),
+                    LayerTool::Rectangle => self.layer_editor.begin_shape(
+                        job,
+                        layer,
+                        point,
+                        radius,
+                        value,
+                        LayerShape::Rectangle,
+                    ),
+                    _ => self
+                        .layer_editor
+                        .begin_stroke(job, layer, point, radius, value),
+                }
+                .map(|_| self.layer_editor.end_stroke(job));
                 match result {
                     Ok(true) => self.finish_layer_edit(Text::LayerEditDone),
                     Ok(false) => {}
@@ -7117,6 +7834,109 @@ impl LumisliceApp {
         }
     }
 
+    fn command_palette(&mut self, ctx: &egui::Context) {
+        if !self.show_command_palette {
+            return;
+        }
+        let mut open = self.show_command_palette;
+        let mut selected = None;
+        let mut matching = Vec::new();
+        egui::Window::new(self.t(Text::CommandPalette))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 120.0))
+            .show(ctx, |ui| {
+                ui.set_min_width(440.0);
+                let palette_hint = self.t(Text::CommandPaletteHint);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.command_palette_query)
+                        .id(egui::Id::unique("command-palette-search"))
+                        .hint_text(palette_hint)
+                        .desired_width(ui.available_width()),
+                );
+                let query = self.command_palette_query.trim().to_lowercase();
+                matching = Command::INVENTORY
+                    .iter()
+                    .copied()
+                    .filter(|command| {
+                        query.is_empty()
+                            || self.t(command.label()).to_lowercase().contains(&query)
+                            || self.t(command.hint()).to_lowercase().contains(&query)
+                    })
+                    .collect();
+                ui.separator();
+                for command in matching.iter().copied().take(8) {
+                    let axis = match command {
+                        Command::Rotate90(axis) => ["X", "Y", "Z"].get(axis).copied(),
+                        _ => None,
+                    };
+                    let label = axis.map_or_else(
+                        || self.t(command.label()).to_owned(),
+                        |axis| format!("{} {axis} +90°", self.t(command.label())),
+                    );
+                    let response = ui
+                        .add_enabled(
+                            self.command_enabled(command),
+                            egui::Button::new(label).shortcut_text(command.shortcut()),
+                        )
+                        .on_hover_text(self.command_hint(command, command.hint()));
+                    if response.clicked() {
+                        selected = Some(command);
+                    }
+                }
+                if matching.is_empty() {
+                    ui.label(RichText::new(self.t(Text::NoMatchingCommands)).color(theme::MUTED));
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    if let Some(command) = matching.iter().copied().next() {
+                        selected = Some(command);
+                    }
+                }
+            });
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            open = false;
+        }
+        self.show_command_palette = open;
+        if let Some(command) = selected {
+            self.show_command_palette = false;
+            self.execute_command(command, ctx);
+        }
+    }
+
+    fn shortcut_map(&mut self, ctx: &egui::Context) {
+        if !self.show_shortcuts {
+            return;
+        }
+        let mut open = self.show_shortcuts;
+        egui::Window::new(self.t(Text::ShortcutMap))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(format!("{} · Ctrl+Space", self.t(Text::CommandPalette)));
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        for command in Command::INVENTORY {
+                            ui.horizontal(|ui| {
+                                ui.label(self.t(command.label()));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(command.shortcut()).color(theme::MUTED),
+                                        );
+                                    },
+                                );
+                            });
+                        }
+                    });
+            });
+        self.show_shortcuts = open;
+    }
+
     fn about(&mut self, ui: &mut egui::Ui) {
         if !self.show_about {
             return;
@@ -7264,7 +8084,16 @@ impl eframe::App for LumisliceApp {
                         self.selected_support = Some(selection);
                     }
                     if let Some(hit) = event.measurement_hit {
-                        self.measurement.push(hit);
+                        if self.drain_placement {
+                            self.drain_center = hit.position;
+                            self.drain_direction = hit.normal.map(|value| -value);
+                            self.drain_placement = false;
+                            self.measurement.set_kind(None);
+                            self.status = self.t(Text::DrainPositionSet).to_owned();
+                            self.status_is_error = false;
+                        } else {
+                            self.measurement.push(hit);
+                        }
                     }
                     if let Some(selection) = event.selected {
                         if selection.keep_selection {
@@ -7360,6 +8189,8 @@ impl eframe::App for LumisliceApp {
         self.network_dialog(ui);
         self.separate_models_export_dialog(ui);
         self.generation.show(ui.ctx(), self.language);
+        self.command_palette(ui.ctx());
+        self.shortcut_map(ui.ctx());
         self.about(ui);
         self.persist_preferences();
     }
@@ -7937,6 +8768,66 @@ fn integer_print_field(
     layout::property_value(ui, egui::DragValue::new(value).range(range).speed(1.0))
         .on_hover_text(hint);
     ui.end_row();
+}
+
+fn lattice_pattern_text(
+    pattern: lumislice_core::LatticePattern,
+    language: Language,
+) -> &'static str {
+    match pattern {
+        lumislice_core::LatticePattern::ThreeAxis => {
+            localized(language, "Three-axis", "Трёхосевая")
+        }
+        lumislice_core::LatticePattern::Bcc => localized(language, "BCC", "ОЦК (BCC)"),
+        lumislice_core::LatticePattern::Fcc => localized(language, "FCC", "ГЦК (FCC)"),
+    }
+}
+
+fn orientation_objective_text(
+    objective: crate::orient::OrientationObjective,
+    language: Language,
+) -> &'static str {
+    use crate::orient::OrientationObjective;
+    match objective {
+        OrientationObjective::Balanced => localized(language, "Balanced", "Сбалансированная"),
+        OrientationObjective::SupportArea => localized(
+            language,
+            "Minimum support area",
+            "Минимум площади поддержек",
+        ),
+        OrientationObjective::MinimumHeight => {
+            localized(language, "Minimum height", "Минимальная высота")
+        }
+        OrientationObjective::MinimumCrossSection => {
+            localized(language, "Minimum cross-section", "Минимальное сечение")
+        }
+        OrientationObjective::ProtectedFace => localized(
+            language,
+            "Preserve protected face",
+            "Сохранить защищённую грань",
+        ),
+        OrientationObjective::Weighted => {
+            localized(language, "Custom weights", "Пользовательские веса")
+        }
+    }
+}
+
+fn layer_issue_kind_en(kind: crate::layer_analysis::LayerIssueKind) -> &'static str {
+    match kind {
+        crate::layer_analysis::LayerIssueKind::Island => "Island",
+        crate::layer_analysis::LayerIssueKind::ResinTrap => "Resin trap",
+        crate::layer_analysis::LayerIssueKind::EmptyLayer => "Empty layer",
+        crate::layer_analysis::LayerIssueKind::BuildAreaEdge => "Touches build-area edge",
+    }
+}
+
+fn layer_issue_kind_ru(kind: crate::layer_analysis::LayerIssueKind) -> &'static str {
+    match kind {
+        crate::layer_analysis::LayerIssueKind::Island => "Остров",
+        crate::layer_analysis::LayerIssueKind::ResinTrap => "Западня для смолы",
+        crate::layer_analysis::LayerIssueKind::EmptyLayer => "Пустой слой",
+        crate::layer_analysis::LayerIssueKind::BuildAreaEdge => "Касание края области печати",
+    }
 }
 
 fn localized(language: Language, english: &'static str, russian: &'static str) -> &'static str {

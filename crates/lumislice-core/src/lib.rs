@@ -10,6 +10,15 @@ pub use material::{ResinDatabase, ResinProfile};
 pub use output_capability::{OutputFormatCapability, OutputFormatCatalog};
 pub use printer::{MachineProfile, Printer, PrinterDatabase, PrinterDefaults};
 
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LatticePattern {
+    #[default]
+    ThreeAxis,
+    Bcc,
+    Fcc,
+}
+
 /// A monochrome (8-bit grayscale) layer bitmap. `0` = cured off, `255` = full cure.
 #[derive(Clone, Debug)]
 pub struct LayerImage {

@@ -66,6 +66,117 @@ pub enum Command {
     Exit,
 }
 
+impl Command {
+    pub const INVENTORY: &'static [Self] = &[
+        Self::Open,
+        Self::OpenProject,
+        Self::SaveProject,
+        Self::SaveProjectAs,
+        Self::Undo,
+        Self::Redo,
+        Self::Duplicate,
+        Self::Delete,
+        Self::Move,
+        Self::Rotate,
+        Self::Scale,
+        Self::DropOnPlate,
+        Self::AutoOrient,
+        Self::Rotate90(0),
+        Self::Rotate90(1),
+        Self::Rotate90(2),
+        Self::FitToPlate,
+        Self::AutoArrange,
+        Self::Hollow,
+        Self::Supports,
+        Self::ManualSupports,
+        Self::Slice,
+        Self::Export,
+        Self::ResetView,
+        Self::Exit,
+    ];
+
+    pub fn label(self) -> Text {
+        match self {
+            Self::Open => Text::OpenModel,
+            Self::OpenProject => Text::OpenProject,
+            Self::SaveProject => Text::SaveProject,
+            Self::SaveProjectAs => Text::SaveProjectAs,
+            Self::Undo => Text::Undo,
+            Self::Redo => Text::Redo,
+            Self::Duplicate => Text::Duplicate,
+            Self::Delete => Text::Delete,
+            Self::Move => Text::Move,
+            Self::Rotate => Text::Rotate,
+            Self::Scale => Text::Scale,
+            Self::DropOnPlate => Text::DropOnPlate,
+            Self::AutoOrient => Text::BestOrientation,
+            Self::Rotate90(_) => Text::Rotate90,
+            Self::FitToPlate => Text::FitToPlate,
+            Self::AutoArrange => Text::AutoArrange,
+            Self::Hollow => Text::Hollow,
+            Self::Supports => Text::Supports,
+            Self::ManualSupports => Text::ManualSupports,
+            Self::Slice => Text::Slice,
+            Self::Export => Text::Export,
+            Self::ResetView => Text::ResetView,
+            Self::Exit => Text::Exit,
+        }
+    }
+
+    pub fn hint(self) -> Text {
+        match self {
+            Self::Open => Text::OpenModelHint,
+            Self::OpenProject => Text::OpenProjectHint,
+            Self::SaveProject | Self::SaveProjectAs => Text::SaveProjectHint,
+            Self::Undo => Text::UndoHint,
+            Self::Redo => Text::RedoHint,
+            Self::Duplicate => Text::DuplicateHint,
+            Self::Delete => Text::DeleteHint,
+            Self::Move => Text::MoveToolHint,
+            Self::Rotate => Text::RotateToolHint,
+            Self::Scale => Text::ScaleToolHint,
+            Self::DropOnPlate => Text::DropOnPlateHint,
+            Self::AutoOrient => Text::BestOrientationHint,
+            Self::Rotate90(_) => Text::Rotate90Hint,
+            Self::FitToPlate => Text::FitToPlateHint,
+            Self::AutoArrange => Text::AutoArrangeHint,
+            Self::Hollow => Text::HollowHint,
+            Self::Supports => Text::SupportsHint,
+            Self::ManualSupports => Text::ManualSupportsHint,
+            Self::Slice => Text::SliceHint,
+            Self::Export => Text::ExportHint,
+            Self::ResetView => Text::ResetViewHint,
+            Self::Exit => Text::Exit,
+        }
+    }
+
+    pub fn shortcut(self) -> &'static str {
+        match self {
+            Self::Open => "Ctrl+Shift+O",
+            Self::OpenProject => "Ctrl+O",
+            Self::SaveProject => "Ctrl+S",
+            Self::SaveProjectAs => "Ctrl+Shift+S",
+            Self::Undo => "Ctrl+Z",
+            Self::Redo => "Ctrl+Shift+Z / Ctrl+Y",
+            Self::Duplicate => "Ctrl+D",
+            Self::Delete => "Delete",
+            Self::Move => "M",
+            Self::Rotate => "R",
+            Self::Scale => "S",
+            Self::DropOnPlate => "B",
+            Self::AutoOrient | Self::Rotate90(_) | Self::FitToPlate => "",
+            Self::AutoArrange => "A",
+            Self::Hollow => "H",
+            Self::Supports => "T",
+            Self::ManualSupports => "P",
+            Self::Slice => "Ctrl+Enter",
+            Self::Export => "Ctrl+E",
+            Self::ResetView => "Home",
+            Self::Exit => "Ctrl+Q",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarTool {
     Open,
@@ -109,64 +220,15 @@ impl ToolbarTool {
     }
 
     pub fn label(self) -> Text {
-        match self {
-            Self::Open => Text::OpenModel,
-            Self::Undo => Text::Undo,
-            Self::Redo => Text::Redo,
-            Self::Move => Text::Move,
-            Self::Rotate => Text::Rotate,
-            Self::Scale => Text::Scale,
-            Self::DropOnPlate => Text::DropOnPlate,
-            Self::AutoOrient => Text::BestOrientation,
-            Self::Rotate90 => Text::Rotate90,
-            Self::FitToPlate => Text::FitToPlate,
-            Self::AutoArrange => Text::AutoArrange,
-            Self::Hollow => Text::Hollow,
-            Self::Supports => Text::Supports,
-            Self::ManualSupports => Text::ManualSupports,
-            Self::Slice => Text::Slice,
-            Self::Export => Text::Export,
-        }
+        self.command().label()
     }
 
     pub fn hint(self) -> Text {
-        match self {
-            Self::Open => Text::OpenModelHint,
-            Self::Undo => Text::UndoHint,
-            Self::Redo => Text::RedoHint,
-            Self::Move => Text::MoveToolHint,
-            Self::Rotate => Text::RotateToolHint,
-            Self::Scale => Text::ScaleToolHint,
-            Self::DropOnPlate => Text::DropOnPlateHint,
-            Self::AutoOrient => Text::BestOrientationHint,
-            Self::Rotate90 => Text::Rotate90Hint,
-            Self::FitToPlate => Text::FitToPlateHint,
-            Self::AutoArrange => Text::AutoArrangeHint,
-            Self::Hollow => Text::HollowHint,
-            Self::Supports => Text::SupportsHint,
-            Self::ManualSupports => Text::ManualSupportsHint,
-            Self::Slice => Text::SliceHint,
-            Self::Export => Text::ExportHint,
-        }
+        self.command().hint()
     }
 
     pub fn shortcut(self) -> &'static str {
-        match self {
-            Self::Open => "Ctrl+O",
-            Self::Undo => "Ctrl+Z",
-            Self::Redo => "Ctrl+Shift+Z / Ctrl+Y",
-            Self::Move => "M",
-            Self::Rotate => "R",
-            Self::Scale => "S",
-            Self::DropOnPlate => "B",
-            Self::AutoOrient | Self::Rotate90 | Self::FitToPlate => "",
-            Self::AutoArrange => "A",
-            Self::Hollow => "H",
-            Self::Supports => "T",
-            Self::ManualSupports => "P",
-            Self::Slice => "Ctrl+Enter",
-            Self::Export => "Ctrl+E",
-        }
+        self.command().shortcut()
     }
 }
 
@@ -208,6 +270,18 @@ mod tests {
             for language in [Language::Russian, Language::English] {
                 assert!(!tool.label().get(language).is_empty());
                 assert!(!tool.hint().get(language).is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn command_inventory_has_complete_localized_metadata() {
+        assert!(Command::INVENTORY.contains(&Command::Open));
+        assert!(Command::INVENTORY.contains(&Command::Export));
+        for command in Command::INVENTORY {
+            for language in [Language::Russian, Language::English] {
+                assert!(!command.label().get(language).is_empty());
+                assert!(!command.hint().get(language).is_empty());
             }
         }
     }

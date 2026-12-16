@@ -2726,11 +2726,26 @@ dependencies = [
 name = "lumislice-cli"
 version = "10.11.0"
 dependencies = [
+ "lumislice-control",
  "lumislice-core",
  "lumislice-fileformats",
  "lumislice-supports",
  "lumislice-workflow",
+ "serde_json",
  "zip 9.9.0",
+]
+
+[[package]]
+name = "lumislice-control"
+version = "10.11.0"
+dependencies = [
+ "lumislice-core",
+ "lumislice-fileformats",
+ "lumislice-supports",
+ "lumislice-workflow",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2880,6 +2895,7 @@ dependencies = [
  "sha2",
  "skrifa 0.22.3",
  "stl_io",
+ "tempfile",
  "thiserror 2.0.21",
  "threemf",
  "tobj",

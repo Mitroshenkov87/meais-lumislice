@@ -75,16 +75,53 @@ pub fn hollow_model_with_infill(
     drain: bool,
     drain_diameter_mm: f32,
 ) -> Result<Mesh, String> {
-    lumislice_mesh_ops::hollow_with_options(
+    hollow_model_with_options(
         mesh,
         lumislice_mesh_ops::HollowingOptions {
             wall_thickness_mm,
             infill_density_percent,
             drain,
             drain_hole_diameter_mm: drain_diameter_mm,
+            ..lumislice_mesh_ops::HollowingOptions::default()
         },
     )
-    .map_err(|error| error.to_string())
+}
+
+pub fn hollow_model_with_options(
+    mesh: &Mesh,
+    options: lumislice_mesh_ops::HollowingOptions,
+) -> Result<Mesh, String> {
+    lumislice_mesh_ops::hollow_with_options(mesh, options).map_err(|error| error.to_string())
+}
+
+pub fn evaluate_hollowing_recipe(
+    mesh: &Mesh,
+    recipe: &crate::project::HollowingRecipe,
+) -> Result<Mesh, String> {
+    let settings = recipe.settings;
+    let mut result = hollow_model_with_options(
+        mesh,
+        lumislice_mesh_ops::HollowingOptions {
+            wall_thickness_mm: settings.wall_thickness_mm,
+            infill_density_percent: settings.infill_density_percent,
+            infill_pattern: settings.infill_pattern,
+            infill_cell_size_mm: settings.infill_cell_size_mm,
+            drain: settings.drain,
+            drain_hole_diameter_mm: settings.drain_diameter_mm,
+        },
+    )?;
+    for drain in &recipe.drains {
+        result = drain_model(
+            &result,
+            drain.diameter_mm,
+            lumislice_mesh_ops::DirectedDrainHole::new(
+                drain.center_mm,
+                drain.direction_xyz,
+                drain.length_mm,
+            ),
+        )?;
+    }
+    Ok(result)
 }
 
 pub fn drain_model(

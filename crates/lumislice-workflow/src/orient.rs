@@ -7,6 +7,76 @@
 //! 45° tilts, and every large flat face laid on the plate.
 
 use lumislice_slice::{Mesh, Vec3};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OrientationObjective {
+    #[default]
+    Balanced,
+    SupportArea,
+    MinimumHeight,
+    MinimumCrossSection,
+    ProtectedFace,
+    Weighted,
+}
+
+impl OrientationObjective {
+    pub const ALL: [Self; 6] = [
+        Self::Balanced,
+        Self::SupportArea,
+        Self::MinimumHeight,
+        Self::MinimumCrossSection,
+        Self::ProtectedFace,
+        Self::Weighted,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct OrientationSettings {
+    pub objective: OrientationObjective,
+    pub protected_face_normal: Vec3,
+    pub support_weight: f32,
+    pub height_weight: f32,
+    pub section_weight: f32,
+}
+
+impl Default for OrientationSettings {
+    fn default() -> Self {
+        Self {
+            objective: OrientationObjective::Balanced,
+            protected_face_normal: [0.0, 0.0, 1.0],
+            support_weight: OVERHANG_WEIGHT,
+            height_weight: HEIGHT_WEIGHT,
+            section_weight: SECTION_WEIGHT,
+        }
+    }
+}
+
+impl OrientationSettings {
+    pub fn validate(self) -> Result<(), String> {
+        if !self
+            .protected_face_normal
+            .iter()
+            .chain([
+                &self.support_weight,
+                &self.height_weight,
+                &self.section_weight,
+            ])
+            .all(|value| value.is_finite())
+            || [self.support_weight, self.height_weight, self.section_weight]
+                .iter()
+                .any(|weight| *weight < 0.0)
+        {
+            return Err(
+                "Orientation weights and protected-face values must be finite and nonnegative"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
 
 /// Faces closer to the plate than this rest on it and need no supports.
 const PLATE_CONTACT_MM: f32 = 0.1;
@@ -33,6 +103,7 @@ pub struct OrientOptions {
     pub plate_mm: Option<[f32; 2]>,
     /// The model's rotation about Z, kept as it is; needed for the footprint.
     pub yaw_deg: f32,
+    pub settings: OrientationSettings,
 }
 
 impl Default for OrientOptions {
@@ -46,6 +117,7 @@ impl Default for OrientOptions {
             max_height_mm: None,
             plate_mm: None,
             yaw_deg: 0.0,
+            settings: OrientationSettings::default(),
         }
     }
 }
@@ -308,6 +380,7 @@ pub fn evaluate(
 /// The best orientation for `mesh` (given without rotation). Returns `None`
 /// for an empty mesh or when nothing fits the height limit.
 pub fn best_orientation(mesh: &Mesh, options: &OrientOptions) -> Option<Orientation> {
+    options.settings.validate().ok()?;
     let faces = Faces::new(mesh);
     if faces.areas.is_empty() {
         return None;
@@ -348,11 +421,14 @@ pub fn best_orientation(mesh: &Mesh, options: &OrientOptions) -> Option<Orientat
         .into_iter()
         .filter_map(|(candidate, scores)| scores.map(|scores| (candidate, scores)))
         .collect();
-    let best = select_candidate(&scored)?;
+    let best = select_candidate(&scored, options)?;
     Some(best.1.orientation(best.0.rotation_deg))
 }
 
-fn select_candidate(scored: &[(Candidate, Scores)]) -> Option<(Candidate, Scores)> {
+fn select_candidate(
+    scored: &[(Candidate, Scores)],
+    options: &OrientOptions,
+) -> Option<(Candidate, Scores)> {
     let minimum_supports = scored.iter().map(|entry| entry.1.support_count).min()?;
     let support_limit = minimum_supports as f32 * SUPPORT_COUNT_LIMIT;
     let eligible: Vec<(Candidate, Scores)> = scored
@@ -361,22 +437,88 @@ fn select_candidate(scored: &[(Candidate, Scores)]) -> Option<(Candidate, Scores
         .filter(|entry| entry.1.support_count as f32 <= support_limit)
         .collect();
 
-    // Broad planar faces are the reliable contact choice for mechanical parts.
-    // Keep that established behavior; organic figures rarely have one face
-    // covering this fraction of their total surface.
-    let mechanical = scored
-        .iter()
-        .filter(|entry| entry.0.mechanical_flat_face)
-        .min_by(|a, b| a.1.score.total_cmp(&b.1.score));
-    let best = mechanical.or_else(|| {
-        eligible.iter().min_by(|a, b| {
+    let best = match options.settings.objective {
+        OrientationObjective::Balanced => {
+            // Broad planar faces are the reliable contact choice for mechanical parts.
+            // Keep that established behavior; organic figures rarely have one face
+            // covering this fraction of their total surface.
+            let mechanical = scored
+                .iter()
+                .filter(|entry| entry.0.mechanical_flat_face)
+                .min_by(|a, b| a.1.score.total_cmp(&b.1.score));
+            mechanical.or_else(|| {
+                eligible.iter().min_by(|a, b| {
+                    a.1.max_section_mm2
+                        .total_cmp(&b.1.max_section_mm2)
+                        .then_with(|| a.1.height_mm.total_cmp(&b.1.height_mm))
+                        .then_with(|| a.1.overhang_area_mm2.total_cmp(&b.1.overhang_area_mm2))
+                })
+            })?
+        }
+        OrientationObjective::SupportArea => scored.iter().min_by(|a, b| {
+            a.1.support_count
+                .cmp(&b.1.support_count)
+                .then_with(|| a.1.overhang_area_mm2.total_cmp(&b.1.overhang_area_mm2))
+                .then_with(|| a.1.height_mm.total_cmp(&b.1.height_mm))
+        })?,
+        OrientationObjective::MinimumHeight => scored.iter().min_by(|a, b| {
+            a.1.height_mm
+                .total_cmp(&b.1.height_mm)
+                .then_with(|| a.1.support_count.cmp(&b.1.support_count))
+                .then_with(|| a.1.max_section_mm2.total_cmp(&b.1.max_section_mm2))
+        })?,
+        OrientationObjective::MinimumCrossSection => scored.iter().min_by(|a, b| {
             a.1.max_section_mm2
                 .total_cmp(&b.1.max_section_mm2)
+                .then_with(|| a.1.support_count.cmp(&b.1.support_count))
                 .then_with(|| a.1.height_mm.total_cmp(&b.1.height_mm))
-                .then_with(|| a.1.overhang_area_mm2.total_cmp(&b.1.overhang_area_mm2))
-        })
-    })?;
+        })?,
+        OrientationObjective::ProtectedFace => scored.iter().max_by(|a, b| {
+            protected_alignment(a.0.rotation_deg, options)
+                .total_cmp(&protected_alignment(b.0.rotation_deg, options))
+                .then_with(|| b.1.support_count.cmp(&a.1.support_count))
+                .then_with(|| b.1.height_mm.total_cmp(&a.1.height_mm))
+        })?,
+        OrientationObjective::Weighted => scored.iter().min_by(|a, b| {
+            weighted_score(a.1, scored, options.settings).total_cmp(&weighted_score(
+                b.1,
+                scored,
+                options.settings,
+            ))
+        })?,
+    };
     Some(*best)
+}
+
+fn protected_alignment(rotation_deg: [f32; 2], options: &OrientOptions) -> f32 {
+    let normal = options.settings.protected_face_normal;
+    let length = dot(normal, normal).sqrt();
+    if length <= f32::EPSILON {
+        return 0.0;
+    }
+    dot(scale(normal, 1.0 / length), up_vector(rotation_deg))
+}
+
+fn weighted_score(
+    scores: Scores,
+    all: &[(Candidate, Scores)],
+    settings: OrientationSettings,
+) -> f32 {
+    let normalize = |value: f32, metric: fn(Scores) -> f32| {
+        let maximum = all
+            .iter()
+            .map(|entry| metric(entry.1))
+            .fold(0.0_f32, f32::max);
+        if maximum > f32::EPSILON {
+            value / maximum
+        } else {
+            0.0
+        }
+    };
+    settings.support_weight * normalize(scores.overhang_area_mm2, |scores| scores.overhang_area_mm2)
+        + settings.height_weight * normalize(scores.height_mm, |scores| scores.height_mm)
+        + settings.section_weight
+            * normalize(scores.max_section_mm2, |scores| scores.max_section_mm2)
 }
 
 fn rotate_x(point: Vec3, angle: f32) -> Vec3 {
@@ -550,7 +692,7 @@ mod tests {
             // An arbitrary diagnostic score must not override the new ordering.
             candidate(4.0, 115, 200.0, 15.0, 5.0, 999.0),
         ];
-        let best = select_candidate(&scored).unwrap();
+        let best = select_candidate(&scored, &OrientOptions::default()).unwrap();
         assert_eq!(best.0.rotation_deg, [4.0, 0.0]);
         assert_eq!(best.1.support_count, 115);
         assert_eq!(best.1.max_section_mm2, 200.0);
@@ -573,6 +715,48 @@ mod tests {
                 "{up:?} -> {rotation:?}"
             );
         }
+    }
+
+    #[test]
+    fn selectable_objectives_height_protected_face_and_weights_are_respected() {
+        let mesh = box_mesh([5.0, 5.0, 50.0]);
+        let height_options = OrientOptions {
+            settings: OrientationSettings {
+                objective: OrientationObjective::MinimumHeight,
+                ..OrientationSettings::default()
+            },
+            ..OrientOptions::default()
+        };
+        let shortest = best_orientation(&mesh, &height_options).unwrap();
+        assert!((shortest.height_mm - 5.0).abs() < 0.01, "{shortest:?}");
+
+        let protected_options = OrientOptions {
+            settings: OrientationSettings {
+                objective: OrientationObjective::ProtectedFace,
+                protected_face_normal: [0.0, 0.0, 1.0],
+                ..OrientationSettings::default()
+            },
+            ..OrientOptions::default()
+        };
+        let protected = best_orientation(&mesh, &protected_options).unwrap();
+        assert!(dot(up_vector(protected.rotation_deg), [0.0, 0.0, 1.0]) > 0.999);
+        assert!((protected.height_mm - 50.0).abs() < 0.01);
+
+        let weighted_options = OrientOptions {
+            settings: OrientationSettings {
+                objective: OrientationObjective::Weighted,
+                support_weight: 0.0,
+                height_weight: 1.0,
+                section_weight: 0.0,
+                ..OrientationSettings::default()
+            },
+            ..OrientOptions::default()
+        };
+        let weighted = best_orientation(&mesh, &weighted_options).unwrap();
+        assert!((weighted.height_mm - 5.0).abs() < 0.01);
+        let mut invalid = weighted_options;
+        invalid.settings.height_weight = f32::NAN;
+        assert!(best_orientation(&mesh, &invalid).is_none());
     }
 
     #[test]

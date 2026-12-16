@@ -13,7 +13,7 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Open a model | **Models → Добавить модель / Add model**, File menu, or drag and drop | STL, OBJ, 3MF and GLB import; sliced printer files open in the layer viewer. |
 | [x] | Create a model from a photo or prompt | **Models → Создать модель / Create model** | Mock photo/text generation, progress, cancellation, retry, model download management and one undoable scene insertion. Real backends require their separately packaged sidecars and weights. |
 | [x] | Manage several models | **Models** list and 3D viewport | Add, select, duplicate, delete, undo and redo; all models or the active model can be sliced. |
-| [x] | Automatic plate layout | **Дополнительно → Преобразования модели → Расставить** | Multi-model row layout with plate limits and a 2 mm gap. |
+| [x] | Automatic plate layout | **Дополнительно → Преобразования модели → Расставить** | Convex-hull nesting with configurable spacing, rotation steps, support-contact bounds and one undoable transform command. |
 | [x] | Move, rotate and scale interactively | Viewport toolbar and gizmos | Axis/ring handles and mouse scaling operate on the selected model. |
 | [x] | Move, rotate and scale numerically | **Дополнительно → Преобразования модели → Точные значения** | Position, XYZ rotation and XYZ scale fields, resets and 90° rotation actions. |
 | [x] | Mirror a model on X, Y or Z | **Дополнительно → Преобразования модели → Точные значения → Зеркально отразить** | Undoable X/Y/Z reflection; numeric negative scale is supported and support points follow the model. |
@@ -27,17 +27,17 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Automatic repair and analysis | **Дополнительно → Подготовка к печати → Анализ сетки / Подготовить к печати** | Deterministic tolerant weld, cleanup, bounded-hole filling, manifold validation, orientation, scaling and reports. |
 | [x] | Advanced repair choices | **Подготовка к печати → Расширенная подготовка сетки** | Self-intersection markers, shell extraction/selection, coating, sharp-triangle detection/removal, validation reports and undoable edits. |
 | [x] | Wall-thickness inspection | **Подготовка к печати → Проверка толщины стенок** | Sampled minimum, violation count and world-space markers. A continuous viewport heat map is a remaining refinement. |
-| [x] | Hollowing | **Дополнительно → Создание полости** | Required label is **Создание полости**; wall width, optional infill and automatic drains are applied through the mesh engine. |
+| [x] | Hollowing | **Дополнительно → Создание полости** | Required label is **Создание полости**; wall width, optional infill and automatic drains use a persisted non-destructive recipe, retain the source mesh and can be cleared or re-evaluated. |
 | [x] | Automatic drains | **Создание полости → Дренажные отверстия** | Automatic cavity-lowest-point drains and sealed-cavity verification. |
-| [x] | Manual arbitrary drains | **Создание полости → Центр/Направление/Длина дренажа → Добавить дренаж** | Numeric XYZ position, arbitrary XYZ direction, diameter and length. Viewport click placement is a remaining refinement. |
-| [x] | Lattice/infill | **Создание полости → Заполнение решёткой** | Three-axis lattice density participates in slicing and resin estimates. Cell-size and multiple lattice-pattern editors are absent. |
+| [x] | Manual arbitrary drains | **Создание полости → Центр/Направление/Длина дренажа → Добавить дренаж** | Numeric XYZ position, arbitrary XYZ direction, diameter and length; surface picking fills position/inward normal, and recipe drains re-evaluate from the source mesh. |
+| [x] | Lattice/infill | **Создание полости → Заполнение решёткой** | Three-axis, BCC and FCC open lattices with density and explicit/automatic cell sizing participate in slicing and resin estimates. |
 | [x] | Suction-cup warning | **Дополнительно → Анализ модели** | Closed cavities are highlighted cyan and counted; drain operations verify that cavities reopen. |
 | [x] | Automatic supports | Toolbar or **Дополнительно → Поддержки → Авто-поддержки** | Overhang/island detection, Light/Medium/Heavy profiles and explicit spacing. |
 | [x] | Manual supports | **Поддержки → Ручные поддержки**, then viewport | Click to add/delete, drag to move, automatic supports preserved. |
 | [x] | Advanced support structures | **Поддержки → Структура поддержек / Перекрёстные связи** | Pillars, branches, trees, model avoidance and crosslinks; projects retain the selection. |
 | [x] | Full CHITUBOX support parameter editor | **Поддержки → Параметры поддержек** | Global and selected-contact overrides for contact/tip/pillar/raft, density/spacing, overhang, branches, clearance and crosslinks; geometry, projects and preferences update together. |
 | [x] | Freehand, contour, two-point and symmetrical supports | **Поддержки → Режим редактирования** | Spaced freehand strokes, contour regions, arbitrary two-point links and X/Y symmetry with deduplication and atomic undo/redo. |
-| [x] | Overhang and component-island preview | **Анализ модели** | Overhang, component-island and suction highlighting. General per-layer island/pixel editing is absent. |
+| [x] | Overhang and component-island preview | **Анализ модели** and **Предпросмотр → Проблемы в слоях** | Overhang, component-island and suction highlighting; decoded-layer islands, resin traps, empty layers and build-area contact include Q/E navigation and flashing pixel bounds. |
 | [x] | Printer selection | **Принтер** combo or Printer menu | 198 built-in profiles, vendor filtering and build-volume information. |
 | [x] | Custom printer profile | **Свой принтер** dialog | Persistent name, build volume, resolution and pixel size; output is CBDDLP. |
 | [x] | Resin selection | **Дополнительно → Принтер и смола → Профиль смолы** | 908 built-in material profiles with exposure, motion, density and price defaults. |
@@ -53,7 +53,7 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Slice | Main **Нарезать** action or Slice/export section | Existing parallel slicer; active-model/all-models scope. |
 | [x] | Shared headless and CLI workflow | GUI `--headless` and `lumislice-cli` | Both use `lumislice-workflow` for model/project import, preparation, custom resins, advanced print settings, slicing and native export. |
 | [x] | Layer preview | **Просмотр слоёв**, viewport mode and vertical slider | Decoded layer image, layer number/Z, plain-language explanation and 3D position inset. |
-| [x] | Layer image tools | **Просмотр слоёв → Инструменты изображения** | Numeric zoom/pan, full-resolution magnifier, pixel grayscale/coordinates, reference parity/difference, brush/erase/fill, per-layer undo and native export of edits. |
+| [x] | Layer image tools | **Просмотр слоёв → Инструменты изображения** | Numeric zoom/pan, full-resolution magnifier, pixel grayscale/coordinates, reference parity/difference, brush/erase/fill/line/rectangle, per-layer undo, validated bounded-range PNG import/export and native export of edits. |
 | [x] | Open sliced printer files | **Добавить модель** file filter | CTB v4/v5, CBDDLP, Anycubic binary/archive, CXDLP/CXDLPv4, GOO/PRZ, PHZ/Photon, FDG/LGS, ZIP/CWS, SVGX, WOW/FHD and QDX inspection. |
 | [x] | Export native printer file | Main Slice then **Экспорт .FORMAT** | 184 profiles have native writer/reader coverage; the remaining 14 profiles stop before slicing with an explicit CRMASLICE/CXLINE reason. |
 | [x] | Every profile declares its export capability | **Принтер → Формат экспорта** | All 198 profiles declare native and compatible formats; the persisted GUI/headless selection uses the same writer validation and explicit capability errors. |

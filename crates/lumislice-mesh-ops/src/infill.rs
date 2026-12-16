@@ -10,6 +10,9 @@ use manifold_rust::{linalg::Vec3, manifold::Manifold, types::OpType};
 pub struct HollowingOptions {
     pub wall_thickness_mm: f32,
     pub infill_density_percent: f32,
+    pub infill_pattern: lumislice_core::LatticePattern,
+    /// Zero selects automatic spacing from density and the geometry budget.
+    pub infill_cell_size_mm: f32,
     pub drain: bool,
     pub drain_hole_diameter_mm: f32,
 }
@@ -19,6 +22,8 @@ impl Default for HollowingOptions {
         Self {
             wall_thickness_mm: crate::DEFAULT_WALL_THICKNESS_MM,
             infill_density_percent: 0.0,
+            infill_pattern: lumislice_core::LatticePattern::ThreeAxis,
+            infill_cell_size_mm: 0.0,
             drain: false,
             drain_hole_diameter_mm: crate::DEFAULT_DRAIN_HOLE_DIAMETER_MM,
         }
@@ -36,6 +41,12 @@ pub fn hollow_with_options(mesh: &Mesh, options: HollowingOptions) -> Result<Mes
     {
         return Err(Error::Invalid(
             "infill density must be between 0 and 100 percent".into(),
+        ));
+    }
+
+    if !options.infill_cell_size_mm.is_finite() || options.infill_cell_size_mm < 0.0 {
+        return Err(Error::Invalid(
+            "infill cell size must be zero for automatic spacing or a positive finite value".into(),
         ));
     }
 
@@ -76,7 +87,13 @@ pub fn hollow_with_options(mesh: &Mesh, options: HollowingOptions) -> Result<Mes
     };
 
     if options.infill_density_percent > 0.0 {
-        let mut lattice = lattice(mesh, options.infill_density_percent)?.intersection(&original);
+        let mut lattice = lattice(
+            mesh,
+            options.infill_density_percent,
+            options.infill_pattern,
+            options.infill_cell_size_mm,
+        )?
+        .intersection(&original);
         for hole in &directed {
             lattice = lattice.difference(&directed_drain_cylinder(
                 hole,
@@ -92,7 +109,12 @@ pub fn hollow_with_options(mesh: &Mesh, options: HollowingOptions) -> Result<Mes
     from_manifold(&result, "hollowing and infill")
 }
 
-fn lattice(mesh: &Mesh, density_percent: f32) -> Result<Manifold> {
+fn lattice(
+    mesh: &Mesh,
+    density_percent: f32,
+    pattern: lumislice_core::LatticePattern,
+    cell_size_mm: f32,
+) -> Result<Manifold> {
     let (lo, hi) = mesh.bounds();
     let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     if size.iter().any(|value| !value.is_finite() || *value <= 0.0) {
@@ -100,12 +122,22 @@ fn lattice(mesh: &Mesh, density_percent: f32) -> Result<Manifold> {
             "lattice infill requires finite, nonempty model bounds".into(),
         ));
     }
+    if cell_size_mm > 0.0 && cell_size_mm < 0.5 {
+        return Err(Error::Invalid(
+            "explicit infill cell size must be at least 0.5 mm".into(),
+        ));
+    }
     let base_radius = 0.35_f32;
     let fraction = density_percent / 100.0;
     let density_spacing = base_radius * (3.0 * std::f32::consts::PI / fraction.max(0.01)).sqrt();
     let footprint = size[0] * size[1] + size[0] * size[2] + size[1] * size[2];
     let budget_spacing = (3.0 * footprint / 2400.0).sqrt();
-    let (radius, spacing) = if budget_spacing > density_spacing {
+    let (radius, spacing) = if cell_size_mm > 0.0 {
+        (
+            (base_radius * (fraction / 0.3).sqrt()).clamp(0.02, cell_size_mm / 2.1),
+            cell_size_mm,
+        )
+    } else if budget_spacing > density_spacing {
         (
             budget_spacing * (fraction / (3.0 * std::f32::consts::PI)).sqrt(),
             budget_spacing,
@@ -117,27 +149,137 @@ fn lattice(mesh: &Mesh, density_percent: f32) -> Result<Manifold> {
     let xs = grid_positions(lo[0], hi[0], spacing);
     let ys = grid_positions(lo[1], hi[1], spacing);
     let zs = grid_positions(lo[2], hi[2], spacing);
-    let mut struts =
-        Vec::with_capacity(xs.len() * ys.len() + xs.len() * zs.len() + ys.len() * zs.len());
-    for &x in &xs {
-        for &y in &ys {
-            struts.push(strut([x, y, lo[2]], [x, y, hi[2]], radius));
-        }
+    let cells = xs.len().saturating_mul(ys.len()).saturating_mul(zs.len());
+    if cells > 2_000 {
+        return Err(Error::Invalid(
+            "infill cell size produces too many cells; increase the cell size".into(),
+        ));
     }
-    for &x in &xs {
-        for &z in &zs {
-            struts.push(strut([x, lo[1], z], [x, hi[1], z], radius));
+    let struts = match pattern {
+        lumislice_core::LatticePattern::ThreeAxis => {
+            three_axis_struts(lo, hi, &xs, &ys, &zs, radius)
         }
-    }
-    for &y in &ys {
-        for &z in &zs {
-            struts.push(strut([lo[0], y, z], [hi[0], y, z], radius));
-        }
-    }
+        lumislice_core::LatticePattern::Bcc => bcc_struts(lo, hi, &xs, &ys, &zs, spacing, radius),
+        lumislice_core::LatticePattern::Fcc => fcc_struts(lo, hi, &xs, &ys, &zs, spacing, radius),
+    };
     if struts.is_empty() {
         return Err(Error::Invalid("lattice infill produced no struts".into()));
     }
     Ok(Manifold::batch_boolean(&struts, OpType::Add))
+}
+
+fn three_axis_struts(
+    lo: [f32; 3],
+    hi: [f32; 3],
+    xs: &[f32],
+    ys: &[f32],
+    zs: &[f32],
+    radius: f32,
+) -> Vec<Manifold> {
+    let mut struts =
+        Vec::with_capacity(xs.len() * ys.len() + xs.len() * zs.len() + ys.len() * zs.len());
+    for &x in xs {
+        for &y in ys {
+            struts.push(strut([x, y, lo[2]], [x, y, hi[2]], radius));
+        }
+    }
+    for &x in xs {
+        for &z in zs {
+            struts.push(strut([x, lo[1], z], [x, hi[1], z], radius));
+        }
+    }
+    for &y in ys {
+        for &z in zs {
+            struts.push(strut([lo[0], y, z], [hi[0], y, z], radius));
+        }
+    }
+    struts
+}
+
+fn bcc_struts(
+    lo: [f32; 3],
+    hi: [f32; 3],
+    xs: &[f32],
+    ys: &[f32],
+    zs: &[f32],
+    spacing: f32,
+    radius: f32,
+) -> Vec<Manifold> {
+    let mut struts = Vec::with_capacity(xs.len() * ys.len() * zs.len() * 8);
+    for &x in xs {
+        for &y in ys {
+            for &z in zs {
+                for sx in [-0.5, 0.5] {
+                    for sy in [-0.5, 0.5] {
+                        for sz in [-0.5, 0.5] {
+                            let end = [
+                                (x + sx * spacing).clamp(lo[0], hi[0]),
+                                (y + sy * spacing).clamp(lo[1], hi[1]),
+                                (z + sz * spacing).clamp(lo[2], hi[2]),
+                            ];
+                            struts.push(strut([x, y, z], end, radius));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    struts
+}
+
+fn fcc_struts(
+    lo: [f32; 3],
+    hi: [f32; 3],
+    xs: &[f32],
+    ys: &[f32],
+    zs: &[f32],
+    spacing: f32,
+    radius: f32,
+) -> Vec<Manifold> {
+    let mut struts = Vec::with_capacity(xs.len() * ys.len() * zs.len() * 24);
+    for &x in xs {
+        for &y in ys {
+            for &z in zs {
+                let corner = [
+                    (x - spacing * 0.5).clamp(lo[0], hi[0]),
+                    (y - spacing * 0.5).clamp(lo[1], hi[1]),
+                    (z - spacing * 0.5).clamp(lo[2], hi[2]),
+                ];
+                let opposite = [
+                    (x + spacing * 0.5).clamp(lo[0], hi[0]),
+                    (y + spacing * 0.5).clamp(lo[1], hi[1]),
+                    (z + spacing * 0.5).clamp(lo[2], hi[2]),
+                ];
+                for axis in 0..3 {
+                    for fixed in [corner, opposite] {
+                        let mut center = corner;
+                        center[axis] = fixed[axis];
+                        center[(axis + 1) % 3] =
+                            (corner[(axis + 1) % 3] + opposite[(axis + 1) % 3]) * 0.5;
+                        center[(axis + 2) % 3] =
+                            (corner[(axis + 2) % 3] + opposite[(axis + 2) % 3]) * 0.5;
+                        for flip_first in [false, true] {
+                            for flip_second in [false, true] {
+                                let mut end = center;
+                                end[(axis + 1) % 3] = if flip_first {
+                                    opposite[(axis + 1) % 3]
+                                } else {
+                                    corner[(axis + 1) % 3]
+                                };
+                                end[(axis + 2) % 3] = if flip_second {
+                                    opposite[(axis + 2) % 3]
+                                } else {
+                                    corner[(axis + 2) % 3]
+                                };
+                                struts.push(strut(center, end, radius));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    struts
 }
 
 fn grid_positions(lo: f32, hi: f32, spacing: f32) -> Vec<f32> {
@@ -232,6 +374,47 @@ mod tests {
         assert!(light_volume > empty_volume);
         assert!(dense_volume > light_volume);
         assert!(light.tris.len() > empty.tris.len());
+    }
+
+    #[test]
+    fn bcc_and_fcc_patterns_add_open_infill_and_validate_cell_size() {
+        let cube = cube(10.0);
+        let empty = hollow_with_options(
+            &cube,
+            HollowingOptions {
+                drain: true,
+                ..HollowingOptions::default()
+            },
+        )
+        .unwrap();
+        let empty_volume = to_manifold(&empty).unwrap().volume();
+        for pattern in [
+            lumislice_core::LatticePattern::Bcc,
+            lumislice_core::LatticePattern::Fcc,
+        ] {
+            let infill = hollow_with_options(
+                &cube,
+                HollowingOptions {
+                    infill_density_percent: 20.0,
+                    infill_pattern: pattern,
+                    infill_cell_size_mm: 4.0,
+                    drain: true,
+                    ..HollowingOptions::default()
+                },
+            )
+            .unwrap();
+            assert!(to_manifold(&infill).unwrap().volume() > empty_volume);
+            assert!(!analyze_suction(&infill).has_suction_risk());
+        }
+        assert!(hollow_with_options(
+            &cube,
+            HollowingOptions {
+                infill_density_percent: 20.0,
+                infill_cell_size_mm: 0.1,
+                ..HollowingOptions::default()
+            }
+        )
+        .is_err());
     }
 
     #[test]

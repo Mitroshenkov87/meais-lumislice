@@ -23,8 +23,9 @@ pub mod tools;
 pub mod viewport;
 
 pub use lumislice_workflow::{
-    calibration, custom_printer, custom_resin, engine, headless, labels, mesh_io, model_export,
-    network, orient, output, platform, print_settings, printer_mask, project, scene,
+    calibration, custom_printer, custom_resin, engine, headless, labels, layer_analysis, layer_io,
+    mesh_io, model_export, network, orient, output, platform, print_settings, printer_mask,
+    project, scene,
 };
 
 #[cfg(test)]

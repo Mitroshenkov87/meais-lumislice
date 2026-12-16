@@ -14,6 +14,41 @@ const LAYOUT_GAP_MM: f32 = 2.0;
 const BOUNDS_EPSILON_MM: f32 = 0.0001;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArrangeOptions {
+    pub spacing_mm: f32,
+    /// Zero preserves every model's Z rotation; otherwise 360 must be divisible by this step.
+    pub rotation_step_degrees: u32,
+}
+
+impl Default for ArrangeOptions {
+    fn default() -> Self {
+        Self {
+            spacing_mm: LAYOUT_GAP_MM,
+            rotation_step_degrees: 90,
+        }
+    }
+}
+
+impl ArrangeOptions {
+    pub fn validate(self) -> Result<(), String> {
+        if !self.spacing_mm.is_finite() || self.spacing_mm < 0.0 {
+            return Err("Arrange spacing must be finite and nonnegative".into());
+        }
+        if self.rotation_step_degrees != 0
+            && (!(15..=180).contains(&self.rotation_step_degrees)
+                || 360 % self.rotation_step_degrees != 0)
+        {
+            return Err(
+                "Arrange rotation step must be zero or a divisor of 360 from 15 to 180".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+type PlacementCandidate = (f32, f32, f32, Transform, Vec<[f32; 2]>);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
     pub position: Vec3,
     pub rotation_deg: Vec3,
@@ -71,6 +106,8 @@ pub struct SceneModel {
     pub source: Option<PathBuf>,
     pub mesh: Arc<Mesh>,
     pub label_base_mesh: Arc<Mesh>,
+    pub preparation_base_mesh: Arc<Mesh>,
+    pub hollowing_recipe: Option<crate::project::HollowingRecipe>,
     pub labels: Vec<ModelLabel>,
     pub transform: Transform,
     pub supports: Vec<SceneSupport>,
@@ -118,6 +155,8 @@ impl SceneModel {
 struct ModelGeometry {
     mesh: Arc<Mesh>,
     label_base_mesh: Arc<Mesh>,
+    preparation_base_mesh: Arc<Mesh>,
+    hollowing_recipe: Option<crate::project::HollowingRecipe>,
     labels: Vec<ModelLabel>,
     source: Option<PathBuf>,
 }
@@ -403,6 +442,8 @@ impl Scene {
             name,
             source,
             label_base_mesh: Arc::clone(&mesh),
+            preparation_base_mesh: Arc::clone(&mesh),
+            hollowing_recipe: None,
             mesh,
             labels: Vec::new(),
             transform: Transform {
@@ -539,7 +580,63 @@ impl Scene {
         };
         let mut after = Self::geometry(model);
         after.label_base_mesh = Arc::clone(&mesh);
+        after.preparation_base_mesh = Arc::clone(&mesh);
+        after.hollowing_recipe = None;
         after.source = None;
+        if after.labels.is_empty() {
+            after.mesh = mesh;
+            self.execute_geometry(id, after);
+            return true;
+        }
+        let Ok(rebased_labels) = after
+            .labels
+            .iter()
+            .map(|label| ModelLabel::new(label.id, label.options.clone(), &after.label_base_mesh))
+            .collect::<Result<Vec<_>, _>>()
+        else {
+            return false;
+        };
+        after.labels = rebased_labels;
+        let Ok(rebuilt) = labels::rebuild_labels(&after.label_base_mesh, &after.labels) else {
+            return false;
+        };
+        after.mesh = Arc::new(rebuilt);
+        self.execute_geometry(id, after);
+        true
+    }
+
+    pub fn apply_hollowing(
+        &mut self,
+        id: ModelId,
+        mesh: Arc<Mesh>,
+        recipe: crate::project::HollowingRecipe,
+    ) -> bool {
+        self.set_hollowing_geometry(id, mesh, Some(recipe))
+    }
+
+    pub fn clear_hollowing(&mut self, id: ModelId) -> bool {
+        let Some(model) = self.model(id) else {
+            return false;
+        };
+        if model.hollowing_recipe.is_none() {
+            return false;
+        }
+        let mesh = model.preparation_base_mesh.clone();
+        self.set_hollowing_geometry(id, mesh, None)
+    }
+
+    fn set_hollowing_geometry(
+        &mut self,
+        id: ModelId,
+        mesh: Arc<Mesh>,
+        recipe: Option<crate::project::HollowingRecipe>,
+    ) -> bool {
+        let Some(model) = self.model(id) else {
+            return false;
+        };
+        let mut after = Self::geometry(model);
+        after.label_base_mesh = Arc::clone(&mesh);
+        after.hollowing_recipe = recipe;
         if after.labels.is_empty() {
             after.mesh = mesh;
             self.execute_geometry(id, after);
@@ -653,6 +750,8 @@ impl Scene {
                 name,
                 source: None,
                 label_base_mesh: Arc::new(mesh.clone()),
+                preparation_base_mesh: Arc::new(mesh.clone()),
+                hollowing_recipe: None,
                 mesh: Arc::new(mesh),
                 labels: Vec::new(),
                 transform: Transform {
@@ -688,6 +787,8 @@ impl Scene {
         ModelGeometry {
             mesh: Arc::clone(&model.mesh),
             label_base_mesh: Arc::clone(&model.label_base_mesh),
+            preparation_base_mesh: Arc::clone(&model.preparation_base_mesh),
+            hollowing_recipe: model.hollowing_recipe.clone(),
             labels: model.labels.clone(),
             source: model.source.clone(),
         }
@@ -712,6 +813,8 @@ impl Scene {
         if let Some(model) = self.models.iter_mut().find(|model| model.id == id) {
             model.mesh = Arc::clone(&geometry.mesh);
             model.label_base_mesh = Arc::clone(&geometry.label_base_mesh);
+            model.preparation_base_mesh = Arc::clone(&geometry.preparation_base_mesh);
+            model.hollowing_recipe = geometry.hollowing_recipe.clone();
             model.labels = geometry.labels.clone();
             model.source = geometry.source.clone();
         }
@@ -1243,6 +1346,18 @@ impl Scene {
         &mut self,
         build_volume_mm: Option<[f32; 3]>,
     ) -> Result<Option<crate::orient::Orientation>, String> {
+        self.auto_orient_selected_with_settings(
+            build_volume_mm,
+            crate::orient::OrientationSettings::default(),
+        )
+    }
+
+    pub fn auto_orient_selected_with_settings(
+        &mut self,
+        build_volume_mm: Option<[f32; 3]>,
+        settings: crate::orient::OrientationSettings,
+    ) -> Result<Option<crate::orient::Orientation>, String> {
+        settings.validate()?;
         let Some(model) = self.selected_model() else {
             return Ok(None);
         };
@@ -1260,6 +1375,7 @@ impl Scene {
             max_height_mm: build_volume_mm.map(|volume| volume[2]),
             plate_mm: build_volume_mm.map(|volume| [volume[0], volume[1]]),
             yaw_deg: transform.rotation_deg[2],
+            settings,
             ..crate::orient::OrientOptions::default()
         };
         let Some(orientation) = crate::orient::best_orientation(&scaled, &options) else {
@@ -1372,7 +1488,11 @@ impl Scene {
                 return Err("Project model IDs must be unique and greater than zero".into());
             }
             model.transform.validate()?;
-            for mesh in [&model.mesh, &model.label_base_mesh] {
+            for mesh in [
+                &model.mesh,
+                &model.label_base_mesh,
+                &model.preparation_base_mesh,
+            ] {
                 if mesh.tris.is_empty()
                     || mesh
                         .tris
@@ -1444,52 +1564,139 @@ impl Scene {
     }
 
     pub fn auto_arrange(&mut self, plate: [f32; 2]) -> Result<(), String> {
+        self.auto_arrange_with_options(plate, ArrangeOptions::default())
+    }
+
+    pub fn auto_arrange_with_options(
+        &mut self,
+        plate: [f32; 2],
+        options: ArrangeOptions,
+    ) -> Result<(), String> {
+        options.validate()?;
         if !plate
             .iter()
             .all(|dimension| dimension.is_finite() && *dimension > LAYOUT_MARGIN_MM * 2.0)
         {
             return Err("The build plate is too small for automatic layout".into());
         }
+        let angles: Vec<f32> = 360_u32
+            .checked_div(options.rotation_step_degrees)
+            .map_or_else(
+                || vec![0.0],
+                |count| {
+                    (0..count)
+                        .map(|index| (index * options.rotation_step_degrees) as f32)
+                        .collect()
+                },
+            );
+        let mut order: Vec<usize> = (0..self.models.len()).collect();
+        order.sort_by(|left, right| {
+            let area = |index: usize| {
+                let (lo, hi) = self.models[index].world_bounds();
+                (hi[0] - lo[0]) * (hi[1] - lo[1])
+            };
+            area(*right)
+                .total_cmp(&area(*left))
+                .then_with(|| self.models[*left].id.cmp(&self.models[*right].id))
+        });
+        let mut placed: Vec<Vec<[f32; 2]>> = Vec::with_capacity(self.models.len());
         let mut placements = Vec::with_capacity(self.models.len());
-        let mut cursor_x = LAYOUT_MARGIN_MM;
-        let mut cursor_y = LAYOUT_MARGIN_MM;
-        let mut row_depth = 0.0_f32;
-        for model in &self.models {
-            let (lo, hi) = model.world_bounds();
-            let size = [hi[0] - lo[0], hi[1] - lo[1]];
-            if !size
-                .iter()
-                .all(|dimension| dimension.is_finite() && *dimension >= 0.0)
-            {
-                return Err(format!("{} has invalid bounds", model.name));
+        for index in order {
+            let model = &self.models[index];
+            let mut best: Option<PlacementCandidate> = None;
+            for angle in &angles {
+                let mut transform = model.transform;
+                transform.rotation_deg[2] += *angle;
+                let Some(hull) = model_footprint(model, transform, self.support_profile) else {
+                    return Err(format!("{} has invalid bounds", model.name));
+                };
+                let (lo, hi) = hull_bounds(&hull);
+                let width = hi[0] - lo[0];
+                let height = hi[1] - lo[1];
+                if width + LAYOUT_MARGIN_MM * 2.0 > plate[0] + BOUNDS_EPSILON_MM
+                    || height + LAYOUT_MARGIN_MM * 2.0 > plate[1] + BOUNDS_EPSILON_MM
+                {
+                    continue;
+                }
+                let mut xs = vec![LAYOUT_MARGIN_MM];
+                let mut ys = vec![LAYOUT_MARGIN_MM];
+                for other in &placed {
+                    let (other_lo, other_hi) = hull_bounds(other);
+                    xs.extend([
+                        other_lo[0],
+                        other_hi[0] + options.spacing_mm,
+                        other_lo[0] - width - options.spacing_mm,
+                    ]);
+                    ys.extend([
+                        other_lo[1],
+                        other_hi[1] + options.spacing_mm,
+                        other_lo[1] - height - options.spacing_mm,
+                    ]);
+                }
+                sort_dedup(&mut xs);
+                sort_dedup(&mut ys);
+                for y in &ys {
+                    for x in &xs {
+                        if *x < LAYOUT_MARGIN_MM - BOUNDS_EPSILON_MM
+                            || *y < LAYOUT_MARGIN_MM - BOUNDS_EPSILON_MM
+                            || *x + width > plate[0] - LAYOUT_MARGIN_MM + BOUNDS_EPSILON_MM
+                            || *y + height > plate[1] - LAYOUT_MARGIN_MM + BOUNDS_EPSILON_MM
+                        {
+                            continue;
+                        }
+                        let offset = [*x - lo[0], *y - lo[1]];
+                        let candidate: Vec<_> = hull
+                            .iter()
+                            .map(|point| [point[0] + offset[0], point[1] + offset[1]])
+                            .collect();
+                        if placed
+                            .iter()
+                            .any(|other| hulls_collide(&candidate, other, options.spacing_mm))
+                        {
+                            continue;
+                        }
+                        let mut candidate_transform = transform;
+                        let (world_lo, _) = bounds_for_transform(&model.mesh, transform);
+                        candidate_transform.position[0] += offset[0];
+                        candidate_transform.position[1] += offset[1];
+                        candidate_transform.position[2] -= world_lo[2];
+                        let score = (*y + height, *x, *y);
+                        if best.as_ref().is_none_or(|best| {
+                            score
+                                .0
+                                .total_cmp(&best.0)
+                                .then_with(|| score.1.total_cmp(&best.1))
+                                .then_with(|| score.2.total_cmp(&best.2))
+                                .is_lt()
+                        }) {
+                            best = Some((score.0, *x, score.2, candidate_transform, candidate));
+                        }
+                    }
+                }
             }
-            if size[0] + LAYOUT_MARGIN_MM * 2.0 > plate[0] + BOUNDS_EPSILON_MM
-                || size[1] + LAYOUT_MARGIN_MM * 2.0 > plate[1] + BOUNDS_EPSILON_MM
-            {
-                return Err(format!("{} does not fit on the build plate", model.name));
-            }
-            if cursor_x > LAYOUT_MARGIN_MM
-                && cursor_x + size[0] > plate[0] - LAYOUT_MARGIN_MM + BOUNDS_EPSILON_MM
-            {
-                cursor_x = LAYOUT_MARGIN_MM;
-                cursor_y += row_depth + LAYOUT_GAP_MM;
-                row_depth = 0.0;
-            }
-            if cursor_y + size[1] > plate[1] - LAYOUT_MARGIN_MM + BOUNDS_EPSILON_MM {
-                return Err("The models do not fit on the build plate together".into());
-            }
-            let mut transform = model.transform;
-            transform.position[0] += cursor_x - lo[0];
-            transform.position[1] += cursor_y - lo[1];
-            transform.position[2] -= lo[2];
+            let Some((_, _, _, transform, hull)) = best else {
+                return Err(format!(
+                    "{} does not fit in the remaining build area",
+                    model.name
+                ));
+            };
             placements.push((model.id, transform));
-            cursor_x += size[0] + LAYOUT_GAP_MM;
-            row_depth = row_depth.max(size[1]);
+            placed.push(hull);
         }
         let before: Vec<_> = self
             .models
             .iter()
             .map(|model| (model.id, model.transform))
+            .collect();
+        let placements: Vec<_> = before
+            .iter()
+            .map(|(id, _)| {
+                placements
+                    .iter()
+                    .find(|(candidate, _)| candidate == id)
+                    .cloned()
+                    .unwrap()
+            })
             .collect();
         if before == placements {
             return Ok(());
@@ -1659,6 +1866,123 @@ fn fit_to_plate(
     transform.position[1] += build_volume_mm[1] * 0.5 - (fitted_lo[1] + fitted_hi[1]) * 0.5;
     transform.position[2] -= fitted_lo[2];
     Ok(transform)
+}
+
+fn model_footprint(
+    model: &SceneModel,
+    transform: Transform,
+    default_profile: SupportProfile,
+) -> Option<Vec<[f32; 2]>> {
+    let (lo, hi) = model.mesh.bounds();
+    let pivot = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, lo[2]];
+    let mut points = Vec::with_capacity(model.mesh.tris.len() * 3 + model.supports.len() * 4);
+    for triangle in &model.mesh.tris {
+        for vertex in triangle {
+            let point = transform_point(*vertex, pivot, transform);
+            if !point[0].is_finite() || !point[1].is_finite() {
+                return None;
+            }
+            points.push([point[0], point[1]]);
+        }
+    }
+    for support in &model.supports {
+        let profile = support.parameters.unwrap_or(default_profile);
+        let radius = profile.pillar_diameter_mm.max(profile.branch_diameter_mm) * 0.5
+            + profile.model_clearance_mm;
+        let point = transform_point(support.position, pivot, transform);
+        for sx in [-1.0, 1.0] {
+            for sy in [-1.0, 1.0] {
+                points.push([point[0] + sx * radius, point[1] + sy * radius]);
+            }
+        }
+    }
+    convex_hull(points)
+}
+
+fn convex_hull(mut points: Vec<[f32; 2]>) -> Option<Vec<[f32; 2]>> {
+    if points.is_empty() {
+        return None;
+    }
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
+    points.dedup();
+    if points.len() <= 2 {
+        return Some(points);
+    }
+    let cross = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let mut lower = Vec::new();
+    for point in &points {
+        while lower.len() >= 2
+            && cross(lower[lower.len() - 2], lower[lower.len() - 1], *point) <= BOUNDS_EPSILON_MM
+        {
+            lower.pop();
+        }
+        lower.push(*point);
+    }
+    let mut upper = Vec::new();
+    for point in points.iter().rev() {
+        while upper.len() >= 2
+            && cross(upper[upper.len() - 2], upper[upper.len() - 1], *point) <= BOUNDS_EPSILON_MM
+        {
+            upper.pop();
+        }
+        upper.push(*point);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    Some(lower)
+}
+
+fn hull_bounds(hull: &[[f32; 2]]) -> ([f32; 2], [f32; 2]) {
+    hull.iter().fold(
+        ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]),
+        |(mut lo, mut hi), point| {
+            for axis in 0..2 {
+                lo[axis] = lo[axis].min(point[axis]);
+                hi[axis] = hi[axis].max(point[axis]);
+            }
+            (lo, hi)
+        },
+    )
+}
+
+fn hulls_collide(a: &[[f32; 2]], b: &[[f32; 2]], gap: f32) -> bool {
+    for polygon in [a, b] {
+        for index in 0..polygon.len() {
+            let next = polygon[(index + 1) % polygon.len()];
+            let edge = [next[0] - polygon[index][0], next[1] - polygon[index][1]];
+            let length = (edge[0] * edge[0] + edge[1] * edge[1]).sqrt();
+            if length <= BOUNDS_EPSILON_MM {
+                continue;
+            }
+            let axis = [-edge[1] / length, edge[0] / length];
+            let project = |point: [f32; 2]| point[0] * axis[0] + point[1] * axis[1];
+            let (mut min_a, mut max_a) = (f32::INFINITY, f32::NEG_INFINITY);
+            let (mut min_b, mut max_b) = (f32::INFINITY, f32::NEG_INFINITY);
+            for point in a {
+                let value = project(*point);
+                min_a = min_a.min(value);
+                max_a = max_a.max(value);
+            }
+            for point in b {
+                let value = project(*point);
+                min_b = min_b.min(value);
+                max_b = max_b.max(value);
+            }
+            if max_a + gap <= min_b + BOUNDS_EPSILON_MM || max_b + gap <= min_a + BOUNDS_EPSILON_MM
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn sort_dedup(values: &mut Vec<f32>) {
+    values.sort_by(f32::total_cmp);
+    values.dedup_by(|a, b| (*a - *b).abs() <= BOUNDS_EPSILON_MM);
 }
 
 pub fn transform_mesh(mesh: &Mesh, transform: Transform) -> Mesh {
@@ -1946,6 +2270,44 @@ mod tests {
     }
 
     #[test]
+    fn auto_layout_rotates_rectangles_and_accounts_for_support_footprints() {
+        let mut scene = Scene::default();
+        for name in ["Rectangle 1", "Rectangle 2"] {
+            let id = add_cube(&mut scene, name);
+            let mut transform = scene.model(id).unwrap().transform;
+            transform.scale_percent = [200.0, 50.0, 100.0];
+            scene.set_transform(id, transform).unwrap();
+        }
+        assert!(scene
+            .auto_arrange_with_options(
+                [16.0, 50.0],
+                ArrangeOptions {
+                    rotation_step_degrees: 0,
+                    ..ArrangeOptions::default()
+                }
+            )
+            .is_err());
+        scene.auto_arrange([16.0, 50.0]).unwrap();
+        assert!(scene.models().iter().all(|model| {
+            let (lo, hi) = model.world_bounds();
+            hi[0] - lo[0] < 5.001 && hi[1] - lo[1] > 19.999
+        }));
+
+        let mut supported = Scene::default();
+        let id = add_cube(&mut supported, "Supported");
+        supported.add_support(id, [15.0, 5.0, 5.0], SupportLevel::Medium);
+        assert!(supported
+            .auto_arrange_with_options(
+                [16.0, 16.0],
+                ArrangeOptions {
+                    rotation_step_degrees: 0,
+                    ..ArrangeOptions::default()
+                }
+            )
+            .is_err());
+    }
+
+    #[test]
     fn auto_layout_is_one_atomic_undoable_command() {
         let mut scene = Scene::default();
         add_cube(&mut scene, "Cube 1");
@@ -2135,6 +2497,45 @@ mod tests {
         assert!(scene.redo());
         assert_eq!(scene.models().len(), 2);
         assert!(scene.model(operand).is_none());
+    }
+
+    #[test]
+    fn hollowing_recipe_reevaluates_source_and_clear_is_undoable() {
+        let mut scene = Scene::default();
+        let id = add_cube(&mut scene, "Cube");
+        let source = scene.model(id).unwrap().preparation_base_mesh.clone();
+        let first = Arc::new(transform_mesh(
+            &source,
+            Transform {
+                scale_percent: [90.0, 90.0, 90.0],
+                ..Transform::default()
+            },
+        ));
+        let recipe = crate::project::HollowingRecipe::default();
+        assert!(scene.apply_hollowing(id, first, recipe.clone()));
+        assert!(Arc::ptr_eq(
+            &scene.model(id).unwrap().preparation_base_mesh,
+            &source
+        ));
+        let second = Arc::new(transform_mesh(
+            &source,
+            Transform {
+                scale_percent: [80.0, 80.0, 80.0],
+                ..Transform::default()
+            },
+        ));
+        assert!(scene.apply_hollowing(id, second, recipe));
+        assert!(Arc::ptr_eq(
+            &scene.model(id).unwrap().preparation_base_mesh,
+            &source
+        ));
+        assert!(scene.clear_hollowing(id));
+        assert_eq!(scene.model(id).unwrap().mesh.tris, source.tris);
+        assert!(scene.model(id).unwrap().hollowing_recipe.is_none());
+        assert!(scene.undo());
+        assert!(scene.model(id).unwrap().hollowing_recipe.is_some());
+        assert!(scene.redo());
+        assert!(scene.model(id).unwrap().hollowing_recipe.is_none());
     }
 
     #[test]

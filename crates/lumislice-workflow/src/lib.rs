@@ -4,6 +4,8 @@ pub mod custom_resin;
 pub mod engine;
 pub mod headless;
 pub mod labels;
+pub mod layer_analysis;
+pub mod layer_io;
 pub mod mesh_io;
 pub mod model_export;
 pub mod network;

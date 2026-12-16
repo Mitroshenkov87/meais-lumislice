@@ -80,6 +80,19 @@ is an optional override for advanced callers, not a requirement. Anti-alias leve
 resin density, and resin price are configurable with `--anti-alias-level`,
 `--resin-density`, and `--resin-cost-per-kg`.
 
+## Stateful MCP agent control
+
+Start a headless Model Context Protocol server, optionally opening a project:
+
+```sh
+cargo run -p lumislice-cli -- mcp --backend headless
+cargo run -p lumislice-cli -- mcp --backend headless --project scene.lmsproj
+```
+
+The server uses newline-delimited JSON-RPC over stdin/stdout and supports MCP `initialize`, `tools/list`, `tools/call`, and the `lumislice://session/state` resource. The 39 tools cover session/project state, models and transforms, printer/resin/settings, supports, slicing, estimates, and atomic export. Revisions and request IDs protect against stale or repeated mutations. Existing output requires an explicit overwrite argument after user approval.
+
+Operations currently execute synchronously. GUI IPC, live screenshots, generation/device tools, and supervised worker cancellation are reported as unavailable capabilities; see `agent-control.md` for the remaining phases.
+
 ## Desktop GUI from the command line
 
 Run the desktop application with an STL, OBJ, or 3MF model selected at startup:

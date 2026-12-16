@@ -34,12 +34,7 @@ pub struct PreparationSettings {
 impl Default for PreparationSettings {
     fn default() -> Self {
         Self {
-            hollowing: HollowingSettings {
-                wall_thickness_mm: 2.0,
-                drain: true,
-                drain_diameter_mm: 5.0,
-                infill_density_percent: 30.0,
-            },
+            hollowing: HollowingSettings::default(),
             target_height_mm: 100.0,
             prepare_hollow: false,
             thickness_threshold_mm: 1.0,

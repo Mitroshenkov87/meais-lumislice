@@ -10,6 +10,12 @@ Decision labels:
 
 Costs are codebase-relative: **S** is a focused change over existing APIs; **M** crosses UI, persistent state, and one or more engine stages; **L** needs a substantial new geometry, format, device, or infrastructure subsystem. GUI placements use the planned **Prepare / Preview / Print** tabs. Familiar tools stay visible, advanced parameters stay under **Advanced**, and the command palette exposes the same commands as the controls.
 
+## Wave 4 implementation status (2026-12-16)
+
+Delivered in this wave: per-layer issue analysis/navigation, inspection tools, the shared command registry/palette, selectable orientation objectives, non-destructive hollowing recipes with surface-picked directed drains, rotation/support-aware hull nesting, PNG layer import/export, alternate outputs, grayscale calibration, BCC/FCC lattice patterns with cell sizing, and one-click layer-height resin variants. The layer editor now includes line and rectangle tools; replaying an arbitrary freehand stroke across a multi-layer range remains a follow-up. Existing support painting, regional contact overrides, and full support parameters are preserved.
+
+Agent control implements Phase 0 and the synchronous core of Phase 1 from `agent-control.md`: versioned DTOs, stable schemas, revisions, request-ID idempotency, and a real stateful headless MCP server. Worker cancellation/progress and Phases 2–4 remain planned as documented below.
+
 ## Ranked features
 
 Ranks 1–28 prioritize proposed work. Existing capabilities follow as the baseline to preserve; their rank is not a suggestion to reimplement them.

@@ -29,6 +29,40 @@ pub struct HollowingSettings {
     pub drain_diameter_mm: f32,
     #[serde(default)]
     pub infill_density_percent: f32,
+    #[serde(default)]
+    pub infill_pattern: lumislice_core::LatticePattern,
+    #[serde(default)]
+    pub infill_cell_size_mm: f32,
+}
+
+impl Default for HollowingSettings {
+    fn default() -> Self {
+        Self {
+            wall_thickness_mm: 2.0,
+            drain: true,
+            drain_diameter_mm: 5.0,
+            infill_density_percent: 30.0,
+            infill_pattern: lumislice_core::LatticePattern::ThreeAxis,
+            infill_cell_size_mm: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DrainRecipe {
+    pub center_mm: Vec3,
+    pub direction_xyz: Vec3,
+    pub diameter_mm: f32,
+    pub length_mm: f32,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct HollowingRecipe {
+    pub settings: HollowingSettings,
+    #[serde(default)]
+    pub drains: Vec<DrainRecipe>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -145,6 +179,10 @@ struct ProjectModel {
     mesh: String,
     #[serde(default)]
     label_base_mesh: Option<String>,
+    #[serde(default)]
+    preparation_base_mesh: Option<String>,
+    #[serde(default)]
+    hollowing_recipe: Option<HollowingRecipe>,
     #[serde(default)]
     labels: Vec<ModelLabel>,
     transform: ProjectTransform,
@@ -275,6 +313,7 @@ pub fn save(
         .validate()
         .map_err(|error| error.to_string())?;
     validate_hollowing(hollowing)?;
+    validate_scene_recipes(scene)?;
     let models = project_models(scene, "");
     let document = ProjectDocument {
         format_version: LEGACY_FORMAT_VERSION,
@@ -331,6 +370,7 @@ pub fn save_platforms(path: &Path, platforms: &Platforms) -> Result<(), String> 
 fn validate_platform(platform: &Platform) -> Result<(), String> {
     platform.print_profile.settings().validate()?;
     validate_hollowing(platform.preparation.hollowing)?;
+    validate_scene_recipes(&platform.scene)?;
     let preparation = &platform.preparation;
     if !preparation.target_height_mm.is_finite()
         || preparation.target_height_mm <= 0.0
@@ -361,6 +401,11 @@ fn project_models(scene: &Scene, prefix: &str) -> Vec<ProjectModel> {
             mesh: format!("{prefix}meshes/{:04}.stl", model.id),
             label_base_mesh: (!model.labels.is_empty())
                 .then(|| format!("{prefix}meshes/{:04}-base.stl", model.id)),
+            preparation_base_mesh: model
+                .hollowing_recipe
+                .is_some()
+                .then(|| format!("{prefix}meshes/{:04}-preparation.stl", model.id)),
+            hollowing_recipe: model.hollowing_recipe.clone(),
             labels: model.labels.clone(),
             transform: model.transform.into(),
             supports: model
@@ -395,6 +440,12 @@ fn scene_meshes(scene: &Scene, prefix: &str) -> Vec<(String, Arc<Mesh>)> {
                 meshes.push((
                     format!("{prefix}meshes/{:04}-base.stl", model.id),
                     model.label_base_mesh.clone(),
+                ));
+            }
+            if model.hollowing_recipe.is_some() {
+                meshes.push((
+                    format!("{prefix}meshes/{:04}-preparation.stl", model.id),
+                    model.preparation_base_mesh.clone(),
                 ));
             }
             meshes
@@ -604,6 +655,9 @@ fn load_scene(
 ) -> Result<Scene, String> {
     let mut loaded = Vec::with_capacity(models.len());
     for model in models {
+        if let Some(recipe) = &model.hollowing_recipe {
+            validate_recipe(recipe)?;
+        }
         let mesh = {
             let mut entry = archive
                 .by_name(&model.mesh)
@@ -640,6 +694,27 @@ fn load_scene(
             }
             None => mesh.clone(),
         };
+        let preparation_base_mesh = match model.preparation_base_mesh.as_deref() {
+            Some(name) => {
+                let mut entry = archive
+                    .by_name(name)
+                    .map_err(|_| format!("{} is missing its preparation mesh", model.name))?;
+                let mut bytes = Vec::new();
+                entry
+                    .by_ref()
+                    .take(MAX_MESH_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|error| error.to_string())?;
+                if bytes.len() as u64 > MAX_MESH_BYTES {
+                    return Err(format!(
+                        "The preparation mesh for {} is too large",
+                        model.name
+                    ));
+                }
+                read_binary_stl(&bytes)?
+            }
+            None => mesh.clone(),
+        };
         let supports = model
             .supports
             .into_iter()
@@ -661,6 +736,8 @@ fn load_scene(
             source: model.source,
             mesh: Arc::new(mesh),
             label_base_mesh: Arc::new(label_base_mesh),
+            preparation_base_mesh: Arc::new(preparation_base_mesh),
+            hollowing_recipe: model.hollowing_recipe,
             labels: model.labels,
             transform: model.transform.into(),
             supports,
@@ -672,6 +749,40 @@ fn load_scene(
     Ok(scene)
 }
 
+fn validate_scene_recipes(scene: &Scene) -> Result<(), String> {
+    for model in scene.models() {
+        if let Some(recipe) = &model.hollowing_recipe {
+            validate_recipe(recipe)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_recipe(recipe: &HollowingRecipe) -> Result<(), String> {
+    validate_hollowing(recipe.settings)?;
+    for drain in &recipe.drains {
+        if !drain
+            .center_mm
+            .iter()
+            .chain(drain.direction_xyz.iter())
+            .all(|value| value.is_finite())
+            || !drain.diameter_mm.is_finite()
+            || drain.diameter_mm <= 0.0
+            || !drain.length_mm.is_finite()
+            || drain.length_mm <= 0.0
+            || drain
+                .direction_xyz
+                .iter()
+                .map(|value| value * value)
+                .sum::<f32>()
+                <= f32::EPSILON
+        {
+            return Err("A directed drain in the hollowing recipe is invalid".into());
+        }
+    }
+    Ok(())
+}
+
 fn validate_hollowing(settings: HollowingSettings) -> Result<(), String> {
     if !settings.wall_thickness_mm.is_finite()
         || settings.wall_thickness_mm <= 0.0
@@ -679,6 +790,8 @@ fn validate_hollowing(settings: HollowingSettings) -> Result<(), String> {
         || settings.drain_diameter_mm <= 0.0
         || !settings.infill_density_percent.is_finite()
         || !(0.0..=100.0).contains(&settings.infill_density_percent)
+        || !settings.infill_cell_size_mm.is_finite()
+        || settings.infill_cell_size_mm < 0.0
     {
         return Err(
             "Hollowing dimensions must be positive and infill density must be from 0 to 100".into(),
@@ -850,8 +963,19 @@ mod tests {
             drain: true,
             drain_diameter_mm: 4.5,
             infill_density_percent: 25.0,
+            ..HollowingSettings::default()
         };
         let path = output_path();
+        let recipe = HollowingRecipe {
+            settings: hollowing,
+            drains: vec![DrainRecipe {
+                center_mm: [1.0, 5.0, 5.0],
+                direction_xyz: [1.0, 0.0, 0.0],
+                diameter_mm: 3.0,
+                length_mm: 6.0,
+            }],
+        };
+        assert!(scene.apply_hollowing(id, cube(), recipe.clone()));
         save(
             &path,
             &scene,
@@ -883,6 +1007,11 @@ mod tests {
         assert_eq!(restored.transform, transform);
         assert_eq!(restored.supports, scene.model(id).unwrap().supports);
         assert_eq!(restored.source, Some(PathBuf::from("cube.stl")));
+        assert_eq!(restored.hollowing_recipe, Some(recipe));
+        assert_eq!(
+            restored.preparation_base_mesh.tris,
+            scene.model(id).unwrap().preparation_base_mesh.tris
+        );
 
         let before =
             engine::slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
@@ -931,6 +1060,7 @@ mod tests {
             drain: false,
             drain_diameter_mm: 4.0,
             infill_density_percent: 0.0,
+            ..HollowingSettings::default()
         };
         let path = output_path();
         save(
@@ -990,6 +1120,7 @@ mod tests {
                 drain: false,
                 drain_diameter_mm: 3.5,
                 infill_density_percent: 45.0,
+                ..HollowingSettings::default()
             },
             target_height_mm: 85.0,
             prepare_hollow: true,

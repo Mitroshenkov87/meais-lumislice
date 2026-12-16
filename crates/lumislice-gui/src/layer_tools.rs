@@ -12,6 +12,20 @@ pub enum LayerTool {
     Brush,
     Erase,
     Fill,
+    Line,
+    Rectangle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerShape {
+    Line,
+    Rectangle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StrokeMode {
+    Freehand,
+    Shape(LayerShape),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -160,9 +174,11 @@ pub fn magnifier_image(
 struct ActiveStroke {
     layer: usize,
     before: LayerImage,
+    origin: [u32; 2],
     last: [u32; 2],
     radius: u32,
     value: u8,
+    mode: StrokeMode,
 }
 
 #[derive(Debug, Default)]
@@ -188,6 +204,30 @@ impl LayerEditor {
         radius: u32,
         value: u8,
     ) -> Result<bool, String> {
+        self.begin(job, layer, point, radius, value, StrokeMode::Freehand)
+    }
+
+    pub fn begin_shape(
+        &mut self,
+        job: &mut PrintJob,
+        layer: usize,
+        point: [u32; 2],
+        radius: u32,
+        value: u8,
+        shape: LayerShape,
+    ) -> Result<bool, String> {
+        self.begin(job, layer, point, radius, value, StrokeMode::Shape(shape))
+    }
+
+    fn begin(
+        &mut self,
+        job: &mut PrintJob,
+        layer: usize,
+        point: [u32; 2],
+        radius: u32,
+        value: u8,
+        mode: StrokeMode,
+    ) -> Result<bool, String> {
         if self.active.is_some() {
             return Err("Finish the current layer stroke before starting another".into());
         }
@@ -202,9 +242,11 @@ impl LayerEditor {
         self.active = Some(ActiveStroke {
             layer,
             before,
+            origin: point,
             last: point,
             radius,
             value,
+            mode,
         });
         Ok(changed)
     }
@@ -215,10 +257,16 @@ impl LayerEditor {
         let last = active.last;
         let radius = active.radius;
         let value = active.value;
+        let mode = active.mode;
         if job.layers.len() <= layer {
             return Err("Layer index is out of bounds".into());
         }
-        let changed = paint_line(&mut job.layers[layer].image, last, point, radius, value);
+        let changed = match mode {
+            StrokeMode::Freehand => {
+                paint_line(&mut job.layers[layer].image, last, point, radius, value)
+            }
+            StrokeMode::Shape(_) => false,
+        };
         self.active.as_mut().unwrap().last = point;
         Ok(changed)
     }
@@ -230,6 +278,29 @@ impl LayerEditor {
         let Some(layer) = job.layers.get_mut(active.layer) else {
             return false;
         };
+        if let StrokeMode::Shape(shape) = active.mode {
+            layer.image = active.before.clone();
+            match shape {
+                LayerShape::Line => {
+                    paint_line(
+                        &mut layer.image,
+                        active.origin,
+                        active.last,
+                        active.radius,
+                        active.value,
+                    );
+                }
+                LayerShape::Rectangle => {
+                    paint_rectangle(
+                        &mut layer.image,
+                        active.origin,
+                        active.last,
+                        active.radius,
+                        active.value,
+                    );
+                }
+            }
+        }
         if layer.image.width == active.before.width
             && layer.image.height == active.before.height
             && layer.image.pixels == active.before.pixels
@@ -263,6 +334,43 @@ impl LayerEditor {
         target.image.pixels.compress();
         self.push_undo(layer, before);
         Ok(true)
+    }
+
+    pub fn replace_range(
+        &mut self,
+        job: &mut PrintJob,
+        from_layer: usize,
+        images: &[LayerImage],
+    ) -> Result<bool, String> {
+        if self.active.is_some() {
+            return Err("Finish the current layer stroke before importing pixels".into());
+        }
+        let to_layer = from_layer
+            .checked_add(images.len())
+            .ok_or("Layer range overflow")?;
+        if images.is_empty() || to_layer > job.layers.len() {
+            return Err("Layer import range is out of bounds".into());
+        }
+        for (offset, image) in images.iter().enumerate() {
+            image.validate().map_err(|error| error.to_string())?;
+            let target = &job.layers[from_layer + offset].image;
+            if image.width != target.width || image.height != target.height {
+                return Err("Imported layer resolution does not match the job".into());
+            }
+        }
+        let mut changed = false;
+        for (offset, image) in images.iter().enumerate() {
+            let layer = from_layer + offset;
+            let target = &mut job.layers[layer];
+            if target.image.pixels == image.pixels {
+                continue;
+            }
+            self.push_undo(layer, target.image.clone());
+            target.image = image.clone();
+            target.image.pixels.compress();
+            changed = true;
+        }
+        Ok(changed)
     }
 
     pub fn undo(&mut self, job: &mut PrintJob, layer: usize) -> bool {
@@ -303,6 +411,27 @@ fn paint_line(
         let x = from[0] as i64 + (to[0] as i64 - from[0] as i64) * step as i64 / steps as i64;
         let y = from[1] as i64 + (to[1] as i64 - from[1] as i64) * step as i64 / steps as i64;
         changed |= stamp(image, [x as u32, y as u32], radius, value);
+    }
+    changed
+}
+
+fn paint_rectangle(
+    image: &mut LayerImage,
+    from: [u32; 2],
+    to: [u32; 2],
+    radius: u32,
+    value: u8,
+) -> bool {
+    let a = [from[0].min(to[0]), from[1].min(to[1])];
+    let b = [from[0].max(to[0]), from[1].max(to[1])];
+    let mut changed = false;
+    for (from, to) in [
+        (a, [b[0], a[1]]),
+        ([b[0], a[1]], b),
+        (b, [a[0], b[1]]),
+        ([a[0], b[1]], a),
+    ] {
+        changed |= paint_line(image, from, to, radius, value);
     }
     changed
 }
@@ -444,6 +573,35 @@ mod tests {
         assert_eq!(job.layers[0].image.nonzero(), 0);
         assert!(editor.undo(&mut job, 1));
         assert_eq!(job.layers[1].image.nonzero(), 0);
+    }
+
+    #[test]
+    fn line_rectangle_and_range_replacement_are_undoable() {
+        let mut job = job();
+        let mut editor = LayerEditor::default();
+        editor
+            .begin_shape(&mut job, 0, [1, 1], 0, 200, LayerShape::Line)
+            .unwrap();
+        editor.continue_stroke(&mut job, [5, 1]).unwrap();
+        assert_eq!(job.layers[0].image.nonzero(), 1);
+        assert!(editor.end_stroke(&mut job));
+        assert_eq!(job.layers[0].image.nonzero(), 5);
+
+        editor
+            .begin_shape(&mut job, 1, [1, 1], 0, 255, LayerShape::Rectangle)
+            .unwrap();
+        editor.continue_stroke(&mut job, [4, 3]).unwrap();
+        assert!(editor.end_stroke(&mut job));
+        assert_eq!(job.layers[1].image.nonzero(), 10);
+
+        let imported = vec![LayerImage::new(8, 6), LayerImage::new(8, 6)];
+        assert!(editor.replace_range(&mut job, 0, &imported).unwrap());
+        assert_eq!(job.layers[0].image.nonzero(), 0);
+        assert_eq!(job.layers[1].image.nonzero(), 0);
+        assert!(editor.undo(&mut job, 0));
+        assert_eq!(job.layers[0].image.nonzero(), 5);
+        assert!(editor.undo(&mut job, 1));
+        assert_eq!(job.layers[1].image.nonzero(), 10);
     }
 
     #[test]

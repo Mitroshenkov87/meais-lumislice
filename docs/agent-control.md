@@ -16,7 +16,7 @@ Lumislice already has the engine boundary needed for this design:
 - `lumislice-gui/src/tools.rs` has a central `Command` enum, while `app.rs` adds operations not represented there. The agent implementation should complete and reuse this command registry rather than simulate mouse input.
 - `lumislice-gen` and `lumislice-gen-protocol` already define supervised generation jobs, events, cancellation, and artifact validation.
 
-The workspace currently has no MCP server or GUI IPC implementation. Add a planned `lumislice-control` crate for versioned command/result DTOs, validation, session state, operation supervision, confirmations, and backend adapters. Keep MCP transport code in the CLI front end and GUI IPC code behind the same adapter traits.
+The `lumislice-control` crate now implements versioned command/result DTOs, validation, headless session state, revisions, and request-ID idempotency. `lumislice mcp --backend headless [--project path]` provides the MCP stdio transport with 39 discoverable tools covering the Phase 0–1 project/model/settings/support/slice/estimate/export workflow. Operations are synchronous in this increment. GUI IPC, full generation/device/layer coverage, confirmation mediation, and release hardening remain in Phases 2–4 below; `session.capabilities` reports these as unavailable instead of advertising placeholder tools.
 
 ## Architecture
 
@@ -486,11 +486,11 @@ All requests, confirmations, results, and failures go to a bounded audit log wit
 | Network discovery/status | missing | `printer.discover`, `printer.network_status` | Network Printing / **Print** |
 | Upload to printer | missing | `printer.send` | Network Printing / **Print**, confirmed |
 | GUI screenshot/state events/camera focus | missing | `gui.screenshot`, `events.read`, `gui.get_state`, `gui.set_view`, `gui.set_camera`, `gui.focus_model`, `gui.focus_layer` | missing / live-agent overlay |
-| MCP server | missing | `lumislice mcp` hosts all tools | missing / **Settings → Agent Control** |
+| MCP server | `lumislice mcp --backend headless [--project path]` | `lumislice mcp` hosts the implemented headless tools | Settings → Agent Control remains a Phase 3 GUI IPC item |
 
 ## Phased implementation and acceptance checks
 
-### Phase 0 — Command contract and registry (**S**)
+### Phase 0 — Command contract and registry (**S**) — implemented for the headless command inventory
 
 Complete the GUI `Command` inventory, define versioned DTOs and JSON Schemas, add revisions/request IDs, and map every CLI/GUI operation to a command. Choose the MCP implementation during this phase; keep its types out of workflow/engine APIs.
 
@@ -501,7 +501,7 @@ Acceptance checks:
 - Invalid ranges, unknown fields, bad IDs, and stale revisions fail before mutation.
 - `tools/list` output is stable and stdout contains JSON-RPC messages only.
 
-### Phase 1 — Stateful headless MCP (**M**)
+### Phase 1 — Stateful headless MCP (**M**) — synchronous core implemented; supervised worker progress/cancellation remains
 
 Implement `lumislice mcp`, stdio lifecycle, the default headless session, model/project/transform/settings/support/slice/estimate/export tools, operation progress/cancellation, and atomic output confirmation.
 

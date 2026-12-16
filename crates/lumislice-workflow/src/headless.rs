@@ -1248,12 +1248,7 @@ mod tests {
             &printer,
             None,
             &settings,
-            crate::project::HollowingSettings {
-                wall_thickness_mm: 2.0,
-                drain: true,
-                drain_diameter_mm: 5.0,
-                infill_density_percent: 30.0,
-            },
+            crate::project::HollowingSettings::default(),
             SupportLevel::Medium,
             SupportStructure::Pillars,
             scene.support_profile(),

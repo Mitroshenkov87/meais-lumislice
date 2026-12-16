@@ -2092,6 +2092,8 @@ mod tests {
             name: "Triangle".into(),
             source: None,
             label_base_mesh: Arc::clone(&mesh),
+            preparation_base_mesh: Arc::clone(&mesh),
+            hollowing_recipe: None,
             mesh,
             labels: Vec::new(),
             transform: Transform {
@@ -2159,6 +2161,8 @@ mod tests {
             name: "Triangle".into(),
             source: None,
             label_base_mesh: Arc::clone(&mesh),
+            preparation_base_mesh: Arc::clone(&mesh),
+            hollowing_recipe: None,
             mesh,
             labels: Vec::new(),
             transform: Transform::default(),

@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/lumislice-cli",
+    "crates/lumislice-control",
     "crates/lumislice-core",
     "crates/lumislice-fileformats",
     "crates/lumislice-gui",
