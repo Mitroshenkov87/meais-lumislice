@@ -22,3 +22,23 @@ Baseline: `origin/wip` (`ec1a1a7`). The wave 7 changes below close every remaini
 - [x] Every collapsible section persists its state, with egui click and preferences round-trip tests (`crates/lumislice-gui/src/layout.rs:105`, `crates/lumislice-gui/src/recent.rs:242`).
 - [x] RU/EN completeness tests cover all new strings (`crates/lumislice-gui/src/i18n.rs:2369`).
 - [x] Three RU before/after pairs are registered in `/workspace/bots/lumislice/shots-m9/manifest.tsv`: `prepare`, `palette`, `shortcuts`.
+
+## Wave 8 independent review
+
+Reviewed 2026-12-17 against the owner spec, using code inspection and live Xvfb runs with `test-models/scorpion-glam/scorpion-glam.stl`. The wave 7 checklist was treated as a claim, not as evidence.
+
+| Spec item | Verdict | Evidence file:line | Fix commit |
+|---|---|---|---|
+| Prepare / Preview / Print top tabs, large icons, titled setting cards | PASS | `crates/lumislice-gui/src/tools.rs:14`, `crates/lumislice-gui/src/app.rs:2800`, `crates/lumislice-gui/src/layout.rs:11`, `crates/lumislice-gui/src/layout.rs:118` | — |
+| CHITUBOX-familiar names and models → orient → supports → hollow → slice → export/print order | PASS | `crates/lumislice-gui/src/i18n.rs:1280`, `crates/lumislice-gui/src/app.rs:3479`, `crates/lumislice-gui/src/tools.rs:376` | — |
+| Blender G/R/S, X/Delete, H, Alt+H, A, 1/3/7, F and Tab operations | PASS | `crates/lumislice-gui/src/tools.rs:282`, `crates/lumislice-gui/src/app.rs:1538`, `crates/lumislice-gui/src/tools.rs:465` | — |
+| Ctrl shortcuts and `?` command search/shortcut map | FIXED: native Linux Ctrl events set `command=true`, which exact modifier matching rejected; `Questionmark+Shift` was also unmatched | `crates/lumislice-gui/src/tools.rs:254`, `crates/lumislice-gui/src/tools.rs:283`, regression test `crates/lumislice-gui/src/tools.rs:504`; live `ru-w8-palette-1280.png` and `ru-w8-shortcuts-1280.png` | `607e274` |
+| Palette and shortcut map list every inventory command with a shortcut field | FIXED: unassigned shortcuts rendered as blank cells and the shortcut map repeated three indistinguishable 90° rotation labels | `crates/lumislice-gui/src/tools.rs:91`, `crates/lumislice-gui/src/tools.rs:238`, `crates/lumislice-gui/src/app.rs:3259`, `crates/lumislice-gui/src/app.rs:8123`, `crates/lumislice-gui/src/app.rs:8191` | `607e274` |
+| Single-key commands are guarded while text has focus; global Ctrl commands remain available | PASS | `crates/lumislice-gui/src/tools.rs:278`, `crates/lumislice-gui/src/app.rs:1696`, `crates/lumislice-gui/src/tools.rs:541` | — |
+| Collapsible panels remember their state | PASS: preferences round-trip and live restart restored Advanced and Transform open | `crates/lumislice-gui/src/layout.rs:53`, `crates/lumislice-gui/src/layout.rs:109`, `crates/lumislice-gui/src/recent.rs:137`, `crates/lumislice-gui/src/app.rs:3426`; `ru-w8-advanced-1280.png` | — |
+| Advanced options collapsed by default; beginner view simple | PASS | `crates/lumislice-gui/src/layout.rs:64`, `crates/lumislice-gui/src/app.rs:3499`; `ru-w8-prepare-1280.png` | — |
+| RU wording and no clipped/overlapping reviewed layout at 1280×720 and 1920×1080 | PASS | `crates/lumislice-gui/src/i18n.rs:1174`, `crates/lumislice-gui/src/i18n.rs:2419`; `ru-w8-prepare-1280.png`, `ru-w8-prepare-1920.png`, `ru-w8-palette-1280.png`, `ru-w8-shortcuts-1280.png` | — |
+| Dark Charcoal remains very dark; MEAIS Lumislice in title/about | PASS | `crates/lumislice-gui/src/theme.rs:3`, `crates/lumislice-gui/src/i18n.rs:2468`, `crates/lumislice-gui/src/app.rs:1247`, `crates/lumislice-gui/src/app.rs:8231` | — |
+| Screenshot harness uses the required scorpion model | FIXED: wave 7 script still defaulted to `assets/cube.stl` | `scripts/shots-m9.sh:10` | `607e274` |
+
+Live screenshots are in `/workspace/bots/lumislice/shots-m9/` and registered in its `manifest.tsv`. The focused routing test run passed 16 tests, including `native_linux_ctrl_and_questionmark_events_route_correctly`.
