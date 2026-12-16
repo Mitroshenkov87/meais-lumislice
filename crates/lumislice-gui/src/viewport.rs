@@ -1,4 +1,4 @@
-use crate::analysis::{FaceHighlight, HighlightMap};
+use crate::analysis::{FaceHighlight, HighlightMap, ThicknessHeatMap};
 use crate::collision::CollisionHighlightMap;
 use crate::measurement::{Measurement, MeasurementValue, SurfaceSample};
 use crate::scene::{ModelId, Scene, SceneModel, SceneSupport, SupportId, SupportOrigin, Transform};
@@ -83,6 +83,7 @@ pub struct ViewportOptions<'a> {
     pub measurement: &'a Measurement,
     pub settings: &'a ViewSettings,
     pub select_base_face: bool,
+    pub thickness_heatmap: &'a Option<Arc<ThicknessHeatMap>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -603,6 +604,7 @@ pub fn show(
             out_of_bounds: out_of_bounds.to_vec(),
             highlights: Arc::clone(highlights),
             collision_highlights: Arc::clone(options.collision_highlights),
+            thickness_heatmap: options.thickness_heatmap.clone(),
             settings: options.settings.clone(),
             orbit: *orbit,
             aspect,
@@ -636,6 +638,7 @@ struct ViewportCallback {
     out_of_bounds: Vec<ModelId>,
     highlights: Arc<HighlightMap>,
     collision_highlights: Arc<CollisionHighlightMap>,
+    thickness_heatmap: Option<Arc<ThicknessHeatMap>>,
     settings: ViewSettings,
     orbit: Orbit,
     aspect: f32,
@@ -680,6 +683,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             &self.out_of_bounds,
             &self.highlights,
             &self.collision_highlights,
+            self.thickness_heatmap.as_deref(),
             &self.settings,
             &camera,
             self.show_supports,
@@ -1603,6 +1607,7 @@ fn build_vertices(
     out_of_bounds: &[ModelId],
     highlights: &HighlightMap,
     collision_highlights: &CollisionHighlightMap,
+    thickness_heatmap: Option<&ThicknessHeatMap>,
     settings: &ViewSettings,
     camera: &Camera,
     show_supports: bool,
@@ -1631,6 +1636,20 @@ fn build_vertices(
                 .and_then(|faces| faces.get(index))
                 .copied()
                 .unwrap_or(false);
+            let face_thickness = thickness_heatmap
+                .filter(|heatmap| heatmap.model_id == model.id)
+                .and_then(|heatmap| heatmap.face_thickness_mm.get(index))
+                .copied()
+                .flatten();
+            if !outside && !colliding {
+                if let (Some(heatmap), Some(values)) = (thickness_heatmap, face_thickness) {
+                    let colors = values.map(|value| {
+                        thickness_color(value, heatmap.threshold_mm, heatmap.maximum_mm)
+                    });
+                    push_render_triangle_with_colors(&mut triangles, camera, *triangle, colors);
+                    continue;
+                }
+            }
             let color = if outside {
                 base_color
             } else if colliding {
@@ -1711,8 +1730,8 @@ fn build_vertices(
         }
     }
     triangles.sort_by(|left, right| right.0.total_cmp(&left.0));
-    for (_, triangle, normal, color) in triangles {
-        for position in triangle {
+    for (_, triangle, normal, colors) in triangles {
+        for (position, color) in triangle.into_iter().zip(colors) {
             vertices.push(Vertex {
                 position,
                 normal,
@@ -1723,7 +1742,21 @@ fn build_vertices(
     vertices
 }
 
-type RenderTriangle = (f32, [[f32; 3]; 3], [f32; 3], [f32; 4]);
+type RenderTriangle = (f32, [[f32; 3]; 3], [f32; 3], [[f32; 4]; 3]);
+
+fn thickness_color(value: f32, threshold: f32, maximum: f32) -> [f32; 4] {
+    let red = [1.0, 0.04, 0.02];
+    let yellow = [1.0, 0.68, 0.04];
+    let blue = [0.04, 0.52, 0.95];
+    let color: [f32; 3] = if value <= threshold {
+        let fraction = (value / threshold.max(0.001)).clamp(0.0, 1.0);
+        std::array::from_fn(|axis| red[axis] + (yellow[axis] - red[axis]) * fraction)
+    } else {
+        let fraction = ((value - threshold) / (maximum - threshold).max(0.001)).clamp(0.0, 1.0);
+        std::array::from_fn(|axis| yellow[axis] + (blue[axis] - yellow[axis]) * fraction)
+    };
+    [color[0], color[1], color[2], 1.0]
+}
 
 fn push_render_triangle(
     triangles: &mut Vec<RenderTriangle>,
@@ -1731,12 +1764,21 @@ fn push_render_triangle(
     triangle: [[f32; 3]; 3],
     color: [f32; 4],
 ) {
+    push_render_triangle_with_colors(triangles, camera, triangle, [color; 3]);
+}
+
+fn push_render_triangle_with_colors(
+    triangles: &mut Vec<RenderTriangle>,
+    camera: &Camera,
+    triangle: [[f32; 3]; 3],
+    colors: [[f32; 4]; 3],
+) {
     let normal = normalize(cross(
         sub(triangle[1], triangle[0]),
         sub(triangle[2], triangle[0]),
     ));
     let center = scale(add(add(triangle[0], triangle[1]), triangle[2]), 1.0 / 3.0);
-    triangles.push((camera.depth(center), triangle, normal, color));
+    triangles.push((camera.depth(center), triangle, normal, colors));
 }
 
 fn push_support_preview(
@@ -2197,6 +2239,7 @@ mod tests {
             &[],
             &HighlightMap::new(),
             &collisions,
+            None,
             &settings,
             &camera,
             false,
@@ -2215,6 +2258,7 @@ mod tests {
             &[],
             &HighlightMap::new(),
             &collisions,
+            None,
             &settings,
             &camera,
             false,
@@ -2222,6 +2266,36 @@ mod tests {
             SupportProfile::default(),
         );
         assert_eq!(vertices.last().unwrap().color, [1.0, 0.12, 0.48, 1.0]);
+
+        let heatmap = ThicknessHeatMap {
+            model_id: 3,
+            threshold_mm: 1.0,
+            maximum_mm: 2.0,
+            face_thickness_mm: vec![Some([0.0, 1.0, 2.0])],
+        };
+        let collisions = CollisionHighlightMap::new();
+        let vertices = build_vertices(
+            [100.0, 80.0],
+            100.0,
+            &models,
+            &[],
+            None,
+            &[],
+            &HighlightMap::new(),
+            &collisions,
+            Some(&heatmap),
+            &settings,
+            &camera,
+            false,
+            None,
+            SupportProfile::default(),
+        );
+        let model_colors = &vertices[vertices.len() - 3..];
+        assert_eq!(model_colors[0].color, thickness_color(0.0, 1.0, 2.0));
+        assert_eq!(model_colors[1].color, thickness_color(1.0, 1.0, 2.0));
+        assert_eq!(model_colors[2].color, thickness_color(2.0, 1.0, 2.0));
+        assert_ne!(model_colors[0].color, model_colors[1].color);
+        assert_ne!(model_colors[1].color, model_colors[2].color);
     }
 
     #[test]

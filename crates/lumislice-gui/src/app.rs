@@ -97,6 +97,7 @@ enum WorkerResult {
         revision: u64,
     },
     ThicknessChecked {
+        id: ModelId,
         report: lumislice_mesh_ops::ThicknessReport,
     },
     Prepared {
@@ -219,6 +220,8 @@ pub struct LumisliceApp {
     thickness_threshold: f32,
     mesh_report: Option<lumislice_mesh_ops::MeshReport>,
     thickness_report: Option<lumislice_mesh_ops::ThicknessReport>,
+    thickness_model: Option<ModelId>,
+    thickness_heatmap: Option<Arc<crate::analysis::ThicknessHeatMap>>,
     collision_report: Option<crate::collision::CollisionReport>,
     collision_highlights: Arc<crate::collision::CollisionHighlightMap>,
     measurement: crate::measurement::Measurement,
@@ -512,6 +515,8 @@ impl LumisliceApp {
             thickness_threshold: 1.0,
             mesh_report: None,
             thickness_report: None,
+            thickness_model: None,
+            thickness_heatmap: None,
             collision_report: None,
             collision_highlights: Arc::new(crate::collision::CollisionHighlightMap::new()),
             measurement: crate::measurement::Measurement::default(),
@@ -831,6 +836,8 @@ impl LumisliceApp {
         self.two_point_start = None;
         self.mesh_report = None;
         self.thickness_report = None;
+        self.thickness_model = None;
+        self.thickness_heatmap = None;
         self.transform_edit_active = false;
         self.out_of_bounds = self
             .scene
@@ -994,6 +1001,8 @@ impl LumisliceApp {
             .scene
             .out_of_bounds_model_ids(self.machine_profile().build_volume_mm());
         self.collision_report = None;
+        self.thickness_model = None;
+        self.thickness_heatmap = None;
         self.collision_highlights = Arc::new(crate::collision::CollisionHighlightMap::new());
         self.measurement.clear();
         self.invalidate_highlights();
@@ -1652,6 +1661,10 @@ impl LumisliceApp {
             return;
         };
         let id = model.id;
+        if operation == Operation::Thickness {
+            self.thickness_model = None;
+            self.thickness_heatmap = None;
+        }
         let mesh = match operation {
             Operation::Hollow => model.preparation_base_mesh.as_ref().clone(),
             Operation::DrainManual if model.hollowing_recipe.is_some() => {
@@ -1745,7 +1758,7 @@ impl LumisliceApp {
                         ..Default::default()
                     },
                 )
-                .map(|report| WorkerResult::ThicknessChecked { report }),
+                .map(|report| WorkerResult::ThicknessChecked { id, report }),
                 Operation::Prepare => engine::prepare_model(
                     &mesh,
                     lumislice_mesh_ops::PrepOptions {
@@ -2502,13 +2515,19 @@ impl LumisliceApp {
                     self.status_is_error = false;
                 }
             }
-            WorkerResult::ThicknessChecked { report } => {
+            WorkerResult::ThicknessChecked { id, report } => {
                 self.status = format!(
                     "{}: {}",
                     self.t(Text::ThicknessDone),
                     report.violation_count
                 );
                 self.status_is_error = false;
+                self.thickness_model = Some(id);
+                self.thickness_heatmap = Some(Arc::new(crate::analysis::ThicknessHeatMap::new(
+                    id,
+                    &report,
+                    self.thickness_threshold,
+                )));
                 self.thickness_report = Some(report);
             }
             WorkerResult::Prepared { id, mesh, report } => {
@@ -5535,6 +5554,28 @@ impl LumisliceApp {
                 report.non_manifold_edge_count
             ));
         }
+        let mut heatmap_enabled = self.thickness_heatmap.is_some();
+        if ui
+            .add_enabled(
+                self.thickness_model.is_some(),
+                egui::Checkbox::new(&mut heatmap_enabled, self.t(Text::ThicknessHeatMap)),
+            )
+            .changed()
+        {
+            self.thickness_heatmap = if heatmap_enabled {
+                self.thickness_model
+                    .zip(self.thickness_report.as_ref())
+                    .map(|(id, report)| {
+                        Arc::new(crate::analysis::ThicknessHeatMap::new(
+                            id,
+                            report,
+                            self.thickness_threshold,
+                        ))
+                    })
+            } else {
+                None
+            };
+        }
         if let Some(report) = &self.thickness_report {
             ui.label(format!(
                 "{}: {}",
@@ -8092,6 +8133,7 @@ impl eframe::App for LumisliceApp {
                             measurement: &self.measurement,
                             settings: &self.view_settings,
                             select_base_face: self.base_face_placement,
+                            thickness_heatmap: &self.thickness_heatmap,
                         },
                     );
                     if self.busy.is_some() {
