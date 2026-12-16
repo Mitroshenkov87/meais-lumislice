@@ -4,7 +4,7 @@ Final integrated result: **90 additional native defaults are implemented**, on t
 
 The counts are enforced by the [all-profile writer/reader and exact-block test](../crates/lumislice-fileformats/src/output.rs) against the 198 [default-format declarations](../crates/lumislice-core/data/output-formats.toml). The [central registry](../crates/lumislice-fileformats/src/output.rs) also includes the declared, implemented `pws`, `qdt`, and `slc` alternates. Alternates do not change the native-default count.
 
-Verification for wave 7: all 175 `lumislice-fileformats` tests passed, including native write/read validation for every one of the 196 implemented defaults and the exact two-CXLINE block assertion. This is local round-trip evidence, not printer-acceptance evidence.
+Verification for wave 8: all 175 `lumislice-fileformats` tests passed, including native write/read validation for every one of the 196 implemented defaults and the exact two-CXLINE block assertion. This is local round-trip evidence, not printer-acceptance evidence.
 
 Custom printer profiles can select a generic implemented writer instead of being fixed to CBDDLP. Machine-bound CWS, GOO, PRZ, ZIP, and CRMASLICE variants still require their built-in machine profiles. QDX/QDT require 4000×8000 pixels, WOW requires 480×854, and FHD requires 1920×1080; incompatible custom geometry is rejected before slicing. The selected writer is stored in the custom profile and the project's printer record.
 
@@ -37,7 +37,7 @@ A vendor-produced `.crmaslice` export and a physical print are still needed to c
 
 Exact printer IDs: `pionext-d158`, `pionext-d160`.
 
-The [PioCreat software center](https://www.piocreat3d.com/software) distributes proprietary slicers, and the CHITUBOX matrix confirms the suffix association. No vendor SDK or complete format specification was found.
+The owner dropped CXLINE implementation on 2026-12-16. The [PioCreat software center](https://www.piocreat3d.com/software) distributes proprietary slicers, and the CHITUBOX matrix confirms the suffix association. No vendor SDK, complete format specification, or known-good D158/D160 sample export is present in the repository.
 
 The most detailed lead is the [CXLINE v2 static map](https://github.com/Mar2ianen/open-halot-one/blob/cc07e05d3cd7b412ef1eceee24f689716d2417f1/docs/cxline-v2-format.md), reconstructed from a vendor DLL. It explicitly lacks sample validation and leaves header byte order, string placement, point types, coordinate units/origin, rasterization, and calibration behavior unresolved. Encrust publishes a different [CXLINE layout and writer claim](https://github.com/vvvlladimir/Encrust/blob/d37a3e59408a6bf86cd1e9258fe176350e651c7a/docs/formats/cxline.md), states that no output has been printed, and conflicts with the static map on primitive byte order and terminal marker (`CXSW3D` versus `CXLINEV2`). These sources are insufficient to choose a writable contract.
 

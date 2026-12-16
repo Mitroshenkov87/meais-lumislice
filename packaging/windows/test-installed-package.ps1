@@ -194,8 +194,8 @@ $Desktop = if ($Scope -eq 'AllUsers') {
 } else {
     [Environment]::GetFolderPath('Desktop')
 }
-$StartShortcut = Join-Path $Programs 'Lumislice\Lumislice.lnk'
-$DesktopShortcut = Join-Path $Desktop 'Lumislice.lnk'
+$StartShortcut = Join-Path $Programs 'MEAIS Lumislice\MEAIS Lumislice.lnk'
+$DesktopShortcut = Join-Path $Desktop 'MEAIS Lumislice.lnk'
 $Shell = New-Object -ComObject WScript.Shell
 
 if ($Scope -eq 'AllUsers') {
