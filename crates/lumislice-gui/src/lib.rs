@@ -20,7 +20,7 @@ pub mod viewport;
 
 pub use lumislice_workflow::{
     calibration, custom_printer, custom_resin, engine, headless, mesh_io, network, orient,
-    print_settings, project, scene,
+    platform, print_settings, project, scene,
 };
 
 #[cfg(test)]
