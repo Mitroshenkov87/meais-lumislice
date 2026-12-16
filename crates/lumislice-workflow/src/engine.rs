@@ -754,6 +754,88 @@ mod tests {
     }
 
     #[test]
+    fn arbitrary_world_split_exports_and_reslices_after_undo_redo() {
+        let printer = small_printer();
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.layer_height_mm = 0.25;
+        let mut scene = Scene::default();
+        let id = scene.add_model(
+            "Cube".into(),
+            None,
+            cube(),
+            [printer.display_mm_x, printer.display_mm_y],
+        );
+        let mut transform = scene.model(id).unwrap().transform;
+        transform.position = [15.0, 15.0, 0.0];
+        transform.rotation_deg[2] = 30.0;
+        transform.scale_percent = [120.0, 80.0, 100.0];
+        scene.set_transform(id, transform).unwrap();
+        let original_volume =
+            lumislice_mesh_ops::to_manifold(&scene.model(id).unwrap().world_mesh())
+                .unwrap()
+                .volume();
+        let parts = lumislice_mesh_ops::split(
+            &scene.model(id).unwrap().world_mesh(),
+            lumislice_mesh_ops::Plane::new([15.0, 15.0, 5.0], [1.0, 1.0, 0.3]),
+        )
+        .unwrap();
+        let positive = parts.positive.clone();
+        for part in [&parts.positive, &parts.negative] {
+            let (lo, hi) = part.bounds();
+            assert!(
+                lo[0] > 0.0 && lo[1] > 0.0,
+                "split part bounds {lo:?}..{hi:?}"
+            );
+        }
+        scene
+            .replace_world_geometry(
+                id,
+                vec![
+                    ("Positive".into(), parts.positive),
+                    ("Negative".into(), parts.negative),
+                ],
+                &[id],
+            )
+            .unwrap();
+        let split_volume: f64 = scene
+            .models()
+            .iter()
+            .map(|model| {
+                lumislice_mesh_ops::to_manifold(&model.world_mesh())
+                    .unwrap()
+                    .volume()
+            })
+            .sum();
+        assert!((split_volume - original_volume).abs() < 0.001);
+        let path =
+            std::env::temp_dir().join(format!("lumislice-world-split-{}.stl", std::process::id()));
+        export_prepared_model(&positive, &path).unwrap();
+        let loaded = crate::mesh_io::load_model(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let expected = lumislice_mesh_ops::to_manifold(&positive).unwrap().volume();
+        let actual = lumislice_mesh_ops::to_manifold(&loaded).unwrap().volume();
+        assert!((expected - actual).abs() < 0.001);
+        let job = slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
+        assert_eq!(job.layers.len(), 40);
+        assert!(job.layers.iter().all(|layer| layer.image.nonzero() > 0));
+        assert!(scene.undo());
+        assert!(scene.redo());
+        let resliced = slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
+        assert_eq!(resliced.layers.len(), job.layers.len());
+        assert_eq!(
+            resliced
+                .layers
+                .iter()
+                .map(|layer| layer.image.nonzero())
+                .collect::<Vec<_>>(),
+            job.layers
+                .iter()
+                .map(|layer| layer.image.nonzero())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn edited_settings_reach_sliced_layers_and_encrypted_export() {
         let printer = small_printer();
         let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);

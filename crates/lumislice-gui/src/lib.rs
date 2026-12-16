@@ -2,6 +2,7 @@ pub mod analysis;
 pub mod app;
 pub mod branding;
 pub mod generation;
+pub mod geometry;
 pub mod i18n;
 pub mod icons;
 pub mod layer_preview;
