@@ -55,8 +55,7 @@ Options:
   --crosslinks            Connect neighboring advanced support trunks
   --list-printers [vendor]
                           List printer vendor, model, and id
-  --format <ctb|ctb-encrypted|cbddlp|pm4u|pm7|pm7m|pwsz|pp1|pp1m>
-                          Output format (default: printer profile or ctb)
+  --format <suffix>        Declared output format (default: printer profile or ctb)
   --encryption-material <path>
                           Optional 52-byte key/IV/layer-seed override for
                           ctb-encrypted; UVtools-compatible derivation is default
@@ -499,18 +498,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Config>, 
                 "--printer" => overrides.printer = Some(value),
                 "--printer-file" => overrides.printer_file = Some(PathBuf::from(value)),
                 "--format" => {
-                    overrides.format = Some(match value.as_str() {
-                        "ctb" => OutputFormat::Ctb,
-                        "ctb-encrypted" => OutputFormat::CtbEncrypted,
-                        "cbddlp" => OutputFormat::Cbddlp,
-                        "pm4u" => OutputFormat::Anycubic("pm4u"),
-                        "pm7" => OutputFormat::Anycubic("pm7"),
-                        "pm7m" => OutputFormat::Anycubic("pm7m"),
-                        "pwsz" => OutputFormat::Anycubic("pwsz"),
-                        "pp1" => OutputFormat::Anycubic("pp1"),
-                        "pp1m" => OutputFormat::Anycubic("pp1m"),
-                        _ => return Err(format!("unsupported format: {value}")),
-                    });
+                    if value.is_empty() {
+                        return Err("--format requires a non-empty output suffix".into());
+                    }
+                    overrides.format = Some(OutputFormat::parse(&value));
                 }
                 "--encryption-material" => {
                     overrides.encryption_material = Some(PathBuf::from(value));
@@ -690,25 +681,11 @@ fn apply_defaults(config: &mut Config, defaults: &PrinterDefaults) {
 }
 
 fn output_format_for_profile(profile: &MachineProfile) -> Result<OutputFormat, String> {
-    match profile.file_format.as_str() {
-        "ctb" => {
-            if profile.encryption_required == Some(true) || profile.format_version >= Some(5) {
-                Ok(OutputFormat::CtbEncrypted)
-            } else {
-                Ok(OutputFormat::Ctb)
-            }
-        }
-        "cbddlp" => Ok(OutputFormat::Cbddlp),
-        "pm4u" => Ok(OutputFormat::Anycubic("pm4u")),
-        "pm7" => Ok(OutputFormat::Anycubic("pm7")),
-        "pm7m" => Ok(OutputFormat::Anycubic("pm7m")),
-        "pwsz" => Ok(OutputFormat::Anycubic("pwsz")),
-        "pp1" => Ok(OutputFormat::Anycubic("pp1")),
-        "pp1m" => Ok(OutputFormat::Anycubic("pp1m")),
-        format => Err(format!(
-            "printer uses .{format} output; its binary Anycubic container is not implemented; choose --format ctb, ctb-encrypted, or cbddlp"
-        )),
-    }
+    let format = OutputFormat::from_profile(profile);
+    format
+        .ensure_supported()
+        .map_err(|error| error.to_string())?;
+    Ok(format)
 }
 
 fn list_printers(vendor: Option<&String>) -> Result<(), Box<dyn Error>> {
@@ -909,6 +886,18 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(configured.format, OutputFormat::Ctb);
+
+        let compatible = parse_args([
+            "in.stl".into(),
+            "out.cbddlp".into(),
+            "--printer".into(),
+            "Elegoo Mars".into(),
+            "--format".into(),
+            "cbddlp".into(),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(compatible.format, OutputFormat::Cbddlp);
     }
 
     #[test]

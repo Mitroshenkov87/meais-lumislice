@@ -48,6 +48,7 @@ pub struct Preferences {
     pub language: crate::i18n::Language,
     pub panels: crate::layout::EditorPanels,
     pub printer_id: Option<String>,
+    pub output_format: Option<String>,
     pub resin_id: Option<String>,
     pub print_settings: Option<crate::print_settings::PrintSettings>,
     pub wall_thickness: f32,
@@ -66,6 +67,7 @@ impl Default for Preferences {
             language: crate::i18n::Language::default(),
             panels: crate::layout::EditorPanels::default(),
             printer_id: None,
+            output_format: None,
             resin_id: None,
             print_settings: None,
             wall_thickness: 2.0,
@@ -238,7 +240,7 @@ mod tests {
         ));
         let printer = lumislice_core::PrinterDatabase::built_in()
             .unwrap()
-            .get("elegoo-mars-3-pro")
+            .get("elegoo-mars")
             .unwrap()
             .clone();
         let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
@@ -258,6 +260,7 @@ mod tests {
                 exact_values_open: true,
             },
             printer_id: Some(printer.id.clone()),
+            output_format: Some("cbddlp".into()),
             resin_id: Some("Custom resin".into()),
             print_settings: Some(settings),
             wall_thickness: 2.4,

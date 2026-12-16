@@ -2,10 +2,12 @@
 
 pub mod estimate;
 pub mod material;
+pub mod output_capability;
 pub mod printer;
 
 pub use estimate::PrintEstimate;
 pub use material::{ResinDatabase, ResinProfile};
+pub use output_capability::{OutputFormatCapability, OutputFormatCatalog};
 pub use printer::{MachineProfile, Printer, PrinterDatabase, PrinterDefaults};
 
 /// A monochrome (8-bit grayscale) layer bitmap. `0` = cured off, `255` = full cure.

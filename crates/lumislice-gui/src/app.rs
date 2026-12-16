@@ -12,7 +12,8 @@ use crate::viewport::SupportSelection;
 use crate::{branding, custom_printer, custom_resin, engine, icons, layout, theme, viewport};
 use eframe::egui::{self, RichText};
 use lumislice_core::{
-    PrintEstimate, PrintJob, Printer, PrinterDatabase, ResinDatabase, ResinProfile,
+    OutputFormatCatalog, PrintEstimate, PrintJob, Printer, PrinterDatabase, ResinDatabase,
+    ResinProfile,
 };
 use lumislice_slice::Mesh;
 use lumislice_supports::{SupportLevel, SupportProfile, SupportStructure};
@@ -128,6 +129,8 @@ pub struct LumisliceApp {
     resins: Vec<ResinProfile>,
     vendors: Vec<String>,
     selected_printer: usize,
+    output_formats: OutputFormatCatalog,
+    selected_output_format: Option<String>,
     plate_mm: [f32; 2],
     selected_resin: Option<usize>,
     selected_vendor: usize,
@@ -210,6 +213,7 @@ impl LumisliceApp {
             .map(crate::recent::load_preferences)
             .unwrap_or_default();
         let database = PrinterDatabase::built_in().map_err(|error| error.to_string())?;
+        let output_formats = OutputFormatCatalog::built_in().map_err(|error| error.to_string())?;
         let mut printers = database.printers().to_vec();
         let custom_profiles_path = custom_printer::profiles_path();
         let custom_profiles = match custom_profiles_path.as_deref() {
@@ -239,6 +243,16 @@ impl LumisliceApp {
                     .position(|printer| printer.id == "elegoo-mars-3-pro")
             })
             .unwrap_or(0);
+        let selected_output_format = preferences.output_format.as_deref().and_then(|suffix| {
+            let printer = &printers[selected_printer];
+            if output_formats.capability(printer).is_none() && suffix != printer.file_format {
+                return None;
+            }
+            let format =
+                crate::output::resolve_output_format(&output_formats, printer, Some(suffix))
+                    .ok()?;
+            (format.extension() != printer.file_format).then(|| suffix.to_owned())
+        });
         let selected_resin = preferences
             .resin_id
             .as_deref()
@@ -336,6 +350,8 @@ impl LumisliceApp {
             resins,
             vendors,
             selected_printer,
+            output_formats,
+            selected_output_format,
             plate_mm,
             selected_resin,
             selected_vendor: 0,
@@ -447,6 +463,7 @@ impl LumisliceApp {
             language: self.language,
             panels: self.panels,
             printer_id: Some(self.printer().id.clone()),
+            output_format: self.selected_output_format.clone(),
             resin_id: self
                 .selected_resin
                 .map(|index| self.resins[index].id.clone()),
@@ -487,7 +504,26 @@ impl LumisliceApp {
         self.printer().machine_profile()
     }
 
+    fn selected_output(&self) -> Result<engine::OutputFormat, String> {
+        crate::output::resolve_output_format(
+            &self.output_formats,
+            self.printer(),
+            self.selected_output_format.as_deref(),
+        )
+    }
+
+    fn validated_output(&self) -> Result<engine::OutputFormat, String> {
+        let format = self.selected_output()?;
+        crate::output::validate_output_format(&self.output_formats, self.printer(), &format)?;
+        Ok(format)
+    }
+
+    fn output_choices(&self) -> Vec<crate::output::OutputFormatChoice> {
+        crate::output::declared_output_formats(&self.output_formats, self.printer())
+    }
+
     fn reload_printer_profile(&mut self) {
+        self.selected_output_format = None;
         let new_plate = [self.printer().display_mm_x, self.printer().display_mm_y];
         if self.plate_mm != new_plate {
             let old_plate = self.plate_mm;
@@ -768,6 +804,7 @@ impl LumisliceApp {
             }
         };
         self.selected_printer = index;
+        self.selected_output_format = None;
         self.plate_mm = [self.printer().display_mm_x, self.printer().display_mm_y];
         self.selected_resin = loaded
             .print_profile
@@ -983,12 +1020,12 @@ impl LumisliceApp {
                 idle && !self.models_for_slicing().is_empty()
                     && !self.slicing_out_of_bounds()
                     && self.print_profile.settings().validate().is_ok()
-                    && engine::OutputFormat::native(self.printer()).is_supported()
+                    && self.validated_output().is_ok()
             }
             Command::Export => {
                 idle && self.job.is_some()
                     && !self.job_is_imported
-                    && engine::OutputFormat::native(self.printer()).is_supported()
+                    && self.validated_output().is_ok()
             }
             Command::ResetView | Command::Exit => true,
         }
@@ -1288,6 +1325,10 @@ impl LumisliceApp {
             self.status_is_error = true;
             return;
         }
+        if let Err(error) = self.validated_output() {
+            self.set_error(error);
+            return;
+        }
         if let Err(error) = self.print_profile.settings().validate() {
             self.set_error(error);
             return;
@@ -1436,16 +1477,13 @@ impl LumisliceApp {
         let Some(job) = self.job.clone() else {
             return;
         };
-        let printer = self.printer().clone();
-        let format = engine::OutputFormat::native(&printer);
-        if !format.is_supported() {
-            self.set_error(format!(
-                "{}: .{}",
-                self.t(Text::NativeWriterMissing),
-                format.extension()
-            ));
-            return;
-        }
+        let format = match self.validated_output() {
+            Ok(format) => format,
+            Err(error) => {
+                self.set_error(error);
+                return;
+            }
+        };
         let file_stem = self
             .scene
             .selected_model()
@@ -1464,11 +1502,14 @@ impl LumisliceApp {
         let Some(path) = path else {
             return;
         };
-        let path = engine::native_export_path(path, &printer);
+        let mut path = path;
+        if path.extension().is_none() {
+            path.set_extension(format.extension());
+        }
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = match engine::export_native(&job, &printer, &path) {
+            let result = match engine::export_with_options(&job, &path, &format, None) {
                 Ok(bytes) => WorkerResult::Exported { bytes, path },
                 Err(error) => WorkerResult::Failed { error },
             };
@@ -1889,8 +1930,10 @@ impl LumisliceApp {
 
     fn command_hint(&self, command: Command, default: Text) -> String {
         if matches!(command, Command::Slice | Command::Export) {
-            let format = engine::OutputFormat::native(self.printer());
-            if !format.is_supported() {
+            let format = self
+                .selected_output()
+                .unwrap_or_else(|_| engine::OutputFormat::native(self.printer()));
+            if self.validated_output().is_err() {
                 return format!(
                     "{}: .{}",
                     self.t(Text::UnsupportedExportHint),
@@ -2528,8 +2571,51 @@ impl LumisliceApp {
         {
             self.open_custom_resin_editor();
         }
-        let format = engine::OutputFormat::native(self.printer());
-        if !format.is_supported() {
+        let choices = self.output_choices();
+        let selected_suffix = self
+            .selected_output_format
+            .as_deref()
+            .unwrap_or(&self.printer().file_format)
+            .to_owned();
+        let mut next_suffix = selected_suffix.clone();
+        let format_label = self.t(Text::OutputFormat);
+        let format_hint = self.t(Text::OutputFormatHint);
+        let unsupported_hint = self.t(Text::NativeWriterMissing);
+        ui.add_enabled_ui(self.busy.is_none(), |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format_label).color(theme::TEXT));
+                egui::ComboBox::from_id_salt("output-format")
+                    .selected_text(selected_suffix.to_ascii_uppercase())
+                    .show_ui(ui, |ui| {
+                        for choice in &choices {
+                            let response = ui.selectable_value(
+                                &mut next_suffix,
+                                choice.suffix.clone(),
+                                RichText::new(choice.suffix.to_ascii_uppercase())
+                                    .color(theme::TEXT),
+                            );
+                            if choice.format.is_supported() {
+                                response.on_hover_text(format_hint);
+                            } else {
+                                response.on_hover_text(format!(
+                                    "{unsupported_hint}: .{}",
+                                    choice.suffix
+                                ));
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(format_hint);
+            });
+        });
+        if next_suffix != selected_suffix {
+            self.selected_output_format =
+                (next_suffix != self.printer().file_format).then_some(next_suffix);
+        }
+        let format = self
+            .selected_output()
+            .unwrap_or_else(|_| engine::OutputFormat::native(self.printer()));
+        if self.validated_output().is_err() {
             ui.label(
                 RichText::new(format!(
                     "{}: .{}",
@@ -3757,13 +3843,15 @@ impl LumisliceApp {
         {
             self.view_mode = ViewMode::Layers;
         }
-        let format = engine::OutputFormat::native(self.printer());
+        let format = self
+            .selected_output()
+            .unwrap_or_else(|_| engine::OutputFormat::native(self.printer()));
         let export_label = format!(
             "{} .{}",
             self.t(Text::Export),
             format.extension().to_ascii_uppercase()
         );
-        let export_hint = if format.is_supported() {
+        let export_hint = if self.validated_output().is_ok() {
             format!("{}\nCtrl+E", self.t(Text::ExportHint))
         } else {
             format!(

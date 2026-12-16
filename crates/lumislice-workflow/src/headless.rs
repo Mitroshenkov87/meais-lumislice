@@ -547,23 +547,10 @@ fn parse_morphology(name: &str, value: &OsString) -> Result<MorphologyOperation,
 }
 
 fn parse_output_format(value: &str) -> Result<engine::OutputFormat, String> {
-    match value {
-        "ctb" => Ok(engine::OutputFormat::Ctb),
-        "ctb-encrypted" => Ok(engine::OutputFormat::CtbEncrypted),
-        "cbddlp" => Ok(engine::OutputFormat::Cbddlp),
-        "pm4u" | "pm7" | "pm7m" | "pwsz" | "pp1" | "pp1m" => {
-            Ok(engine::OutputFormat::Anycubic(match value {
-                "pm4u" => "pm4u",
-                "pm7" => "pm7",
-                "pm7m" => "pm7m",
-                "pwsz" => "pwsz",
-                "pp1" => "pp1",
-                "pp1m" => "pp1m",
-                _ => unreachable!(),
-            }))
-        }
-        _ => Err(format!("unsupported format: {value}")),
+    if value.is_empty() {
+        return Err("--format requires a non-empty output suffix".into());
     }
+    Ok(engine::OutputFormat::parse(value))
 }
 
 pub fn run(config: &Config) -> Result<Report, String> {
@@ -594,8 +581,7 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
             .format
             .clone()
             .unwrap_or_else(|| engine::OutputFormat::native(printer));
-        format
-            .ensure_supported()
+        crate::output::validate_printer_output(printer, &format)
             .map_err(|error| error.to_string())?;
     }
 
@@ -843,7 +829,7 @@ mod tests {
             "--open",
             "cube.obj",
             "--printer",
-            "elegoo-mars-3-pro",
+            "anycubic-photon-mono-4-ultra",
             "--slice",
             "--anti-alias-level",
             "4",
@@ -980,10 +966,18 @@ mod tests {
     }
 
     #[test]
-    fn inspects_exported_layers_without_a_printer_or_slicing_options() {
+    fn compatible_cbddlp_export_can_be_inspected_without_slicing_options() {
         let output = output_path("cbddlp");
-        let mut printer = small_printer();
-        printer.file_format = "cbddlp".into();
+        let mut printer = PrinterDatabase::built_in()
+            .unwrap()
+            .get("elegoo-mars")
+            .unwrap()
+            .clone();
+        printer.resolution_x = 64;
+        printer.resolution_y = 64;
+        printer.display_mm_x = 30.0;
+        printer.display_mm_y = 30.0;
+        printer.build_height_mm = 20.0;
         let export = Config {
             models: vec![cube()],
             inspect: None,
@@ -996,6 +990,7 @@ mod tests {
             export: Some(output.clone()),
             layer_height_mm: Some(0.25),
             drain_diameter_mm: None,
+            format: Some(engine::OutputFormat::Cbddlp),
             ..Config::default()
         };
         run_with_printer(&export, &printer).unwrap();
@@ -1028,6 +1023,35 @@ mod tests {
         assert!(error.contains(".fdg export is unavailable"));
         assert!(error.contains("writer is not implemented"));
         assert!(!error.contains("No such file"));
+    }
+
+    #[test]
+    fn undeclared_and_unregistered_alternates_are_blocked_before_model_loading() {
+        let database = PrinterDatabase::built_in().unwrap();
+        for (printer_id, format, expected) in [
+            (
+                "elegoo-mars-3-pro",
+                engine::OutputFormat::Cbddlp,
+                "not declared",
+            ),
+            (
+                "elegoo-mars-4-ultra",
+                engine::OutputFormat::parse("goo"),
+                "writer is not implemented",
+            ),
+        ] {
+            let config = Config {
+                models: vec![PathBuf::from("/tmp/lumislice-file-that-does-not-exist.stl")],
+                printer: printer_id.into(),
+                slice: true,
+                export: Some(output_path("unused")),
+                format: Some(format),
+                ..Config::default()
+            };
+            let error = run_with_printer(&config, database.get(printer_id).unwrap()).unwrap_err();
+            assert!(error.contains(expected), "{printer_id}: {error}");
+            assert!(!error.contains("No such file"));
+        }
     }
 
     #[test]

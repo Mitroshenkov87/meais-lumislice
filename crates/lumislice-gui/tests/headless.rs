@@ -55,6 +55,41 @@ fn headless_binary_runs_without_a_display_and_returns_success() {
 }
 
 #[test]
+fn headless_binary_exports_a_declared_alternate_format() {
+    let output = output_path();
+    let result = Command::new(env!("CARGO_BIN_EXE_lumislice-gui"))
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .arg("--open")
+        .arg(cube())
+        .args([
+            "--printer",
+            "elegoo-mars",
+            "--lay-flat",
+            "--slice",
+            "--layer-height",
+            "10",
+            "--format",
+            "cbddlp",
+            "--export",
+        ])
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let output = output.with_extension("cbddlp");
+    let inspected = lumislice_fileformats::inspect::read_path(&output).unwrap();
+    std::fs::remove_file(output).unwrap();
+    assert_eq!(inspected.format, "cbddlp");
+    assert_eq!(inspected.job.layers.len(), 1);
+}
+
+#[test]
 fn headless_binary_returns_nonzero_for_unknown_printer() {
     let result = Command::new(env!("CARGO_BIN_EXE_lumislice-gui"))
         .env_remove("DISPLAY")

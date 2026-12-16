@@ -222,6 +222,8 @@ pub enum Text {
     BlurLevelHint,
     Export,
     ExportHint,
+    OutputFormat,
+    OutputFormatHint,
     UnsupportedExportHint,
     About,
     AboutHint,
@@ -562,6 +564,8 @@ impl Text {
         Self::BlurLevelHint,
         Self::Export,
         Self::ExportHint,
+        Self::OutputFormat,
+        Self::OutputFormatHint,
         Self::UnsupportedExportHint,
         Self::About,
         Self::AboutHint,
@@ -925,6 +929,10 @@ impl Text {
             Self::BlurLevelHint => "Радиус размытия изображения слоя в пикселях: от 0 до 16; 0 отключает размытие",
             Self::Export => "Экспорт",
             Self::ExportHint => "Сохранить нарезанные слои в формате выбранного принтера",
+            Self::OutputFormat => "Формат экспорта",
+            Self::OutputFormatHint => {
+                "Основной или совместимый формат файла выбранного принтера"
+            }
             Self::UnsupportedExportHint => "Экспорт в формат выбранного принтера пока не поддерживается",
             Self::About => "О программе",
             Self::AboutHint => "Показать название и версию приложения",
@@ -1284,6 +1292,8 @@ impl Text {
             Self::BlurLevelHint => "Layer image blur radius in pixels: 0 to 16; 0 disables blur",
             Self::Export => "Export",
             Self::ExportHint => "Save sliced layers in the selected printer's format",
+            Self::OutputFormat => "Export format",
+            Self::OutputFormatHint => "Native or compatible format declared by the selected printer",
             Self::UnsupportedExportHint => "Export to the selected printer's format is not supported yet",
             Self::About => "About",
             Self::AboutHint => "Show the application name and version",
