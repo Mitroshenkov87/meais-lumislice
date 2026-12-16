@@ -12,10 +12,18 @@ workspace = true
 [dependencies]
 lumislice-core = { path = "../lumislice-core" }
 lumislice-fileformats = { path = "../lumislice-fileformats" }
+lumislice-gen = { path = "../lumislice-gen" }
+lumislice-gen-protocol = { path = "../lumislice-gen-protocol" }
+lumislice-mesh-ops = { path = "../lumislice-mesh-ops" }
+lumislice-slice = { path = "../lumislice-slice" }
 lumislice-workflow = { path = "../lumislice-workflow" }
 lumislice-supports = { path = "../lumislice-supports" }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

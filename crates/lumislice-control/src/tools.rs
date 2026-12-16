@@ -45,6 +45,51 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         false,
     );
     add(
+        "operation.status",
+        "Operation status",
+        "Read supervised worker state and progress.",
+        json!({"operation_id": string()}),
+        vec!["operation_id"],
+        true,
+        false,
+    );
+    add(
+        "operation.wait",
+        "Wait for operation",
+        "Wait for a supervised worker to finish.",
+        json!({"operation_id": string(), "timeout_ms": integer()}),
+        vec!["operation_id"],
+        true,
+        false,
+    );
+    add(
+        "operation.cancel",
+        "Cancel operation",
+        "Cancel a worker and discard its uncommitted result.",
+        json!({"operation_id": string()}),
+        vec!["operation_id"],
+        false,
+        false,
+    );
+    add(
+        "events.read",
+        "Read events",
+        "Read ordered operation events after a sequence number.",
+        json!({"after_sequence": integer(), "limit": integer()}),
+        vec![],
+        true,
+        false,
+    );
+    add(
+        "audit.read",
+        "Read audit log",
+        "Read the bounded, redacted control audit log.",
+        json!({"after_sequence": integer(), "limit": integer()}),
+        vec![],
+        true,
+        false,
+    );
+    add(
         "project.new",
         "New project",
         "Replace the session with an empty in-memory project.",
@@ -66,7 +111,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         "project.save",
         "Save project",
         "Atomically save the current project path.",
-        json!({}),
+        overwrite_path_properties(),
         vec![],
         false,
         false,
@@ -77,6 +122,15 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         "Atomically save to a new project path.",
         overwrite_path_properties(),
         vec!["path"],
+        false,
+        false,
+    );
+    add(
+        "project.close",
+        "Close project",
+        "Close the project, with explicit approval to discard dirty state.",
+        json!({"discard": boolean(), "confirmation_token": string()}),
+        vec![],
         false,
         false,
     );
@@ -213,7 +267,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         overwrite_path_properties_with_model(),
         vec!["model_id", "path"],
         false,
-        false,
+        true,
     );
     add(
         "scene.arrange",
@@ -231,6 +285,84 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         json!({}),
         vec![],
         true,
+        false,
+    );
+    add(
+        "mesh.analyze",
+        "Analyze mesh",
+        "Analyze topology, bounds and mesh validity.",
+        model_properties(),
+        vec!["model_id"],
+        true,
+        false,
+    );
+    add(
+        "mesh.repair",
+        "Repair mesh",
+        "Repair topology on a supervised worker.",
+        json!({"model_id": integer(), "weld_tolerance_mm": number(), "min_component_triangles": integer()}),
+        vec!["model_id"],
+        false,
+        true,
+    );
+    add(
+        "mesh.prepare",
+        "Prepare mesh",
+        "Repair, orient, scale and optionally hollow a model.",
+        json!({"model_id": integer(), "target_height_mm": number(), "auto_orient": boolean(), "hollow": boolean(), "wall_thickness_mm": number(), "drain_diameter_mm": number()}),
+        vec!["model_id", "target_height_mm"],
+        false,
+        true,
+    );
+    add(
+        "mesh.thickness",
+        "Check wall thickness",
+        "Sample wall thickness on a supervised worker.",
+        json!({"model_id": integer(), "minimum_thickness_mm": number(), "sample_spacing_mm": number(), "max_samples": integer(), "self_epsilon_mm": number()}),
+        vec!["model_id"],
+        true,
+        true,
+    );
+    add(
+        "mesh.hollow",
+        "Hollow mesh",
+        "Hollow with optional infill and automatic drains.",
+        json!({"model_id": integer(), "wall_thickness_mm": number(), "infill_density_percent": number(), "infill_pattern": {"type": "string", "enum": ["three_axis", "bcc", "fcc"]}, "infill_cell_size_mm": number(), "drain": boolean(), "drain_diameter_mm": number()}),
+        vec!["model_id", "wall_thickness_mm"],
+        false,
+        true,
+    );
+    add(
+        "mesh.auto_drain",
+        "Add automatic drains",
+        "Drain enclosed cavities at their lowest points.",
+        json!({"model_id": integer(), "drain_diameter_mm": number()}),
+        vec!["model_id"],
+        false,
+        true,
+    );
+    add(
+        "mesh.add_drain",
+        "Add directed drain",
+        "Subtract an arbitrary directed cylindrical drain.",
+        json!({"model_id": integer(), "center_mm": vector3(), "direction_xyz": vector3(), "diameter_mm": number(), "length_mm": number()}),
+        vec![
+            "model_id",
+            "center_mm",
+            "direction_xyz",
+            "diameter_mm",
+            "length_mm",
+        ],
+        false,
+        true,
+    );
+    add(
+        "mesh.clear_analysis",
+        "Clear mesh analysis",
+        "Clear cached analysis for a model.",
+        model_properties(),
+        vec!["model_id"],
+        false,
         false,
     );
     add(
@@ -279,6 +411,24 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         false,
     );
     add(
+        "printer.import_from_file",
+        "Import printer",
+        "Import a machine profile from a supported sliced file.",
+        path_properties(),
+        vec!["path"],
+        false,
+        false,
+    );
+    add(
+        "printer.save_custom",
+        "Save custom printer",
+        "Validate and persist a custom printer profile.",
+        json!({"profile": {"type": "object"}, "overwrite": boolean(), "store_path": string()}),
+        vec!["profile"],
+        false,
+        false,
+    );
+    add(
         "printer.select",
         "Select printer",
         "Select a built-in printer by ID.",
@@ -302,6 +452,76 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         "Select a built-in resin by ID.",
         json!({"resin_id": string()}),
         vec!["resin_id"],
+        false,
+        false,
+    );
+    add(
+        "resin.save_custom",
+        "Save custom resin",
+        "Validate and persist a complete custom resin profile.",
+        json!({"profile": {"type": "object"}, "overwrite": boolean(), "store_path": string()}),
+        vec!["profile"],
+        false,
+        false,
+    );
+    add(
+        "resin.delete_custom",
+        "Delete custom resin",
+        "Delete a custom resin after explicit confirmation.",
+        json!({"resin_id": string(), "confirm": boolean(), "store_path": string(), "confirmation_token": string()}),
+        vec!["resin_id"],
+        false,
+        false,
+    );
+    add(
+        "printer.discover",
+        "Discover printers",
+        "Discover declared local-network printer interfaces.",
+        json!({"address": string(), "port": integer(), "timeout_ms": integer()}),
+        vec!["address", "port"],
+        true,
+        false,
+    );
+    add(
+        "printer.network_status",
+        "Printer network status",
+        "Read status from a declared HTTP JSON v1 printer.",
+        json!({"printer_id": string(), "name": string(), "address": string(), "port": integer()}),
+        vec!["printer_id", "name", "address", "port"],
+        true,
+        false,
+    );
+    add(
+        "printer.send",
+        "Upload job to printer",
+        "Upload only the confirmed hash-matched bytes to a declared printer.",
+        json!({"printer_id": string(), "name": string(), "address": string(), "port": integer(), "path": string(), "expected_sha256": string(), "confirmation_token": string()}),
+        vec![
+            "printer_id",
+            "name",
+            "address",
+            "port",
+            "path",
+            "expected_sha256",
+        ],
+        false,
+        false,
+    );
+    add(
+        "supports.get_settings",
+        "Get support settings",
+        "Read the complete support generation profile.",
+        json!({}),
+        vec![],
+        true,
+        false,
+    );
+    add(
+        "supports.set_settings",
+        "Set support settings",
+        "Replace and validate the complete support generation profile.",
+        json!({"settings": {"type": "object"}}),
+        vec!["settings"],
         false,
         false,
     );
@@ -369,6 +589,120 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         true,
     );
     add(
+        "job.inspect_file",
+        "Inspect sliced file",
+        "Open a supported sliced file as the current job.",
+        path_properties(),
+        vec!["path"],
+        false,
+        false,
+    );
+    add(
+        "calibration.generate",
+        "Generate exposure calibration",
+        "Slice and write exposure tests on a supervised worker.",
+        json!({"output_dir": string(), "config": {"type": "object"}, "overwrite": boolean()}),
+        vec!["output_dir", "config"],
+        false,
+        true,
+    );
+    add(
+        "layer.list",
+        "List layers",
+        "List layer numbers, Z values, dimensions and coverage.",
+        json!({}),
+        vec![],
+        true,
+        false,
+    );
+    add(
+        "layer.get",
+        "Get layer",
+        "Read layer metadata and optionally decoded grayscale pixels.",
+        json!({"layer": integer(), "include_pixels": boolean()}),
+        vec!["layer"],
+        true,
+        false,
+    );
+    add(
+        "layer.render",
+        "Render layer",
+        "Return decoded row-major grayscale pixels and metadata.",
+        json!({"layer": integer()}),
+        vec!["layer"],
+        true,
+        false,
+    );
+    add(
+        "layer.get_params",
+        "Get layer parameters",
+        "Read exposure and motion parameters for one layer.",
+        json!({"layer": integer()}),
+        vec!["layer"],
+        true,
+        false,
+    );
+    add(
+        "layer.set_params",
+        "Set layer parameters",
+        "Set per-layer exposure and light PWM.",
+        json!({"layer": integer(), "exposure_s": number(), "light_pwm": integer(), "expected_job_revision": integer()}),
+        vec!["layer"],
+        false,
+        false,
+    );
+    add(
+        "layer.analyze",
+        "Analyze layers",
+        "Detect islands, resin traps, empty layers and build-area edges.",
+        json!({"minimum_area_px": integer(), "maximum_issues": integer()}),
+        vec![],
+        true,
+        false,
+    );
+    add(
+        "layer.list_issues",
+        "List layer issues",
+        "Read the latest layer issue report.",
+        json!({}),
+        vec![],
+        true,
+        false,
+    );
+    add(
+        "layer.edit",
+        "Edit layer pixels",
+        "Apply an additive, subtractive or replacement polyline stroke.",
+        json!({"from_layer": integer(), "to_layer": integer(), "operation": {"type": "string", "enum": ["add", "subtract", "replace"]}, "gray": integer(), "radius_px": integer(), "points_xy_px": {"type": "array", "items": {"type": "array", "items": integer(), "minItems": 2, "maxItems": 2}}, "expected_job_revision": integer()}),
+        vec![
+            "from_layer",
+            "to_layer",
+            "operation",
+            "radius_px",
+            "points_xy_px",
+        ],
+        false,
+        false,
+    );
+    add(
+        "layer.import_png",
+        "Import layer PNGs",
+        "Replace an inclusive layer range with resolution-matched grayscale PNGs.",
+        json!({"from_layer": integer(), "to_layer": integer(), "paths": {"type": "array", "items": string()}, "expected_job_revision": integer()}),
+        vec!["from_layer", "to_layer", "paths"],
+        false,
+        false,
+    );
+    add(
+        "layer.export_png",
+        "Export layer PNGs",
+        "Atomically write an inclusive layer range as grayscale PNGs.",
+        json!({"from_layer": integer(), "to_layer": integer(), "folder": string(), "overwrite": boolean(), "expected_job_revision": integer()}),
+        vec!["from_layer", "to_layer", "folder"],
+        false,
+        false,
+    );
+    add(
         "job.get_state",
         "Get job state",
         "Read current job format, layers, Z range and estimate.",
@@ -395,7 +729,192 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         false,
         true,
     );
+    add(
+        "generation.from_photo",
+        "Generate model from photo",
+        "Run the installed reconstruction sidecar and validate its STL artifact.",
+        json!({"path": string(), "model_path": string(), "backend": {"type": "string", "enum": ["configured", "mock"]}, "seed": integer(), "mock_delay_ms": integer(), "mock_scenario": string(), "prepare": {"type": "object"}}),
+        vec!["path", "model_path"],
+        false,
+        true,
+    );
+    add(
+        "generation.from_text",
+        "Generate model from text",
+        "Report availability of the configured text-to-model pipeline.",
+        json!({"prompt": string(), "seed": integer(), "backend": string(), "prepare": {"type": "object"}}),
+        vec!["prompt"],
+        false,
+        true,
+    );
+    add(
+        "generation.status",
+        "Generation status",
+        "Read progress and terminal state for a generation operation.",
+        json!({"operation_id": string()}),
+        vec!["operation_id"],
+        true,
+        false,
+    );
+    add(
+        "generation.cancel",
+        "Cancel generation",
+        "Cancel the generation sidecar process tree.",
+        json!({"operation_id": string()}),
+        vec!["operation_id"],
+        false,
+        false,
+    );
+    add(
+        "generation.retry",
+        "Retry generation",
+        "Retry a previous generation request with a new operation ID.",
+        json!({"operation_id": string()}),
+        vec!["operation_id"],
+        false,
+        true,
+    );
+    add(
+        "generation.list_models",
+        "List generation models",
+        "Report model-catalog availability and required revisions.",
+        json!({}),
+        vec![],
+        true,
+        false,
+    );
+    add(
+        "generation.download_model",
+        "Download generation model",
+        "Report model-installation availability; installation requires confirmation.",
+        json!({"model_id": string(), "confirmation_token": string()}),
+        vec!["model_id"],
+        false,
+        true,
+    );
+    add(
+        "generation.insert_artifact",
+        "Insert generation artifact",
+        "Import a validated generated artifact as one undoable scene model.",
+        json!({"path": string(), "auto_orient": boolean(), "lay_flat": boolean()}),
+        vec!["path"],
+        false,
+        false,
+    );
+    add(
+        "gui.get_state",
+        "Get GUI state",
+        "Read the running GUI workspace, scene, job and camera.",
+        json!({}),
+        vec![],
+        true,
+        false,
+    );
+    add(
+        "gui.screenshot",
+        "Capture GUI screenshot",
+        "Capture only the running Lumislice application window.",
+        json!({}),
+        vec![],
+        true,
+        false,
+    );
+    add(
+        "gui.set_tab",
+        "Set GUI workspace",
+        "Select Prepare, Preview or Print.",
+        json!({"tab": {"type": "string", "enum": ["prepare", "preview", "print"]}}),
+        vec!["tab"],
+        false,
+        false,
+    );
+    add(
+        "gui.set_view",
+        "Set GUI view",
+        "Select model or layer view.",
+        json!({"view": {"type": "string", "enum": ["model", "layers", "prepare", "preview"]}}),
+        vec!["view"],
+        false,
+        false,
+    );
+    add(
+        "gui.set_camera",
+        "Set GUI camera",
+        "Set orbit yaw, pitch, zoom and pan.",
+        json!({"yaw": number(), "pitch": number(), "zoom": number(), "pan_mm": vector3()}),
+        vec![],
+        false,
+        false,
+    );
+    add(
+        "gui.focus_model",
+        "Focus model",
+        "Select and center a model in the GUI viewport.",
+        model_properties(),
+        vec!["model_id"],
+        false,
+        false,
+    );
+    add(
+        "gui.focus_layer",
+        "Focus layer",
+        "Show a layer in the GUI Preview workspace.",
+        json!({"layer": integer()}),
+        vec!["layer"],
+        false,
+        false,
+    );
+    add(
+        "gui.show_notification",
+        "Show GUI notification",
+        "Show agent activity in the GUI status bar.",
+        json!({"message": string()}),
+        vec!["message"],
+        false,
+        false,
+    );
     tools
+}
+
+pub fn gui_tool_specs() -> Vec<ToolSpec> {
+    tool_specs()
+        .into_iter()
+        .filter(|tool| {
+            matches!(
+                tool.name,
+                "session.info"
+                    | "session.capabilities"
+                    | "project.get_state"
+                    | "project.undo"
+                    | "project.redo"
+                    | "events.read"
+                    | "operation.status"
+                    | "operation.wait"
+                    | "operation.cancel"
+                    | "model.list"
+                    | "model.select"
+                    | "model.transform"
+                    | "model.mirror"
+                    | "model.rotate_90"
+                    | "model.lay_on_plate"
+                    | "model.auto_orient"
+                    | "model.fit_to_plate"
+                    | "scene.arrange"
+                    | "scene.bounds"
+                    | "job.slice"
+                    | "job.get_state"
+                    | "job.estimate"
+                    | "gui.get_state"
+                    | "gui.screenshot"
+                    | "gui.set_tab"
+                    | "gui.set_view"
+                    | "gui.set_camera"
+                    | "gui.focus_model"
+                    | "gui.focus_layer"
+                    | "gui.show_notification"
+            )
+        })
+        .collect()
 }
 
 fn spec(
@@ -408,6 +927,12 @@ fn spec(
     long_running: bool,
 ) -> ToolSpec {
     properties["expected_revision"] = json!({"type": "integer", "minimum": 0});
+    if properties.get("overwrite").is_some() {
+        properties["confirmation_token"] = string();
+    }
+    if long_running {
+        properties["timeout_ms"] = json!({"type": "integer", "minimum": 1, "maximum": 3600000});
+    }
     ToolSpec {
         name,
         title,
@@ -470,4 +995,8 @@ fn overwrite_path_properties_with_model() -> Value {
 }
 fn support_position_properties() -> Value {
     json!({"model_id": integer(), "position_mm": vector3(), "level": string()})
+}
+
+pub fn cli_operation_names() -> Vec<&'static str> {
+    tool_specs().into_iter().map(|tool| tool.name).collect()
 }

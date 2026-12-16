@@ -26,6 +26,10 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    let agent = startup::agent_options(args.clone()).unwrap_or_else(|error| {
+        eprintln!("Lumislice: {error}");
+        std::process::exit(2);
+    });
     let initial_model = startup::initial_model(args, std::env::var_os("LUMISLICE_OPEN"))
         .unwrap_or_else(|error| {
             eprintln!("Lumislice: {error}");
@@ -47,7 +51,11 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             theme::apply(&cc.egui_ctx);
-            match app::LumisliceApp::new(cc, initial_model) {
+            match app::LumisliceApp::new(
+                cc,
+                initial_model,
+                agent.endpoint.map(|endpoint| (endpoint, agent.read_only)),
+            ) {
                 Ok(app) => Ok(Box::new(app)),
                 Err(error) => {
                     Err(std::io::Error::new(std::io::ErrorKind::InvalidData, error).into())

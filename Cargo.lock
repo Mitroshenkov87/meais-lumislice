@@ -2739,12 +2739,18 @@ dependencies = [
 name = "lumislice-control"
 version = "10.11.0"
 dependencies = [
+ "libc",
  "lumislice-core",
  "lumislice-fileformats",
+ "lumislice-gen",
+ "lumislice-gen-protocol",
+ "lumislice-mesh-ops",
+ "lumislice-slice",
  "lumislice-supports",
  "lumislice-workflow",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 
@@ -2801,11 +2807,13 @@ dependencies = [
 name = "lumislice-gui"
 version = "10.11.0"
 dependencies = [
+ "base64 0.22.1",
  "bytemuck",
  "eframe",
  "egui-wgpu",
  "image",
  "libc",
+ "lumislice-control",
  "lumislice-core",
  "lumislice-fileformats",
  "lumislice-gen",
