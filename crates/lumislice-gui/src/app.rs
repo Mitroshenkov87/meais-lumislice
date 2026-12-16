@@ -1663,7 +1663,7 @@ impl LumisliceApp {
         layout::menu_bar().show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.label(
-                    RichText::new("Lumislice")
+                    RichText::new("MEAIS Lumislice")
                         .size(18.0)
                         .color(theme::TEXT)
                         .strong(),
