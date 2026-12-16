@@ -46,10 +46,10 @@ pub struct ViewSettings {
 impl Default for ViewSettings {
     fn default() -> Self {
         Self {
-            background_color: [0x24, 0x24, 0x29],
-            platform_color: [0x24, 0x24, 0x29],
-            grid_color: [0x40, 0x45, 0x4D],
-            model_color: [0x80, 0x87, 0x94],
+            background_color: [0x1A, 0x0F, 0x22],
+            platform_color: [0x1A, 0x09, 0x21],
+            grid_color: [0x4D, 0x21, 0x57],
+            model_color: [0x7A, 0x45, 0xA8],
             show_grid: true,
             grid_spacing_mm: 10.0,
             light_direction: [0.35, 0.55, 0.9],
@@ -854,7 +854,7 @@ fn paint_support_markers(
             theme::TEXT
         } else {
             match marker.origin {
-                SupportOrigin::Auto => theme::ACCENT,
+                SupportOrigin::Auto => theme::PURPLE_LIGHT,
                 SupportOrigin::Manual => theme::MUTED,
             }
         };
@@ -862,7 +862,7 @@ fn paint_support_markers(
         painter.circle_stroke(
             marker.position,
             if is_selected { 9.0 } else { 6.0 },
-            egui::Stroke::new(1.0, theme::ACCENT_DARK),
+            egui::Stroke::new(1.0, theme::PURPLE_DARK),
         );
     }
 }
@@ -1075,7 +1075,7 @@ fn paint_gizmo(painter: &egui::Painter, gizmo: &GizmoGeometry, mode: GizmoMode, 
             3.0,
             egui::Stroke::new(
                 1.0,
-                egui::Color32::from_rgba_unmultiplied(0xE8, 0xE9, 0xEB, 160),
+                egui::Color32::from_rgba_unmultiplied(0xF1, 0xEA, 0xDC, 160),
             ),
         );
     }
@@ -1085,12 +1085,12 @@ fn paint_gizmo(painter: &egui::Painter, gizmo: &GizmoGeometry, mode: GizmoMode, 
             painter.rect_filled(
                 rect,
                 1.0,
-                egui::Color32::from_rgba_unmultiplied(0xE8, 0xE9, 0xEB, 150),
+                egui::Color32::from_rgba_unmultiplied(0xF1, 0xEA, 0xDC, 150),
             );
             painter.rect_stroke(
                 rect,
                 1.0,
-                egui::Stroke::new(1.0, theme::ACCENT),
+                egui::Stroke::new(1.0, theme::PURPLE_LIGHT),
                 egui::StrokeKind::Inside,
             );
         }
@@ -1408,7 +1408,7 @@ fn paint_measurement(
 ) {
     for sample in measurement.samples() {
         if let Some(position) = camera.project(rect, sample.position) {
-            painter.circle_filled(position, 4.0, theme::ACCENT);
+            painter.circle_filled(position, 4.0, theme::GOLD);
             painter.circle_stroke(position, 7.0, egui::Stroke::new(1.0, theme::TEXT));
         }
     }
@@ -1431,7 +1431,7 @@ fn paint_measurement(
         .and_then(|(start, end)| {
             let start = camera.project(rect, start)?;
             let end = camera.project(rect, end)?;
-            painter.line_segment([start, end], egui::Stroke::new(2.0, theme::ACCENT));
+            painter.line_segment([start, end], egui::Stroke::new(2.0, theme::GOLD));
             Some((start + end.to_vec2()) * 0.5)
         })
         .or_else(|| {
@@ -1446,7 +1446,7 @@ fn paint_measurement(
             egui::Align2::CENTER_BOTTOM,
             label,
             egui::FontId::proportional(12.0),
-            theme::ACCENT,
+            theme::GOLD,
         );
     }
 }
@@ -1506,7 +1506,7 @@ fn push_build_volume(
             *start,
             end,
             line_width * 1.6,
-            [0.78, 0.64, 0.30, 1.0],
+            [0.58, 0.32, 0.68, 1.0],
         );
         let top = [start[0], start[1], height];
         push_world_line(
@@ -1514,14 +1514,14 @@ fn push_build_volume(
             *start,
             top,
             line_width * 1.4,
-            [0.34, 0.36, 0.40, 1.0],
+            [0.42, 0.24, 0.52, 1.0],
         );
         push_world_line(
             vertices,
             top,
             [end[0], end[1], height],
             line_width * 1.4,
-            [0.34, 0.36, 0.40, 1.0],
+            [0.42, 0.24, 0.52, 1.0],
         );
     }
     let marker = 10.0_f32.min(plate[0] * 0.2).min(plate[1] * 0.2);
@@ -1607,7 +1607,7 @@ fn build_vertices(
         } else if active == Some(model.id) {
             lighten(model_color)
         } else if selected.contains(&model.id) {
-            [0.78, 0.64, 0.30, 1.0]
+            [0.64, 0.42, 0.82, 1.0]
         } else {
             model_color
         };
@@ -1672,8 +1672,8 @@ fn build_vertices(
                         [0.90, 0.86, 0.80, 1.0]
                     } else {
                         match support.origin {
-                            SupportOrigin::Auto => [0.60, 0.48, 0.24, 1.0],
-                            SupportOrigin::Manual => [0.58, 0.60, 0.64, 1.0],
+                            SupportOrigin::Auto => [0.56, 0.30, 0.78, 1.0],
+                            SupportOrigin::Manual => [0.65, 0.52, 0.72, 1.0],
                         }
                     };
                     push_support_preview(

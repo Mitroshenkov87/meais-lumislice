@@ -939,7 +939,7 @@ impl ModelManager {
                         if self.reducer.catalog.state == CatalogState::Failed {
                             egui::Color32::LIGHT_RED
                         } else {
-                            theme::ACCENT
+                            theme::GOLD
                         },
                     ),
                 );
@@ -1004,7 +1004,7 @@ impl ModelManager {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(model.name).color(theme::TEXT).strong());
                 if model.optional {
-                    ui.label(RichText::new(Text::OptionalPack.get(language)).color(theme::ACCENT));
+                    ui.label(RichText::new(Text::OptionalPack.get(language)).color(theme::GOLD));
                 }
                 ui.label(
                     RichText::new(model_state_text(status.state, language)).color(theme::MUTED),

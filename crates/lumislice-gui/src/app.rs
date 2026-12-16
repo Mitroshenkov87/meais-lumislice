@@ -3286,7 +3286,7 @@ impl LumisliceApp {
                         .map(|model| model.name.as_str())
                         .unwrap_or("—")
                 ))
-                .color(theme::ACCENT),
+                .color(theme::GOLD),
             );
         }
         let can_edit = has_active && self.busy.is_none();
@@ -6066,7 +6066,7 @@ impl LumisliceApp {
                 egui::Align2::CENTER_TOP,
                 self.t(Text::LayerReferenceMissing),
                 egui::FontId::proportional(13.0),
-                theme::ACCENT,
+                theme::GOLD,
             );
         }
         if let (Some(pointer), Some(pixel)) = (pointer, pixel) {
@@ -6364,7 +6364,7 @@ impl LumisliceApp {
         painter.rect_stroke(
             magnifier,
             2.0,
-            egui::Stroke::new(1.0, theme::ACCENT),
+            egui::Stroke::new(1.0, theme::GOLD),
             egui::StrokeKind::Outside,
         );
     }

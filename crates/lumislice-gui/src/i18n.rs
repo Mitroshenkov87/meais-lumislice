@@ -1113,7 +1113,7 @@ impl Text {
             Self::LightingIntensity => "Интенсивность света",
             Self::ResetViewportSettings => "Сбросить настройки 3D-вида",
             Self::ResetViewportSettingsHint => {
-                "Восстановить исходные цвета, сетку и освещение темы «Тёмный уголь»"
+                "Восстановить исходные цвета, сетку и освещение темы Маракуя"
             }
             Self::BestOrientation => "Автоориентация",
             Self::BestOrientationHint => "Уменьшить площадь нависаний и необходимое число поддержек",
@@ -1658,7 +1658,7 @@ impl Text {
             Self::LightingIntensity => "Lighting intensity",
             Self::ResetViewportSettings => "Reset viewport settings",
             Self::ResetViewportSettingsHint => {
-                "Restore the default Dark Charcoal viewport colors, grid and lighting"
+                "Restore the default Passion Fruit viewport colors, grid and lighting"
             }
             Self::BestOrientation => "Auto-orient",
             Self::BestOrientationHint => "Reduce overhang area and the number of supports required",
