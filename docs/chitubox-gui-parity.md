@@ -6,8 +6,10 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 
 ## Guided desktop workflow
 
-| Check | CHITUBOX workflow | Lumislice GUI location | Status and concrete gap |
+| Check | CHITUBOX workflow | Lumislice GUI location | GUI implementation |
 | --- | --- | --- | --- |
+
+**Checklist totals: 59 done, 0 partial, 0 gap.** Native printer output is implemented for 184 of 198 profiles; the 12 CRMASLICE and 2 CXLINE profiles remain explicitly blocked as documented in `format-writer-limitations.md`.
 | [x] | Open a model | **Models → Добавить модель / Add model**, File menu, or drag and drop | STL, OBJ, 3MF and GLB import; sliced printer files open in the layer viewer. |
 | [x] | Create a model from a photo or prompt | **Models → Создать модель / Create model** | Mock photo/text generation, progress, cancellation, retry, model download management and one undoable scene insertion. Real backends require their separately packaged sidecars and weights. |
 | [x] | Manage several models | **Models** list and 3D viewport | Add, select, duplicate, delete, undo and redo; all models or the active model can be sliced. |
@@ -19,11 +21,11 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Manual orientation and lay-flat placement | Rotation gizmo, exact rotation fields, 90° actions and **Положить на плиту** | Direct selection of a model face as the base plane is a remaining refinement. |
 | [x] | Fit a model to the build plate | Transform toolbar / **Вписать в платформу** | Uniform scaling, centering and Z drop. |
 | [x] | Out-of-bounds feedback | 3D viewport and Slice action | Out-of-bounds models are highlighted and slicing is blocked until corrected. |
-| [~] | Multi-selection editing | Models list | One active model is editable; CHITUBOX multi-selection transforms are not provided. |
-| [ ] | Split, cut and Boolean model operations | No corresponding GUI control | Geometry operations are absent. |
-| [ ] | Tags and text labels on models | No corresponding GUI control | Authoring and mesh embossing are absent. |
+| [x] | Multi-selection editing | Models list and viewport | Ctrl/Shift selection, group gizmo and numeric move/rotate/scale/mirror, duplicate/delete, support following, selection persistence and atomic undo/redo. |
+| [x] | Split, cut and Boolean model operations | **Дополнительно → Подготовка к печати → Геометрия** | Undoable world-space union, difference, intersection, arbitrary-plane cut and two-sided split with manifold validation and support reporting. |
+| [x] | Tags and text labels on models | **Дополнительно → Метки и текст** | Persistent tags and Cyrillic-capable embossed/engraved labels with face placement, size/depth/rotation controls, slicing/export and undo. |
 | [x] | Automatic repair and analysis | **Дополнительно → Подготовка к печати → Анализ сетки / Подготовить к печати** | Deterministic tolerant weld, cleanup, bounded-hole filling, manifold validation, orientation, scaling and reports. |
-| [~] | Advanced repair choices | Preparation section | One deterministic repair route is exposed; separate intersection, shell, coating and sharp-triangle tools are absent. |
+| [x] | Advanced repair choices | **Подготовка к печати → Расширенная подготовка сетки** | Self-intersection markers, shell extraction/selection, coating, sharp-triangle detection/removal, validation reports and undoable edits. |
 | [x] | Wall-thickness inspection | **Подготовка к печати → Проверка толщины стенок** | Sampled minimum, violation count and world-space markers. A continuous viewport heat map is a remaining refinement. |
 | [x] | Hollowing | **Дополнительно → Создание полости** | Required label is **Создание полости**; wall width, optional infill and automatic drains are applied through the mesh engine. |
 | [x] | Automatic drains | **Создание полости → Дренажные отверстия** | Automatic cavity-lowest-point drains and sealed-cavity verification. |
@@ -33,8 +35,8 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Automatic supports | Toolbar or **Дополнительно → Поддержки → Авто-поддержки** | Overhang/island detection, Light/Medium/Heavy profiles and explicit spacing. |
 | [x] | Manual supports | **Поддержки → Ручные поддержки**, then viewport | Click to add/delete, drag to move, automatic supports preserved. |
 | [x] | Advanced support structures | **Поддержки → Структура поддержек / Перекрёстные связи** | Pillars, branches, trees, model avoidance and crosslinks; projects retain the selection. |
-| [~] | Full CHITUBOX support parameter editor | Supports section | Contact/pillar diameters, tip geometry, raft, density and per-contact advanced values are not all editable in the GUI. |
-| [~] | Freehand, contour, two-point and symmetrical supports | Supports section | Contact-point editing and generated branches exist; region painting and symmetry are absent. |
+| [x] | Full CHITUBOX support parameter editor | **Поддержки → Параметры поддержек** | Global and selected-contact overrides for contact/tip/pillar/raft, density/spacing, overhang, branches, clearance and crosslinks; geometry, projects and preferences update together. |
+| [x] | Freehand, contour, two-point and symmetrical supports | **Поддержки → Режим редактирования** | Spaced freehand strokes, contour regions, arbitrary two-point links and X/Y symmetry with deduplication and atomic undo/redo. |
 | [x] | Overhang and component-island preview | **Анализ модели** | Overhang, component-island and suction highlighting. General per-layer island/pixel editing is absent. |
 | [x] | Printer selection | **Принтер** combo or Printer menu | 198 built-in profiles, vendor filtering and build-volume information. |
 | [x] | Custom printer profile | **Свой принтер** dialog | Persistent name, build volume, resolution and pixel size; output is CBDDLP. |
@@ -45,31 +47,31 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Anti-aliasing and blur | Print settings section | AA level and blur radius feed slicing/export; CBDDLP writer restrictions are reported. |
 | [x] | Rest-time and two-stage motion | Print settings section | Light-off, rest-before/after-lift, second lift/retract heights and speeds, and separate normal/bottom motion are editable and exported where the selected writer supports them. |
 | [x] | Compensation/morphology | **Настройки печати → Компенсация XY / Морфология** | Signed XY compensation and none/erode/dilate with pixel radius affect sliced layers and estimates; settings persist in projects and custom resins. |
-| [~] | Variable-layer and multi-parameter slicing | **Настройки печати → Переменная высота слоёв / Изменения слоёв** | Height changes from a chosen layer and per-layer exposure/PWM edits are available. Per-model and cross-section-area parameter jobs remain absent. |
-| [~] | Light PWM and grayscale range | Print settings section and per-layer editor | Normal, bottom and per-layer PWM are implemented; min/mid/max gray and display correction are absent. |
-| [ ] | Custom printer mask | No corresponding GUI control | Mask authoring is absent. |
+| [x] | Variable-layer and multi-parameter slicing | **Настройки печати → Переменная высота слоёв / Задания с разными параметрами** | Per-model height/exposure/PWM overrides, conflict-job planning and export, per-layer edits and cross-section-area adaptive schedules. |
+| [x] | Light PWM and grayscale range | **Настройки печати → Диапазон серого** | Normal, bottom and per-layer PWM plus min/mid/max gray and display correction applied to exported pixels and persisted in profiles/projects. |
+| [x] | Custom printer mask | **Свой принтер → Маска принтера** | Exact-resolution PNG import, paint/erase/invert/reset/preview and calibrated mask multiplication during slicing, with persistence. |
 | [x] | Slice | Main **Нарезать** action or Slice/export section | Existing parallel slicer; active-model/all-models scope. |
 | [x] | Shared headless and CLI workflow | GUI `--headless` and `lumislice-cli` | Both use `lumislice-workflow` for model/project import, preparation, custom resins, advanced print settings, slicing and native export. |
 | [x] | Layer preview | **Просмотр слоёв**, viewport mode and vertical slider | Decoded layer image, layer number/Z, plain-language explanation and 3D position inset. |
-| [~] | Layer image tools | Layer preview | Magnifier, numeric zoom, grayscale inspection, parity difference and pixel editing are absent. |
-| [x] | Open sliced printer files | **Добавить модель** file filter | CTB v4/v5, CBDDLP, PM4U/PM7/PM7M/PWSZ/PP1/PP1M inspection. |
-| [x] | Export native printer file | Main Slice then **Экспорт .FORMAT** | CTB v4/v5, CBDDLP, PM4U, PM7, PM7M, PWSZ, PP1 and PP1M writers. |
-| [~] | Every profile declares its export capability | Printer selection, Slice and Export hover text | Supported native writers are listed above. Other profile formats are blocked before slicing with the required extension in the message; alternate-format selection is absent. |
+| [x] | Layer image tools | **Просмотр слоёв → Инструменты изображения** | Numeric zoom/pan, full-resolution magnifier, pixel grayscale/coordinates, reference parity/difference, brush/erase/fill, per-layer undo and native export of edits. |
+| [x] | Open sliced printer files | **Добавить модель** file filter | CTB v4/v5, CBDDLP, Anycubic binary/archive, CXDLP/CXDLPv4, GOO/PRZ, PHZ/Photon, FDG/LGS, ZIP/CWS, SVGX, WOW/FHD and QDX inspection. |
+| [x] | Export native printer file | Main Slice then **Экспорт .FORMAT** | 184 profiles have native writer/reader coverage; the remaining 14 profiles stop before slicing with an explicit CRMASLICE/CXLINE reason. |
+| [x] | Every profile declares its export capability | **Принтер → Формат экспорта** | All 198 profiles declare native and compatible formats; the persisted GUI/headless selection uses the same writer validation and explicit capability errors. |
 | [x] | Save a prepared model | File or **Подготовка к печати → Сохранить модель как…** | STL, OBJ and 3MF export of the selected model. |
-| [~] | Export several models as separate files | Save Model As | The selected model exports individually; a batch multi-file dialog is absent. |
+| [x] | Export several models as separate files | **Файл → Экспортировать модели отдельно** | Model selection, STL/OBJ/3MF folder export, deterministic Unicode collision-safe names and per-file results. |
 | [x] | Print time, resin and cost estimate | Main **Оценка** section | Time, layer count, model/support resin volume, weight and bottle-based cost. |
 | [x] | Project save/open | File menu | Versioned atomic `.lmsproj`, embedded meshes, transforms, settings and supports. |
 | [x] | Recent files and unsaved changes | File menu and close prompt | Recent list, clear action and save/discard/cancel close flow. |
 | [x] | Application preference persistence | View menu, panels and print/preparation controls | Language, panels, printer/resin selection, complete print settings, hollowing, supports and analysis preferences persist; the earlier M8 preference format is migrated. |
 | [x] | Exposure/calibration test generator | Main printer section → **Калибровка засветки / Exposure calibration** | Configurable test dimensions and exposure list generate one native job per exposure plus a JSON manifest. |
 | [x] | Network discovery, upload and monitoring | Main printer section → **Сетевая печать / Network printing** | UDP discovery and HTTP JSON v1 upload/status monitoring for declared compatible printers. Other protocols require their own implementation and validation. |
-| [~] | Collision detection and measurement | Viewport bounds and model dimensions | Build-volume bounds are checked; model-to-model collision, point/plane measurement and ruler tools are absent. |
-| [~] | Interface and viewport personalization | **Вид → Язык интерфейса** and **Маракуя** theme | Russian and English UI with the Маракуя theme; platform/grid/color/lighting editors are absent. |
-| [~] | Multiple simultaneous platforms | Single build plate | One scene/build plate per project. |
-| [ ] | Account, ChituHive, upgrades and cloud services | No corresponding GUI control | Lumislice has no account/cloud/model-store workflow; local preparation and slicing remain available offline. |
+| [x] | Collision detection and measurement | **Дополнительно → Столкновения и измерения** | World-mesh intersection/containment reports and highlights, point-point, point-plane and plane-plane picking with rulers and values. |
+| [x] | Interface and viewport personalization | **Вид → Настройка области просмотра** | Russian and English UI with the Маракуя theme; persistent background/platform/grid/model colors, grid spacing/visibility, lighting and reset. |
+| [x] | Multiple simultaneous platforms | **Платформы** tabs | Add/duplicate/rename/delete/switch independent scenes, printers, settings and jobs with revision-safe background routing, project migration and headless selection. |
+| [x] | Account, ChituHive, upgrades and cloud services | **Управление моделями → Каталог MDL** | The signed MDL model store replaces account/cloud services with verified catalog refresh/import, offline cache, content-addressed install/reuse/repair, cancellation, retry and update states. |
 
 ## Release-blocking owner workflows
 
-The explicitly required import, multi-model arrange/layout, gizmo/numeric move/rotate/scale/mirror, automatic/manual orientation, **Создание полости**, automatic/manual arbitrary drains, automatic/manual supports, advanced structures, slicing settings, printer/resin profiles including custom profiles, layer preview, estimates, repair and project workflows are reachable in the GUI. Export is complete for the implemented native writers; every other selected profile explains its blocked extension before slicing.
+The explicitly required import, multi-model arrange/layout, gizmo/numeric move/rotate/scale/mirror, automatic/manual orientation, **Создание полости**, automatic/manual arbitrary drains, automatic/manual supports, advanced structures, slicing settings, printer/resin profiles including custom profiles, layer preview, estimates, repair and project workflows are reachable in the GUI. Native export is implemented for 184 profiles; the 12 CRMASLICE and 2 CXLINE profiles explain their missing writer before slicing.
 
-Remaining gaps above are intentionally precise: they are not represented as completed parity. Hardware discovery/printing, physical printer output, GPU inference and physical Windows/ROG installation require separate hardware validation.
+Physical printer output, GPU inference and physical Windows/ROG installation require separate hardware validation. CRMASLICE and CXLINE writer requirements and authoritative research references are recorded in `format-writer-limitations.md`.
