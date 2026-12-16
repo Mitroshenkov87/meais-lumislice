@@ -42,6 +42,8 @@ Native text-to-model generation integrates these separately distributed componen
   https://github.com/FerrisMind/Lux3D
 - Candle by the Candle contributors and FerrisMind fork contributors, licensed under MIT OR Apache-2.0, pinned at be7d97eedce095de25ec9f9968bc66648ed41887.
   https://github.com/FerrisMind/candle
+- dirs-sys 0.5.0 by dirs-rs contributors, licensed under MIT OR Apache-2.0; the vendored copy removes option-ext and uses standard Option equality for its sole contains helper call.
+  https://github.com/dirs-dev/dirs-sys-rs
 - Z-Image-Turbo, Qwen3 and the Comfy-Org Z-Image VAE, licensed under Apache-2.0.
 - BiRefNet by ZhengPeng, licensed under MIT.
   https://github.com/ZhengPeng7/BiRefNet

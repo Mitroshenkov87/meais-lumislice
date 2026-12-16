@@ -159,6 +159,11 @@ class PackagingTests(unittest.TestCase):
                 self.assertTrue((output / "manifests" / "models.json").is_file())
                 self.assertTrue((output / "licenses" / "APACHE-2.0.txt").is_file())
                 self.assertTrue((output / "licenses" / "Candle-MIT.txt").is_file())
+                self.assertTrue((output / "licenses" / "dirs-sys-MIT.txt").is_file())
+                self.assertIn(
+                    "dirs-sys 0.5.0",
+                    (output / "licenses" / "NOTICES.txt").read_text(),
+                )
 
     def test_staging_rejects_cuda_and_missing_binaries(self):
         source = self.root / "unsafe"

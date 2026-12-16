@@ -13,7 +13,9 @@ The immutable runtime pins are:
 
 Sources: <https://github.com/FerrisMind/Lux3D> and <https://github.com/FerrisMind/candle>. Their pinned license texts are preserved in `docs/licenses/lux3d-LICENSE`, `docs/licenses/candle-LICENSE-APACHE`, and `docs/licenses/candle-LICENSE-MIT`. Lumislice uses the public core API directly; no upstream source files are modified or copied into the Rust implementation.
 
-The optional runtime also uses `meshopt` and `xatlas-rs-v2` (MIT), `isomesh` (MIT OR Apache-2.0), `mcubes` (MIT), `nalgebra` (Apache-2.0), `safetensors` and `hf-hub` (Apache-2.0), plus their transitive crates. The complete `lux3d` CPU feature tree was inspected with `cargo tree --prefix none --format "{p} {l}"`. Metadata lists MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, 0BSD, Zlib, ISC, BSL-1.0, CC0-1.0, MIT-0, Unlicense, Unicode-3.0, CDLA-Permissive-2.0, Apache-2.0 WITH LLVM-exception, and the file-level MPL-2.0 `option-ext` dependency of `dirs-sys`. No GPL or AGPL package is present.
+The optional runtime also uses `meshopt` and `xatlas-rs-v2` (MIT), `isomesh` (MIT OR Apache-2.0), `mcubes` (MIT), `nalgebra` (Apache-2.0), `safetensors` and `hf-hub` (Apache-2.0), plus their transitive crates. `dirs-sys` 0.5.0 is vendored from crates.io release SHA-256 `e01a3366d27ee9890022452ee61b2b63a67e6f13f58900b651ff5665f0bb1fab` (upstream commit `8bcd4aa2c35990d57a2cff2953793525fc42709c`); the local patch removes `option-ext` and replaces its sole `contains` helper call with standard `Option` equality. Its MIT/Apache-2.0 licence texts are preserved in `vendor/dirs-sys`, `docs/licenses`, and the generation package notices.
+
+The complete `lux3d`, `lux3d-vulkan`, and `lux3d-cuda` feature trees were inspected with `cargo tree --prefix none --format "{p} {l}"`. Metadata lists MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, 0BSD, Zlib, ISC, BSL-1.0, CC0-1.0, MIT-0, Unlicense, Unicode-3.0, CDLA-Permissive-2.0, and Apache-2.0 WITH LLVM-exception. No GPL, AGPL, MPL, or `option-ext` package is present.
 
 Model weights remain external, verified local inputs and are never fetched by the sidecar:
 
@@ -128,11 +130,12 @@ The ordinary GUI has no Candle, Lux3D, CUDA, stable-diffusion.cpp, Python, or mo
 | --- | --- | --- | --- |
 | Lux3D 0.3.0 / `lux3d-core` | `e0991344b2ad7e31cca1e79bfb47d76b1a9ce8bb` | Apache-2.0 | `licenses/APACHE-2.0.txt`, `licenses/NOTICES.txt` |
 | FerrisMind Candle fork | `be7d97eedce095de25ec9f9968bc66648ed41887` | MIT OR Apache-2.0 | `licenses/Candle-MIT.txt`, `licenses/APACHE-2.0.txt` |
+| `dirs-sys` 0.5.0 | crates.io SHA-256 `e01a3366d27ee9890022452ee61b2b63a67e6f13f58900b651ff5665f0bb1fab` | MIT OR Apache-2.0 | `licenses/dirs-sys-MIT.txt`, `licenses/APACHE-2.0.txt`, `licenses/NOTICES.txt` |
 | stable-diffusion.cpp / `sd-cli` | `bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3` (`master-1247-bb5af6a`) | MIT | `licenses/stable-diffusion.cpp-MIT.txt` |
 
 Sources: [Lux3D](https://github.com/FerrisMind/Lux3D/tree/e0991344b2ad7e31cca1e79bfb47d76b1a9ce8bb), [Candle](https://github.com/FerrisMind/candle/tree/be7d97eedce095de25ec9f9968bc66648ed41887), and [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp/tree/bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3). Lux3D is built with Vulkan SDK 1.4.357.0 at build time only; end users need a Vulkan display driver, not the SDK. Linux `sd-cli` is built from the pinned source with Vulkan and without CUDA. Windows uses the pinned 32,690,540-byte Vulkan archive with SHA-256 `e7eb629d08ba95cb8352e4262e6c11f9151db61631c83619287dc916ca7cb59e`.
 
-No upstream Apache-licensed source file is modified in this packaging branch. Any Lux3D integration patch applied by the sidecar source milestone must retain upstream notices and mark each modified file; `NOTICES.txt` identifies that requirement. The staging manifest records the Lux3D and Candle commits alongside actual binary hashes.
+No Lux3D or Candle upstream source file is modified. The vendored `dirs-sys` patch retains its upstream licence and is documented in `NOTICES.txt`; no `option-ext` source is copied. Any Lux3D integration patch applied by the sidecar source milestone must retain upstream notices and mark each modified file. The staging manifest records the Lux3D and Candle commits alongside actual binary hashes.
 
 Optional CUDA packs are MDL downloads, never ordinary GUI package contents. stable-diffusion.cpp CUDA and its separate runtime archive are pinned in `manifests/cuda-packs.json`. The Lux3D CUDA descriptor is generated from final binaries by `finalize-lux3d-cuda.py`; it permits exactly the four CUDA 12 runtime DLLs documented in the M7 checklist. NVIDIA driver/toolkit components remain subject to their separate NVIDIA redistribution terms and are not linked into the ordinary GUI.
 

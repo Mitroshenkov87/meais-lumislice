@@ -8,6 +8,13 @@ files and carry notices in their source. See APACHE-2.0.txt.
 Candle, FerrisMind/candle, commit be7d97eedce095de25ec9f9968bc66648ed41887.
 Licensed under MIT OR Apache-2.0. See Candle-MIT.txt and APACHE-2.0.txt.
 
+dirs-sys 0.5.0, dirs-dev/dirs-sys-rs, crates.io SHA-256
+e01a3366d27ee9890022452ee61b2b63a67e6f13f58900b651ff5665f0bb1fab.
+Copyright (c) 2018-2019 dirs-rs contributors. Licensed under MIT OR Apache-2.0.
+See dirs-sys-MIT.txt and APACHE-2.0.txt. The vendored source removes option-ext
+and uses standard Option equality for its sole contains helper call. No MPL-2.0
+source is included.
+
 stable-diffusion.cpp, commit bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3.
 Copyright (c) 2023 leejet. Licensed under MIT. See stable-diffusion.cpp-MIT.txt.
 
