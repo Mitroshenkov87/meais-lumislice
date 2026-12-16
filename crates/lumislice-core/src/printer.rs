@@ -216,7 +216,9 @@ impl PrinterDatabase {
             })?;
             printers.extend(file.printer);
         }
-        Self::new(printers)
+        let database = Self::new(printers)?;
+        crate::OutputFormatCatalog::built_in()?.validate_printers(database.printers())?;
+        Ok(database)
     }
 
     pub fn from_toml(input: &str) -> Result<Self> {

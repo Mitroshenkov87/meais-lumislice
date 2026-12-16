@@ -6,6 +6,7 @@ pub mod headless;
 pub mod mesh_io;
 pub mod network;
 pub mod orient;
+pub mod output;
 pub mod print_settings;
 pub mod project;
 pub mod scene;
