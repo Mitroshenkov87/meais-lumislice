@@ -1117,7 +1117,7 @@ impl GenerationFlow {
                             ui.add_space(6.0);
                             ui.label(
                                 RichText::new(Text::GenerationComplete.get(language))
-                                    .color(theme::GOLD)
+                                    .color(theme::ACCENT)
                                     .strong(),
                             );
                             ui.label(RichText::new(report).color(theme::TEXT));
@@ -1125,7 +1125,7 @@ impl GenerationFlow {
                         if self.reducer.status == RunStatus::Cancelled {
                             ui.label(
                                 RichText::new(Text::GenerationCancelled.get(language))
-                                    .color(theme::GOLD),
+                                    .color(theme::ACCENT),
                             );
                         }
                         ui.add_space(8.0);
@@ -1215,7 +1215,9 @@ impl GenerationFlow {
                     );
                     ui.label(format!("{} × {} px", photo.width, photo.height));
                     if photo.skip_segment {
-                        ui.label(RichText::new(Text::ValidAlpha.get(language)).color(theme::GOLD));
+                        ui.label(
+                            RichText::new(Text::ValidAlpha.get(language)).color(theme::ACCENT),
+                        );
                     }
                 });
             });
@@ -1327,7 +1329,7 @@ impl GenerationFlow {
             }
         }
         if self.reducer.status == RunStatus::Cancelling {
-            ui.label(RichText::new(Text::Cancelling.get(language)).color(theme::GOLD));
+            ui.label(RichText::new(Text::Cancelling.get(language)).color(theme::ACCENT));
         }
         if let Some(spec) = &self.spec {
             ui.horizontal_wrapped(|ui| {
@@ -1347,7 +1349,7 @@ impl GenerationFlow {
                         "-"
                     };
                     let color = if current {
-                        theme::GOLD
+                        theme::ACCENT
                     } else if complete {
                         theme::TEXT
                     } else {

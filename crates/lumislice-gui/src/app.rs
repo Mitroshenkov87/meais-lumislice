@@ -1879,7 +1879,6 @@ impl LumisliceApp {
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(crate::branding::display_version()).color(theme::MUTED));
-                    ui.label(RichText::new(self.t(Text::Theme)).color(theme::PURPLE_LIGHT));
                 });
             });
         });
@@ -2534,7 +2533,7 @@ impl LumisliceApp {
                     self.t(Text::UnsupportedExportHint),
                     format.extension()
                 ))
-                .color(theme::GOLD),
+                .color(theme::ACCENT),
             );
         }
         ui.horizontal(|ui| {
@@ -3944,14 +3943,14 @@ impl LumisliceApp {
         let title_galley = painter.layout(
             title,
             egui::FontId::proportional(18.0),
-            theme::GOLD,
+            theme::ACCENT,
             banner.width() - 24.0,
         );
         let title_height = title_galley.size().y;
         painter.galley(
             banner.left_top() + egui::vec2(12.0, 6.0),
             title_galley,
-            theme::GOLD,
+            theme::ACCENT,
         );
         let detail = painter.layout(
             self.t(Text::LayerExplain).to_owned(),
@@ -4062,8 +4061,8 @@ impl LumisliceApp {
         ];
         painter.add(egui::Shape::convex_polygon(
             quad,
-            egui::Color32::from_rgba_unmultiplied(0xF2, 0xB2, 0x33, 70),
-            egui::Stroke::new(1.5, theme::GOLD),
+            egui::Color32::from_rgba_unmultiplied(0xC7, 0xA2, 0x4C, 70),
+            egui::Stroke::new(1.5, theme::ACCENT),
         ));
     }
 
@@ -4137,7 +4136,7 @@ impl LumisliceApp {
                 .show(&ctx, |ui| {
                     egui::Frame::NONE
                         .fill(theme::PANEL)
-                        .stroke(egui::Stroke::new(1.0, theme::PURPLE_LIGHT))
+                        .stroke(egui::Stroke::new(1.0, theme::ACCENT))
                         .corner_radius(6.0)
                         .inner_margin(egui::Margin::same(4))
                         .show(ui, |ui| {
