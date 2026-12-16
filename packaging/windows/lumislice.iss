@@ -2,7 +2,8 @@
 ;
 ; Build from the repository root, for example:
 ;   ISCC.exe /DAppVersion=10.11.0 /DArtifactVersion=v10.11.0 ^
-;            /DSourceDir=C:\path\to\stage /O"dist" packaging\windows\lumislice.iss
+;            /DNumericVersion=10.11.0.0 /DSourceDir=C:\path\to\stage ^
+;            /O"dist" packaging\windows\lumislice.iss
 ;
 ; SourceDir must contain lumislice.exe, lumislice-cli.exe and generation\.
 ; generation\ is produced by packaging/generation/stage.py for Windows.
@@ -38,7 +39,7 @@ AppUpdatesURL={#AppUrl}/releases
 VersionInfoVersion={#NumericVersion}
 VersionInfoProductName={#AppName}
 VersionInfoDescription={#AppName} installer
-DefaultDirName={autopf}\Lumislice
+DefaultDirName={autopf}\MEAIS Lumislice
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest

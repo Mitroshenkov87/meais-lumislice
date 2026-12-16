@@ -10,7 +10,6 @@ fn main() {
     }
 }
 
-#[cfg(windows)]
 fn embed_windows_resources() {
     let version = env!("CARGO_PKG_VERSION");
     let mut resource = winresource::WindowsResource::new();
@@ -29,11 +28,4 @@ fn embed_windows_resources() {
     if let Err(error) = resource.compile() {
         panic!("failed to embed Windows resources: {error}");
     }
-}
-
-#[cfg(not(windows))]
-fn embed_windows_resources() {
-    // Cross-compiling for Windows from a non-Windows host: the resource
-    // compiler is not available, so the executable is built without an icon.
-    println!("cargo:warning=Windows resources not embedded (non-Windows build host)");
 }

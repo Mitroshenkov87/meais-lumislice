@@ -347,7 +347,14 @@ class PackagingTests(unittest.TestCase):
         installer = (REPO / "packaging" / "windows" / "lumislice.iss").read_text()
         self.assertIn('Source: "{#SourceDir}\\generation\\*"', installer)
         self.assertIn("ignoreversion recursesubdirs createallsubdirs", installer)
+        self.assertIn('#define AppName "MEAIS Lumislice"', installer)
+        self.assertIn("DefaultDirName={autopf}\\MEAIS Lumislice", installer)
+        self.assertIn("DefaultGroupName={#AppName}", installer)
+        self.assertIn('Name: "{autodesktop}\\{#AppName}"', installer)
         self.assertNotIn("[UninstallDelete]", installer)
+        installed = (REPO / "packaging" / "windows" / "test-installed-package.ps1").read_text()
+        self.assertIn("'MEAIS Lumislice\\MEAIS Lumislice.lnk'", installed)
+        self.assertIn("'MEAIS Lumislice.lnk'", installed)
         for script in (
             REPO / "packaging" / "package-portable.sh",
             REPO / "packaging" / "linux" / "make-appimage.sh",
