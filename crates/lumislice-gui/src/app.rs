@@ -1,5 +1,6 @@
 use crate::analysis::{FaceHighlight, HighlightMap};
 use crate::custom_printer::CustomPrinterProfile;
+use crate::custom_resin::CustomResinProfile;
 use crate::i18n::{Language, Text};
 use crate::layer_preview::LayerSelection;
 use crate::print_settings::{LayerEdit, PrintSettings, ProjectPrintProfile, VariableLayerHeight};
@@ -8,7 +9,7 @@ use crate::tools::{
     Command, ToolbarTool, ViewMode, TOOLBAR_GROUPS, TOOLBAR_GROUP_SIZES, VIEWPORT_TOOLS,
 };
 use crate::viewport::SupportSelection;
-use crate::{branding, custom_printer, engine, icons, layout, theme, viewport};
+use crate::{branding, custom_printer, custom_resin, engine, icons, layout, theme, viewport};
 use eframe::egui::{self, RichText};
 use lumislice_core::{
     PrintEstimate, PrintJob, Printer, PrinterDatabase, ResinDatabase, ResinProfile,
@@ -105,10 +106,11 @@ pub struct LumisliceApp {
     custom_profiles_path: Option<PathBuf>,
     custom_printer_draft: CustomPrinterProfile,
     show_custom_printer: bool,
-    custom_resins: Vec<ResinProfile>,
+    custom_resins: Vec<CustomResinProfile>,
     custom_resins_path: Option<PathBuf>,
     custom_resin_draft: ResinProfile,
     custom_resin_original: Option<String>,
+    custom_resin_settings: PrintSettings,
     show_custom_resin: bool,
     show_calibration: bool,
     calibration_config: crate::calibration::CalibrationConfig,
@@ -216,13 +218,15 @@ impl LumisliceApp {
             printers.push(profile.printer()?);
         }
         let resin_database = ResinDatabase::built_in().map_err(|error| error.to_string())?;
+        let mut resins = resin_database.profiles().to_vec();
         let custom_resins_path = crate::custom_resin::profiles_path();
         let custom_resins = match custom_resins_path.as_deref() {
             Some(path) => crate::custom_resin::load(path)?,
             None => Vec::new(),
         };
-        let mut resins = resin_database.profiles().to_vec();
-        resins.extend(custom_resins.iter().cloned());
+        for profile in custom_resins.iter().rev() {
+            resins.insert(0, profile.resin()?);
+        }
         let selected_printer = preferences
             .printer_id
             .as_deref()
@@ -312,6 +316,7 @@ impl LumisliceApp {
             custom_resins_path,
             custom_resin_draft,
             custom_resin_original: None,
+            custom_resin_settings: print_profile.settings().clone(),
             show_custom_resin: false,
             show_calibration: false,
             calibration_config: crate::calibration::CalibrationConfig::default(),
@@ -499,12 +504,22 @@ impl LumisliceApp {
         self.reset_print_settings();
     }
 
+    fn selected_custom_resin(&self) -> Option<usize> {
+        let name = &self.resins[self.selected_resin?].id;
+        self.custom_resins
+            .iter()
+            .position(|profile| profile.name.trim() == name)
+    }
+
     fn reset_print_settings(&mut self) {
         let before = self.print_profile.settings().clone();
         self.print_profile = ProjectPrintProfile::new(
             self.printer(),
             self.selected_resin.map(|index| &self.resins[index]),
         );
+        if let Some(index) = self.selected_custom_resin() {
+            *self.print_profile.settings_mut() = self.custom_resins[index].settings.clone();
+        }
         if settings_change_requires_new_layers(&before, self.print_profile.settings()) {
             self.invalidate_job();
         } else {
@@ -908,6 +923,11 @@ impl LumisliceApp {
         self.finish_transform(result);
     }
 
+    fn mirror_selected(&mut self, axis: usize) {
+        let result = self.scene.mirror_selected(axis);
+        self.finish_transform(result);
+    }
+
     fn finish_transform(&mut self, result: Result<bool, String>) {
         match result {
             Ok(true) => {
@@ -961,6 +981,7 @@ impl LumisliceApp {
                 idle && !self.models_for_slicing().is_empty()
                     && !self.slicing_out_of_bounds()
                     && self.print_profile.settings().validate().is_ok()
+                    && engine::OutputFormat::native(self.printer()).is_supported()
             }
             Command::Export => {
                 idle && self.job.is_some()
@@ -1865,7 +1886,7 @@ impl LumisliceApp {
     }
 
     fn command_hint(&self, command: Command, default: Text) -> String {
-        if command == Command::Export {
+        if matches!(command, Command::Slice | Command::Export) {
             let format = engine::OutputFormat::native(self.printer());
             if !format.is_supported() {
                 return format!(
@@ -2069,7 +2090,7 @@ impl LumisliceApp {
                 egui::vec2(ui.available_width(), height),
                 primary,
             )
-            .on_hover_text(self.t(tool.hint()))
+            .on_hover_text(self.command_hint(command, tool.hint()))
             .clicked()
             {
                 self.execute_command(command, ctx);
@@ -2331,6 +2352,7 @@ impl LumisliceApp {
         let original = model.transform;
         let mut transform = original;
         let mut changed = false;
+        let mut mirror_axis = None;
         ui.add_enabled_ui(enabled, |ui| {
             ui.label(self.t(Text::Position));
             changed |= vector_fields(
@@ -2385,7 +2407,11 @@ impl LumisliceApp {
                     .clicked()
                 {
                     for scale in &mut transform.scale_percent {
-                        *scale = (*scale - 10.0).max(1.0);
+                        *scale = if *scale < 0.0 {
+                            (*scale + 10.0).min(-1.0)
+                        } else {
+                            (*scale - 10.0).max(1.0)
+                        };
                     }
                     changed = true;
                 }
@@ -2395,7 +2421,7 @@ impl LumisliceApp {
                     .clicked()
                 {
                     for scale in &mut transform.scale_percent {
-                        *scale += 10.0;
+                        *scale += if *scale < 0.0 { -10.0 } else { 10.0 };
                     }
                     changed = true;
                 }
@@ -2411,11 +2437,27 @@ impl LumisliceApp {
             changed |= vector_fields(
                 ui,
                 &mut transform.scale_percent,
-                1.0..=10000.0,
+                -10000.0..=10000.0,
                 1.0,
                 self.t(Text::ScaleHint),
             );
+            ui.horizontal_wrapped(|ui| {
+                ui.label(self.t(Text::Mirror));
+                for (axis, label) in ["X", "Y", "Z"].into_iter().enumerate() {
+                    if ui
+                        .small_button(label)
+                        .on_hover_text(self.t(Text::MirrorHint))
+                        .clicked()
+                    {
+                        mirror_axis = Some(axis);
+                    }
+                }
+            });
         });
+        if let Some(axis) = mirror_axis {
+            self.mirror_selected(axis);
+            return;
+        }
         if changed && transform != original {
             let result = if self.transform_edit_active {
                 self.scene.set_transform_coalesced(id, transform)
@@ -2473,6 +2515,28 @@ impl LumisliceApp {
             };
             self.show_custom_printer = true;
         }
+        if theme::secondary_button(
+            ui,
+            self.t(Text::CustomResin),
+            self.busy.is_none(),
+            Some(egui::vec2(ui.available_width(), 26.0)),
+        )
+        .on_hover_text(self.t(Text::CustomResinHint))
+        .clicked()
+        {
+            self.open_custom_resin_editor();
+        }
+        let format = engine::OutputFormat::native(self.printer());
+        if !format.is_supported() {
+            ui.label(
+                RichText::new(format!(
+                    "{}: .{}",
+                    self.t(Text::UnsupportedExportHint),
+                    format.extension()
+                ))
+                .color(theme::GOLD),
+            );
+        }
         ui.horizontal(|ui| {
             if theme::secondary_button(ui, self.t(Text::Calibration), self.busy.is_none(), None)
                 .on_hover_text(self.t(Text::CalibrationHint))
@@ -2526,6 +2590,55 @@ impl LumisliceApp {
         self.show_custom_printer = false;
         self.reload_printer_profile();
         self.status = self.t(Text::CustomProfileSaved).to_owned();
+        self.status_is_error = false;
+    }
+
+    fn open_custom_resin_editor(&mut self) {
+        self.custom_resin_original = None;
+        self.custom_resin_settings = self.print_profile.settings().clone();
+        if let Some(profile) = self.selected_resin.map(|index| self.resins[index].clone()) {
+            if let Some(index) = self
+                .custom_resins
+                .iter()
+                .position(|custom| custom.name == profile.id)
+            {
+                self.custom_resin_original = Some(profile.id.clone());
+                self.custom_resin_draft = profile;
+                self.custom_resin_settings = self.custom_resins[index].settings.clone();
+            } else {
+                self.custom_resin_draft = crate::custom_resin::profile_from_settings(
+                    self.t(Text::CustomResin).to_owned(),
+                    self.print_profile.settings(),
+                );
+            }
+        }
+        self.show_custom_resin = true;
+    }
+
+    fn delete_custom_resin(&mut self) {
+        let Some(custom_index) = self.selected_custom_resin() else {
+            return;
+        };
+        let Some(path) = self.custom_resins_path.clone() else {
+            self.set_error("The user configuration directory is unavailable".into());
+            return;
+        };
+        let mut profiles = self.custom_resins.clone();
+        profiles.remove(custom_index);
+        if let Err(error) = custom_resin::save(&path, &profiles) {
+            self.set_error(error);
+            return;
+        }
+        if let Some(index) = self.selected_resin {
+            self.resins.remove(index);
+        }
+        self.custom_resins = profiles;
+        self.selected_resin = self
+            .resins
+            .iter()
+            .position(|resin| resin.matches_printer(self.printer()));
+        self.reset_print_settings();
+        self.status = self.t(Text::CustomResinDeleted).to_owned();
         self.status_is_error = false;
     }
 
@@ -2614,20 +2727,56 @@ impl LumisliceApp {
             self.set_error("Custom resin name must not be empty".into());
             return;
         }
-        let is_custom = self
-            .custom_resins
-            .iter()
-            .any(|resin| resin.id == profile.id);
         let is_original = self.custom_resin_original.as_deref() == Some(profile.id.as_str());
-        if self.resins.iter().any(|resin| resin.id == profile.id) && !is_custom && !is_original {
-            self.set_error("A built-in resin already uses this name".into());
+        if self.resins.iter().any(|resin| resin.id == profile.id) && !is_original {
+            self.set_error(self.t(Text::CustomResinExists).into());
             return;
         }
+        let mut settings = self.custom_resin_settings.clone();
+        settings.exposure_s = profile.exposure_s;
+        settings.bottom_exposure_s = profile.bottom_exposure_s;
+        settings.lift_height_mm = profile.lift_height_mm;
+        settings.lift_speed_mm_min = profile.lift_speed_mm_min;
+        settings.retract_speed_mm_min = profile.retract_speed_mm_min;
+        settings.bottom_lift_height_mm = profile.bottom_lift_height_mm;
+        settings.bottom_lift_speed_mm_min = profile.bottom_lift_speed_mm_min;
+        settings.bottom_retract_speed_mm_min = profile.bottom_retract_speed_mm_min;
+        settings.resin_density_g_ml = profile.resin_density_g_ml;
+        settings.resin_bottle_price = profile.resin_cost_per_kg
+            * settings.resin_bottle_volume_ml
+            * settings.resin_density_g_ml
+            / 1000.0;
+        let id = self
+            .custom_resin_original
+            .as_ref()
+            .and_then(|original| {
+                self.custom_resins
+                    .iter()
+                    .find(|custom| &custom.name == original)
+                    .map(|custom| custom.id.clone())
+            })
+            .unwrap_or_else(|| {
+                let mut serial = self.custom_resins.len() + 1;
+                loop {
+                    let id = format!("custom-resin-{serial}");
+                    if !self.custom_resins.iter().any(|custom| custom.id == id) {
+                        break id;
+                    }
+                    serial += 1;
+                }
+            });
+        let custom = match CustomResinProfile::new(id, profile.id.clone(), settings) {
+            Ok(custom) => custom,
+            Err(error) => {
+                self.set_error(error);
+                return;
+            }
+        };
         let mut customs = self.custom_resins.clone();
         if let Some(original) = &self.custom_resin_original {
-            customs.retain(|resin| &resin.id != original);
+            customs.retain(|custom| &custom.name != original);
         }
-        if let Err(error) = crate::custom_resin::upsert(&mut customs, profile.clone()) {
+        if let Err(error) = crate::custom_resin::upsert(&mut customs, custom) {
             self.set_error(error);
             return;
         }
@@ -2639,9 +2788,24 @@ impl LumisliceApp {
             self.set_error(error);
             return;
         }
-        let built_in_count = self.resins.len() - self.custom_resins.len();
-        self.resins.truncate(built_in_count);
-        self.resins.extend(customs.iter().cloned());
+        let built_ins: Vec<_> = self
+            .resins
+            .iter()
+            .skip(self.custom_resins.len())
+            .cloned()
+            .collect();
+        let mut resins = Vec::with_capacity(customs.len() + built_ins.len());
+        for custom in &customs {
+            match custom.resin() {
+                Ok(resin) => resins.push(resin),
+                Err(error) => {
+                    self.set_error(error);
+                    return;
+                }
+            }
+        }
+        resins.extend(built_ins);
+        self.resins = resins;
         self.custom_resins = customs;
         self.selected_resin = self.resins.iter().position(|resin| resin.id == profile.id);
         self.custom_resin_original = None;
@@ -2787,23 +2951,18 @@ impl LumisliceApp {
             .on_hover_text(self.t(Text::CustomResinHint))
             .clicked()
         {
-            if let Some(profile) = self.selected_resin.map(|index| self.resins[index].clone()) {
-                if self
-                    .custom_resins
-                    .iter()
-                    .any(|custom| custom.id == profile.id)
-                {
-                    self.custom_resin_original = Some(profile.id.clone());
-                    self.custom_resin_draft = profile;
-                } else {
-                    self.custom_resin_original = None;
-                    self.custom_resin_draft = crate::custom_resin::profile_from_settings(
-                        "Custom resin".into(),
-                        self.print_profile.settings(),
-                    );
-                }
-            }
-            self.show_custom_resin = true;
+            self.open_custom_resin_editor();
+        }
+        if self.selected_custom_resin().is_some()
+            && theme::secondary_button(
+                ui,
+                self.t(Text::DeleteCustomResin),
+                self.busy.is_none(),
+                Some(egui::vec2(ui.available_width(), 26.0)),
+            )
+            .clicked()
+        {
+            self.delete_custom_resin();
         }
         if previous_vendor != self.selected_vendor {
             let visible = self.visible_printers();
@@ -2908,6 +3067,33 @@ impl LumisliceApp {
                     5.0,
                     1,
                     self.t(Text::RetractSpeedHint),
+                );
+                float_print_field(
+                    ui,
+                    self.t(Text::BottomLiftHeight),
+                    &mut settings.bottom_lift_height_mm,
+                    0.0..=crate::print_settings::MAX_LIFT_HEIGHT_MM,
+                    0.1,
+                    2,
+                    self.t(Text::BottomMotionHint),
+                );
+                float_print_field(
+                    ui,
+                    self.t(Text::BottomLiftSpeed),
+                    &mut settings.bottom_lift_speed_mm_min,
+                    0.0..=crate::print_settings::MAX_SPEED_MM_MIN,
+                    5.0,
+                    1,
+                    self.t(Text::BottomMotionHint),
+                );
+                float_print_field(
+                    ui,
+                    self.t(Text::BottomRetractSpeed),
+                    &mut settings.bottom_retract_speed_mm_min,
+                    0.0..=crate::print_settings::MAX_SPEED_MM_MIN,
+                    5.0,
+                    1,
+                    self.t(Text::BottomMotionHint),
                 );
                 float_print_field(
                     ui,

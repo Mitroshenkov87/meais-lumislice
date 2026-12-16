@@ -1076,7 +1076,10 @@ fn uniform_scale(start_distance: f32, current_distance: f32, original: [f32; 3])
     } else {
         1.0
     };
-    original.map(|scale| (scale * ratio).clamp(1.0, 10000.0))
+    original.map(|scale| {
+        let magnitude = (scale.abs() * ratio).clamp(1.0, 10000.0);
+        magnitude.copysign(scale)
+    })
 }
 
 fn ray_plane(
@@ -1682,6 +1685,11 @@ mod tests {
         );
         assert_eq!(uniform_scale(20.0, 0.0, [80.0, 90.0, 100.0]), [1.0; 3]);
         assert_eq!(uniform_scale(0.0, 20.0, [100.0; 3]), [100.0; 3]);
+        assert_eq!(
+            uniform_scale(20.0, 30.0, [-80.0, 90.0, 100.0]),
+            [-120.0, 135.0, 150.0]
+        );
+        assert_eq!(uniform_scale(20.0, 0.0, [-80.0; 3]), [-1.0; 3]);
     }
 
     #[test]

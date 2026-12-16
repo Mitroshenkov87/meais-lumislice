@@ -662,10 +662,14 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
         .map(|path| crate::custom_resin::load(&path))
         .transpose()?
         .unwrap_or_default();
+    let custom_resin_profiles = custom_resins
+        .iter()
+        .map(|profile| profile.resin())
+        .collect::<Result<Vec<_>, _>>()?;
     let resin = resins
         .profiles()
         .iter()
-        .chain(custom_resins.iter())
+        .chain(custom_resin_profiles.iter())
         .find(|resin| {
             config
                 .resin
@@ -679,7 +683,15 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
         ));
     }
     let profile = ProjectPrintProfile::new(printer, resin);
-    let mut settings = if config.resin.is_some() {
+    let custom_settings = config.resin.as_ref().and_then(|id| {
+        custom_resins
+            .iter()
+            .find(|custom| &custom.name == id)
+            .map(|custom| custom.settings.clone())
+    });
+    let mut settings = if let Some(settings) = custom_settings {
+        settings
+    } else if config.resin.is_some() {
         profile.settings().clone()
     } else {
         project_settings.unwrap_or_else(|| profile.settings().clone())

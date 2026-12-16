@@ -2857,6 +2857,7 @@ version = "10.11.0"
 dependencies = [
  "lumislice-core",
  "lumislice-fileformats",
+ "lumislice-mdl",
  "lumislice-mesh-ops",
  "lumislice-slice",
  "lumislice-supports",

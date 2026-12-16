@@ -1,5 +1,4 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-
 use eframe::egui;
 use lumislice_gui::{app, branding, headless, logging, sidecar, startup, theme};
 

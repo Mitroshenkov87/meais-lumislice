@@ -38,8 +38,8 @@ impl Transform {
         {
             return Err("Transform values must be finite".into());
         }
-        if self.scale_percent.iter().any(|value| *value <= 0.0) {
-            return Err("Scale must be greater than zero".into());
+        if self.scale_percent.iter().any(|value| *value == 0.0) {
+            return Err("Scale must be nonzero; a negative axis mirrors the model".into());
         }
         Ok(())
     }
@@ -506,6 +506,20 @@ impl Scene {
         Ok(true)
     }
 
+    pub fn mirror_selected(&mut self, axis: usize) -> Result<bool, String> {
+        if axis >= 3 {
+            return Err("Invalid mirror axis".into());
+        }
+        let Some(model) = self.selected_model() else {
+            return Ok(false);
+        };
+        let id = model.id;
+        let mut transform = model.transform;
+        transform.scale_percent[axis] = -transform.scale_percent[axis];
+        self.set_transform(id, transform)?;
+        Ok(true)
+    }
+
     /// Turns the selected model to the best print orientation (see
     /// [`crate::orient`]), keeps it centred where it was and drops it on the
     /// plate. Returns the chosen orientation, or `None` without a selection.
@@ -883,11 +897,24 @@ fn fit_to_plate(
 pub fn transform_mesh(mesh: &Mesh, transform: Transform) -> Mesh {
     let (lo, hi) = mesh.bounds();
     let pivot = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, lo[2]];
+    let mirrored = transform
+        .scale_percent
+        .iter()
+        .filter(|scale| **scale < 0.0)
+        .count()
+        % 2
+        == 1;
     Mesh {
         tris: mesh
             .tris
             .iter()
-            .map(|triangle| triangle.map(|vertex| transform_point(vertex, pivot, transform)))
+            .map(|triangle| {
+                let mut triangle = triangle.map(|vertex| transform_point(vertex, pivot, transform));
+                if mirrored {
+                    triangle.swap(0, 1);
+                }
+                triangle
+            })
             .collect(),
     }
 }
@@ -1037,7 +1064,7 @@ mod tests {
     }
 
     #[test]
-    fn transform_rejects_non_finite_values_and_non_positive_scale() {
+    fn transform_rejects_non_finite_values_and_zero_scale() {
         let mut scene = Scene::default();
         let id = add_cube(&mut scene, "Cube");
         let before = scene.selected_model().unwrap().transform;
@@ -1048,6 +1075,80 @@ mod tests {
         invalid.position[1] = f32::NAN;
         assert!(scene.set_transform(id, invalid).is_err());
         assert_eq!(scene.selected_model().unwrap().transform, before);
+    }
+
+    #[test]
+    fn mirror_preserves_outward_triangle_winding() {
+        let original = cube();
+        let mirrored = transform_mesh(
+            &original,
+            Transform {
+                scale_percent: [-100.0, 100.0, 100.0],
+                ..Transform::default()
+            },
+        );
+        let normal = |triangle: &[[f32; 3]; 3]| {
+            let a = triangle[0];
+            let u = [
+                triangle[1][0] - a[0],
+                triangle[1][1] - a[1],
+                triangle[1][2] - a[2],
+            ];
+            let v = [
+                triangle[2][0] - a[0],
+                triangle[2][1] - a[1],
+                triangle[2][2] - a[2],
+            ];
+            [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ]
+        };
+        for (before, after) in original.tris.iter().zip(&mirrored.tris) {
+            let before = normal(before);
+            let after = normal(after);
+            let reflected = [-before[0], before[1], before[2]];
+            assert!(
+                after[0] * reflected[0] + after[1] * reflected[1] + after[2] * reflected[2] > 0.0
+            );
+        }
+    }
+
+    #[test]
+    fn mirror_is_undoable_and_supports_follow_the_reflection() {
+        let mut scene = Scene::default();
+        let id = add_cube(&mut scene, "Cube");
+        let support = scene.add_support(id, [1.0, 2.0, 3.0], SupportLevel::Medium);
+        let original = scene.selected_model().unwrap().transform;
+        let support_before = scene.selected_model().unwrap().world_supports()[0].position;
+        assert!(scene.mirror_selected(0).unwrap());
+        assert_eq!(
+            scene.selected_model().unwrap().transform.scale_percent[0],
+            -100.0
+        );
+        let mirrored = scene.selected_model().unwrap();
+        let (lo, hi) = mirrored.mesh.bounds();
+        let expected_x = (lo[0] + hi[0]) * 0.5 - (support_before[0] - (lo[0] + hi[0]) * 0.5)
+            + 2.0 * (original.position[0] - (lo[0] + hi[0]) * 0.5);
+        assert!((mirrored.world_supports()[0].position[0] - expected_x).abs() < 0.0001);
+        assert!(scene.undo());
+        assert_eq!(scene.selected_model().unwrap().transform, original);
+        assert_eq!(
+            Some(scene.selected_model().unwrap().supports[0].id),
+            support
+        );
+        assert!(scene.redo());
+        assert_eq!(
+            scene.selected_model().unwrap().transform.scale_percent[0],
+            -100.0
+        );
+        assert!(scene.mirror_selected(0).unwrap());
+        assert_eq!(
+            scene.selected_model().unwrap().transform.scale_percent[0],
+            100.0
+        );
+        assert!(scene.mirror_selected(3).is_err());
     }
 
     #[test]

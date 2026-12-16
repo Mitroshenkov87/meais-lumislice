@@ -4,6 +4,13 @@ All notable changes to Lumislice are recorded here.
 
 ## Unreleased
 
+### CHITUBOX GUI parity
+
+- Add the evidence-mapped `docs/chitubox-gui-parity.md` checklist with concrete GUI locations, workflow status and remaining feature gaps.
+- Add undoable X/Y/Z mirroring with numeric negative scale, correct winding, reflected support positions and mirror-preserving gizmo scaling.
+- Reconcile custom resins in `lumislice-workflow`: the GUI editor saves complete exposure, layer, motion, material-cost and currency settings, with rename, select and delete actions; legacy M6/M8 files load through the same library and shared headless path.
+- Expose bottom-layer lift height, lift speed and retract speed in the print-settings GUI.
+- Migrate earlier M8 preferences into the expanded persistent language, panel, printer/resin and workflow settings. Unsupported printer formats show their blocked extension before slicing and disable the Slice action.
 ### Print and workflow parity
 
 - Added persistent custom resin profiles and an editor for exposure, motion, density, and material cost.

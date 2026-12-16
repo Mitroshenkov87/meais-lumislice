@@ -79,10 +79,37 @@ impl Default for Preferences {
     }
 }
 
+#[derive(Default, serde::Deserialize)]
+struct LegacyUiPreferences {
+    auto_orient_on_import: Option<bool>,
+    english: Option<bool>,
+    right_open: Option<bool>,
+    advanced_open: Option<bool>,
+    exact_values_open: Option<bool>,
+}
+
 pub fn load_preferences(config_dir: &Path) -> Preferences {
     let mut preferences = std::fs::read_to_string(config_dir.join(PREFERENCES_FILE))
         .ok()
-        .and_then(|text| toml::from_str::<Preferences>(&text).ok())
+        .map(|text| {
+            toml::from_str::<Preferences>(&text).unwrap_or_else(|_| {
+                let legacy = toml::from_str::<LegacyUiPreferences>(&text).unwrap_or_default();
+                Preferences {
+                    auto_orient_on_import: legacy.auto_orient_on_import.unwrap_or(true),
+                    language: if legacy.english.unwrap_or(false) {
+                        crate::i18n::Language::English
+                    } else {
+                        crate::i18n::Language::Russian
+                    },
+                    panels: crate::layout::EditorPanels {
+                        right_open: legacy.right_open.unwrap_or(true),
+                        advanced_open: legacy.advanced_open.unwrap_or(false),
+                        exact_values_open: legacy.exact_values_open.unwrap_or(false),
+                    },
+                    ..Preferences::default()
+                }
+            })
+        })
         .unwrap_or_default();
     if preferences
         .print_settings
@@ -98,9 +125,7 @@ pub fn save_preferences(config_dir: &Path, preferences: &Preferences) -> Result<
     std::fs::create_dir_all(config_dir).map_err(|error| error.to_string())?;
     let text = toml::to_string_pretty(preferences).map_err(|error| error.to_string())?;
     let path = config_dir.join(PREFERENCES_FILE);
-    let temporary = config_dir.join("preferences.toml.tmp");
-    std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
-    std::fs::rename(temporary, path).map_err(|error| error.to_string())
+    lumislice_mdl::util::atomic_write(&path, text.as_bytes()).map_err(|error| error.to_string())
 }
 
 pub fn load_auto_orient_on_import(config_dir: &Path) -> bool {
@@ -172,6 +197,33 @@ mod tests {
         save_auto_orient_on_import(&dir, true).unwrap();
         assert!(load_auto_orient_on_import(&dir));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_ui_preferences_are_migrated() {
+        let dir = std::env::temp_dir().join(format!(
+            "lumislice-legacy-prefs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(PREFERENCES_FILE),
+            "auto_orient_on_import = false\nenglish = true\nright_open = false\nadvanced_open = true\nexact_values_open = true\n",
+        )
+        .unwrap();
+        let loaded = load_preferences(&dir);
+        assert!(!loaded.auto_orient_on_import);
+        assert_eq!(loaded.language, crate::i18n::Language::English);
+        assert!(!loaded.panels.right_open);
+        assert!(loaded.panels.advanced_open);
+        assert!(loaded.panels.exact_values_open);
+        save_preferences(&dir, &loaded).unwrap();
+        assert_eq!(load_preferences(&dir), loaded);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
