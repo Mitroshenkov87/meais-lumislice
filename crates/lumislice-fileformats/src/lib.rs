@@ -9,5 +9,8 @@ pub mod ctb;
 pub mod ctb_encrypted;
 pub mod inspect;
 pub mod output;
+pub mod photon;
+pub mod photons;
+pub mod phz;
 pub mod profile;
 pub mod rle;
