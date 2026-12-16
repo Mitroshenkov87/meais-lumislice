@@ -6975,6 +6975,47 @@ impl LumisliceApp {
                                         .range(0..=64),
                                 );
                             }
+                            if matches!(self.layer_view.tool, LayerTool::Brush | LayerTool::Erase) {
+                                let was_enabled = self.layer_view.stroke_replay;
+                                let replay_label = self.t(Text::LayerStrokeReplay);
+                                if ui
+                                    .checkbox(&mut self.layer_view.stroke_replay, replay_label)
+                                    .changed()
+                                    && !was_enabled
+                                {
+                                    self.layer_view.stroke_from = layer as u32 + 1;
+                                    self.layer_view.stroke_to = layer as u32 + 1;
+                                }
+                                if self.layer_view.stroke_replay {
+                                    ui.label(self.t(Text::LayerStrokeRange));
+                                    let layer_count =
+                                        self.job.as_ref().map_or(1, |job| job.layers.len()) as u32;
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut self.layer_view.stroke_from)
+                                                .range(1..=layer_count),
+                                        )
+                                        .changed()
+                                    {
+                                        self.layer_view.stroke_to = self
+                                            .layer_view
+                                            .stroke_to
+                                            .max(self.layer_view.stroke_from);
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut self.layer_view.stroke_to)
+                                                .range(1..=layer_count),
+                                        )
+                                        .changed()
+                                    {
+                                        self.layer_view.stroke_from = self
+                                            .layer_view
+                                            .stroke_from
+                                            .min(self.layer_view.stroke_to);
+                                    }
+                                }
+                            }
                             if matches!(
                                 self.layer_view.tool,
                                 LayerTool::Brush
@@ -7193,10 +7234,7 @@ impl LumisliceApp {
         }
         if response.drag_stopped_by(egui::PointerButton::Primary) && self.layer_editor.is_drawing()
         {
-            let job = Arc::make_mut(self.job.as_mut().unwrap());
-            if self.layer_editor.end_stroke(job) {
-                self.finish_layer_edit(Text::LayerEditDone);
-            }
+            self.finish_layer_stroke();
         }
         if response.clicked_by(egui::PointerButton::Primary) && !self.layer_editor.is_drawing() {
             if let Some(point) = response
@@ -7225,14 +7263,34 @@ impl LumisliceApp {
                     _ => self
                         .layer_editor
                         .begin_stroke(job, layer, point, radius, value),
-                }
-                .map(|_| self.layer_editor.end_stroke(job));
+                };
                 match result {
-                    Ok(true) => self.finish_layer_edit(Text::LayerEditDone),
-                    Ok(false) => {}
+                    Ok(_) => self.finish_layer_stroke(),
                     Err(error) => self.set_error(error),
                 }
             }
+        }
+    }
+
+    fn finish_layer_stroke(&mut self) {
+        let (from, to) = if self.layer_view.stroke_replay {
+            (
+                self.layer_view.stroke_from.saturating_sub(1) as usize,
+                self.layer_view.stroke_to.saturating_sub(1) as usize,
+            )
+        } else {
+            let layer = self
+                .job
+                .as_ref()
+                .and_then(|job| self.layer_selection.index(job.layers.len()))
+                .unwrap_or(0);
+            (layer, layer)
+        };
+        let job = Arc::make_mut(self.job.as_mut().unwrap());
+        match self.layer_editor.end_stroke_range(job, from, to) {
+            Ok(true) => self.finish_layer_edit(Text::LayerEditDone),
+            Ok(false) => {}
+            Err(error) => self.set_error(error),
         }
     }
 
