@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const VIEW_MARKER: &str = ".voxprint-view.json";
+pub const VIEW_MARKER: &str = ".meais-view.json";
+/// Read-compat: marker name written by earlier versions.
+pub const OLD_VIEW_MARKER: &str = ".voxprint-view.json";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -207,7 +209,11 @@ impl<'a> ViewBuilder<'a> {
     ) -> Result<bool> {
         let marker = match crate::util::read_json::<ViewMarker>(&folder.join(VIEW_MARKER)) {
             Ok(marker) => marker,
-            Err(_) => return Ok(false),
+            // Read-compat: fall back to the marker name written by earlier versions.
+            Err(_) => match crate::util::read_json::<ViewMarker>(&folder.join(OLD_VIEW_MARKER)) {
+                Ok(marker) => marker,
+                Err(_) => return Ok(false),
+            },
         };
         if marker.schema != 1 || marker.key != model_id || marker.files != digest_map(files) {
             return Ok(false);

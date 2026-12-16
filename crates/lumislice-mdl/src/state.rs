@@ -332,7 +332,7 @@ impl StatusStore {
             &self.path,
             &StatusDocument {
                 schema: 1,
-                tool: "VOXPrint MDL",
+                tool: "MEAIS MDL",
                 ready: status.ready(),
                 status: &status,
             },

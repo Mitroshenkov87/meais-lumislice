@@ -17,7 +17,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const DEFAULT_INDEX_URL: &str =
-    "https://huggingface.co/datasets/Mitroshenkov87/voxprint-model-index/resolve/main/model-index.json";
+    "https://huggingface.co/datasets/Mitroshenkov87/meais-model-index/resolve/main/index.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

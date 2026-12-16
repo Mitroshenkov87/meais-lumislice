@@ -82,6 +82,7 @@ pub fn final_home() -> PathBuf {
     })
 }
 
+// Migration: previous shared data folder name, looked up only to move its contents.
 fn legacy_suite_home() -> PathBuf {
     data_base().join(if cfg!(windows) {
         "VOXPrint AI Suite"
@@ -90,6 +91,7 @@ fn legacy_suite_home() -> PathBuf {
     })
 }
 
+// Migration: older shared data folder name, looked up only to move its contents.
 pub fn legacy_home() -> PathBuf {
     data_base().join(if cfg!(windows) {
         "Voxprint"

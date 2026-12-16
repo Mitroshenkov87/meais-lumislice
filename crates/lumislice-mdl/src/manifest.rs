@@ -5,6 +5,11 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+/// Schema name written for app manifests.
+pub const APP_MODELS_SCHEMA: &str = "meais-app-models/1";
+/// Schema name written for model descriptors.
+pub const MODEL_SCHEMA: &str = "meais-model/1";
+
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VramTier {
@@ -231,11 +236,14 @@ impl AppManifest {
             serde_json::from_slice(bytes).map_err(|e| Error::Manifest(e.to_string()))?;
         match value.get("schema") {
             Some(Value::Number(number)) if number.as_u64() == Some(1) => parse_schema1(value),
-            Some(Value::String(schema)) if schema == "voxprint-app-models/1" => {
+            // Read-compat: old schema name is still accepted.
+            Some(Value::String(schema))
+                if schema == APP_MODELS_SCHEMA || schema == "voxprint-app-models/1" =>
+            {
                 parse_app_models(value, descriptors)
             }
             _ => Err(Error::Manifest(
-                "schema must be 1 or voxprint-app-models/1".into(),
+                "schema must be 1 or meais-app-models/1".into(),
             )),
         }
     }
@@ -395,8 +403,12 @@ fn parse_app_models(
     descriptors: &BTreeMap<String, Descriptor>,
 ) -> Result<AppManifest> {
     let raw: StrictApp = serde_json::from_value(value)
-        .map_err(|e| Error::Manifest(format!("strict voxprint-app-models/1: {e}")))?;
-    if raw.schema != "voxprint-app-models/1" || !valid_app_id(&raw.app_id) || raw.tiers.is_empty() {
+        .map_err(|e| Error::Manifest(format!("strict meais-app-models/1: {e}")))?;
+    // Read-compat: old schema name is still accepted.
+    if (raw.schema != APP_MODELS_SCHEMA && raw.schema != "voxprint-app-models/1")
+        || !valid_app_id(&raw.app_id)
+        || raw.tiers.is_empty()
+    {
         return Err(Error::Manifest(
             "invalid strict app id, schema, or empty tiers".into(),
         ));
@@ -681,7 +693,8 @@ impl Descriptor {
     }
 
     fn validate(&mut self) -> Result<()> {
-        if self.schema != "voxprint-model/1"
+        // Read-compat: old schema name is still accepted.
+        if (self.schema != MODEL_SCHEMA && self.schema != "voxprint-model/1")
             || !valid_id(&self.id)
             || self.display_name.is_empty()
             || self.app_ids.is_empty()
