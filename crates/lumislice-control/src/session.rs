@@ -1,4 +1,7 @@
 use crate::{
+    operations::{
+        ControlEvent, OperationRegistry, OperationSnapshot, OperationStatus, WorkerOutcome,
+    },
     revision_conflict, success, CommandEnvelope, ControlError, ControlResult, PROTOCOL_VERSION,
 };
 use lumislice_core::{
@@ -15,8 +18,10 @@ use lumislice_workflow::{
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub struct HeadlessSession {
     scene: Scene,
@@ -32,6 +37,9 @@ pub struct HeadlessSession {
     revision: u64,
     job_revision: u64,
     requests: HashMap<String, (String, ControlResult)>,
+    request_order: VecDeque<String>,
+    operations: OperationRegistry,
+    audit: VecDeque<Value>,
 }
 
 impl HeadlessSession {
@@ -66,6 +74,9 @@ impl HeadlessSession {
             revision: 0,
             job_revision: 0,
             requests: HashMap::new(),
+            request_order: VecDeque::new(),
+            operations: OperationRegistry::new(Duration::from_secs(15 * 60)),
+            audit: VecDeque::new(),
         })
     }
 
@@ -110,6 +121,7 @@ impl HeadlessSession {
         expected_revision: Option<u64>,
         request_id: String,
     ) -> Result<ControlResult, ControlError> {
+        self.poll_operations();
         if request_id.trim().is_empty() {
             return Err(ControlError::new(
                 self.revision,
@@ -134,37 +146,453 @@ impl HeadlessSession {
         if expected_revision.is_some_and(|expected| expected != self.revision) {
             return Err(revision_conflict(self.revision));
         }
+        if is_async_operation(command) {
+            let result =
+                self.start_async(command, arguments, request_id.clone(), fingerprint.clone())?;
+            self.cache_request(request_id.clone(), fingerprint, result.clone());
+            self.audit(command, &request_id, "started");
+            return Ok(result);
+        }
         let (result, mutated) = self
             .dispatch(command, arguments)
             .map_err(|error| ControlError::new(self.revision, error_code(&error), error))?;
         if mutated {
-            self.revision = self.revision.checked_add(1).ok_or_else(|| {
-                ControlError::new(
+            self.record_mutation(command)?;
+        }
+        let result = success(self.revision, result);
+        self.cache_request(request_id.clone(), fingerprint, result.clone());
+        self.audit(command, &request_id, "succeeded");
+        Ok(result)
+    }
+
+    pub fn operation(&self, operation_id: &str) -> Result<OperationSnapshot, ControlError> {
+        self.operations.snapshot(operation_id, self.revision)
+    }
+
+    pub fn cancel_operation(
+        &mut self,
+        operation_id: &str,
+    ) -> Result<OperationSnapshot, ControlError> {
+        self.operations.cancel(operation_id, self.revision)
+    }
+
+    pub fn wait_operation(
+        &mut self,
+        operation_id: &str,
+        timeout: Duration,
+    ) -> Result<ControlResult, ControlError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.poll_operations();
+            let snapshot = self.operations.snapshot(operation_id, self.revision)?;
+            if snapshot.status.is_terminal() {
+                if let Some(result) = snapshot.result {
+                    return Ok(result);
+                }
+                return Err(snapshot.error.unwrap_or_else(|| {
+                    ControlError::new(
+                        self.revision,
+                        "operation_failed",
+                        "Operation finished without a result",
+                    )
+                }));
+            }
+            if Instant::now() >= deadline {
+                return Err(ControlError::new(
                     self.revision,
-                    "revision_overflow",
-                    "Session revision overflow",
-                )
-            })?;
-            match command {
-                "job.slice" => self.job_revision = self.revision,
-                "project.new" | "project.open" => self.dirty = false,
-                _ => {
-                    self.dirty = true;
-                    if command != "job.export" {
-                        self.job = None;
-                    }
+                    "wait_timeout",
+                    "The operation is still running; retry operation.wait",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    pub fn poll_operations(&mut self) {
+        let completed = self.operations.poll(self.revision);
+        for completed in completed {
+            let id = completed.operation_id.clone();
+            if completed.starting_revision != self.revision {
+                let error = revision_conflict(self.revision);
+                self.operations.finish(
+                    &id,
+                    OperationStatus::RevisionConflict,
+                    None,
+                    Some(error),
+                    self.revision,
+                );
+                continue;
+            }
+            let mut outcome = match completed.outcome {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    self.operations.finish(
+                        &id,
+                        OperationStatus::Failed,
+                        None,
+                        Some(error),
+                        self.revision,
+                    );
+                    continue;
+                }
+            };
+            let applied = outcome.apply.take().map_or(Ok(()), |apply| apply(self));
+            if let Err(message) = applied {
+                self.operations.finish(
+                    &id,
+                    OperationStatus::Failed,
+                    None,
+                    Some(ControlError::new(
+                        self.revision,
+                        "operation_failed",
+                        message,
+                    )),
+                    self.revision,
+                );
+                continue;
+            }
+            if outcome.mutated {
+                if let Err(error) = self.record_mutation(&completed.command) {
+                    self.operations.finish(
+                        &id,
+                        OperationStatus::Failed,
+                        None,
+                        Some(error),
+                        self.revision,
+                    );
+                    continue;
+                }
+            }
+            let result =
+                ControlResult::operation(self.revision, id.clone(), outcome.result.clone());
+            self.cache_request(completed.request_id, completed.fingerprint, result.clone());
+            self.operations.finish(
+                &id,
+                OperationStatus::Succeeded,
+                Some(result),
+                None,
+                self.revision,
+            );
+        }
+    }
+
+    pub fn events(&self, after: u64, limit: usize) -> (Vec<ControlEvent>, bool, u64) {
+        let (events, truncated) = self.operations.events(after, limit);
+        (events, truncated, self.operations.latest_sequence())
+    }
+
+    pub fn cancel_all(&mut self) {
+        self.operations.cancel_all(self.revision);
+    }
+
+    fn record_mutation(&mut self, command: &str) -> Result<(), ControlError> {
+        self.revision = self.revision.checked_add(1).ok_or_else(|| {
+            ControlError::new(
+                self.revision,
+                "revision_overflow",
+                "Session revision overflow",
+            )
+        })?;
+        match command {
+            "job.slice" => self.job_revision = self.revision,
+            "project.new" | "project.open" => self.dirty = false,
+            _ => {
+                self.dirty = true;
+                if command != "job.export" {
+                    self.job = None;
                 }
             }
         }
-        let result = success(self.revision, result);
-        self.requests
-            .insert(request_id, (fingerprint, result.clone()));
-        Ok(result)
+        Ok(())
+    }
+
+    fn cache_request(&mut self, request_id: String, fingerprint: String, result: ControlResult) {
+        if !self.requests.contains_key(&request_id) {
+            self.request_order.push_back(request_id.clone());
+        }
+        self.requests.insert(request_id, (fingerprint, result));
+        while self.request_order.len() > 1024 {
+            if let Some(oldest) = self.request_order.pop_front() {
+                self.requests.remove(&oldest);
+            }
+        }
+    }
+
+    fn audit(&mut self, command: &str, request_id: &str, outcome: &str) {
+        self.audit.push_back(json!({
+            "request_id": request_id,
+            "operation": command,
+            "revision": self.revision,
+            "outcome": outcome,
+        }));
+        while self.audit.len() > 2048 {
+            self.audit.pop_front();
+        }
+    }
+
+    fn start_async(
+        &mut self,
+        command: &str,
+        arguments: Value,
+        request_id: String,
+        fingerprint: String,
+    ) -> Result<ControlResult, ControlError> {
+        let timeout = arguments
+            .get("timeout_ms")
+            .and_then(Value::as_u64)
+            .map(Duration::from_millis);
+        let starting_revision = self.revision;
+        let worker: Box<
+            dyn FnOnce(
+                    Arc<std::sync::atomic::AtomicBool>,
+                    crate::operations::Progress,
+                ) -> Result<WorkerOutcome, String>
+                + Send,
+        > = match command {
+            "supports.auto" => {
+                let args: AutoSupportsArgs = parse(arguments).map_err(|error| {
+                    ControlError::new(self.revision, "invalid_arguments", error)
+                })?;
+                let level: SupportLevel = args.level.parse::<SupportLevel>().map_err(|error| {
+                    ControlError::new(self.revision, "invalid_arguments", error.to_string())
+                })?;
+                let model = self.scene.model(args.model_id).ok_or_else(|| {
+                    ControlError::new(self.revision, "unknown_model", "Unknown model_id")
+                })?;
+                let mesh = model.world_mesh();
+                let mut profile = self.scene.support_profile();
+                profile.structure = args
+                    .structure
+                    .as_deref()
+                    .map(parse_structure)
+                    .transpose()
+                    .map_err(|error| ControlError::new(self.revision, "invalid_arguments", error))?
+                    .unwrap_or(profile.structure);
+                profile.crosslinks = args.crosslinks.unwrap_or(profile.crosslinks);
+                if let Some(spacing) = args.spacing_mm {
+                    profile.xy_contact_spacing_mm = spacing;
+                }
+                profile.validate().map_err(|error| {
+                    ControlError::new(self.revision, "invalid_arguments", error.to_string())
+                })?;
+                let layer_height = self.settings.layer_height_mm;
+                let model_id = args.model_id;
+                Box::new(move |cancel, progress| {
+                    progress.report(0, Some(1));
+                    progress.check(&cancel)?;
+                    let contacts =
+                        engine::automatic_supports_with_profile(&mesh, profile, layer_height)?;
+                    progress.check(&cancel)?;
+                    let count = contacts.len();
+                    progress.report(1, Some(1));
+                    Ok(WorkerOutcome {
+                        result: json!({"model_id": model_id, "automatic_contacts": count}),
+                        mutated: true,
+                        apply: Some(Box::new(move |session| {
+                            session.scene.set_support_profile(profile);
+                            session
+                                .scene
+                                .regenerate_auto_supports_from_world(model_id, contacts, level);
+                            Ok(())
+                        })),
+                        cleanup: None,
+                    })
+                })
+            }
+            "job.slice" => {
+                let args: SliceArgs = parse(arguments).map_err(|error| {
+                    ControlError::new(self.revision, "invalid_arguments", error)
+                })?;
+                let models = match args.scope.as_deref() {
+                    Some("active") => vec![self
+                        .scene
+                        .selected_model()
+                        .ok_or_else(|| {
+                            ControlError::new(self.revision, "no_active_model", "No active model")
+                        })?
+                        .clone()],
+                    None | Some("all") => self.scene.models().to_vec(),
+                    _ => {
+                        return Err(ControlError::new(
+                            self.revision,
+                            "invalid_arguments",
+                            "scope must be active or all",
+                        ))
+                    }
+                };
+                if models.is_empty() {
+                    return Err(ControlError::new(
+                        self.revision,
+                        "empty_scene",
+                        "There are no models to slice",
+                    ));
+                }
+                let machine = self.printer().machine_profile();
+                let settings = self.settings.clone();
+                let options = engine::SliceOptions {
+                    support_structure: self.scene.support_profile().structure,
+                    crosslinks: self.scene.support_profile().crosslinks,
+                    support_parameters: Some(self.scene.support_profile()),
+                };
+                Box::new(move |cancel, progress| {
+                    progress.report(0, None);
+                    progress.check(&cancel)?;
+                    let job = engine::slice_models_with_options_and_progress(
+                        &models,
+                        &machine,
+                        &settings,
+                        options,
+                        |completed, total| {
+                            progress.report(u64::from(completed), Some(u64::from(total)))
+                        },
+                    )?;
+                    progress.check(&cancel)?;
+                    let result = job_state(&job, starting_revision + 1);
+                    Ok(WorkerOutcome {
+                        result,
+                        mutated: true,
+                        apply: Some(Box::new(move |session| {
+                            session.job = Some(job);
+                            Ok(())
+                        })),
+                        cleanup: None,
+                    })
+                })
+            }
+            "job.export" => {
+                let args: JobExportArgs = parse(arguments).map_err(|error| {
+                    ControlError::new(self.revision, "invalid_arguments", error)
+                })?;
+                if args
+                    .expected_job_revision
+                    .is_some_and(|expected| expected != self.job_revision)
+                {
+                    return Err(revision_conflict(self.revision));
+                }
+                check_overwrite(&args.path, args.overwrite)
+                    .map_err(|error| ControlError::new(self.revision, error_code(&error), error))?;
+                let job = self.job.clone().ok_or_else(|| {
+                    ControlError::new(self.revision, "missing_job", "Slice a job before exporting")
+                })?;
+                let format = output::resolve_output_format(
+                    &self.output_catalog,
+                    self.printer(),
+                    args.format.as_deref(),
+                )
+                .map_err(|error| ControlError::new(self.revision, "invalid_arguments", error))?;
+                output::validate_output_format(&self.output_catalog, self.printer(), &format)
+                    .map_err(|error| {
+                        ControlError::new(self.revision, "invalid_arguments", error)
+                    })?;
+                let printer = self.printer().clone();
+                let path = args.path;
+                let extension = path
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or("out");
+                let unique = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                let temporary =
+                    path.with_extension(format!("{extension}.{}-{unique}.tmp", std::process::id()));
+                let worker_temporary = temporary.clone();
+                let apply_temporary = temporary.clone();
+                let apply_path = path.clone();
+                Box::new(move |cancel, progress| {
+                    progress.report(0, Some(1));
+                    progress.check(&cancel)?;
+                    let bytes = engine::export_with_options(
+                        &job,
+                        &printer,
+                        &worker_temporary,
+                        &format,
+                        None,
+                    )?;
+                    progress.check(&cancel)?;
+                    let format_name = format.extension().to_owned();
+                    progress.report(1, Some(1));
+                    Ok(WorkerOutcome {
+                        result: json!({"path": path, "format": format_name, "bytes": bytes}),
+                        mutated: false,
+                        apply: Some(Box::new(move |_session| {
+                            std::fs::rename(&apply_temporary, &apply_path)
+                                .map_err(|error| error.to_string())?;
+                            Ok(())
+                        })),
+                        cleanup: Some(Box::new(move || {
+                            let _ = std::fs::remove_file(temporary);
+                        })),
+                    })
+                })
+            }
+            _ => {
+                return Err(ControlError::new(
+                    self.revision,
+                    "unknown_operation",
+                    format!("Unknown asynchronous command: {command}"),
+                ))
+            }
+        };
+        self.operations.start(
+            starting_revision,
+            command,
+            request_id,
+            fingerprint,
+            timeout,
+            worker,
+        )
     }
 
     fn dispatch(&mut self, command: &str, arguments: Value) -> Result<(Value, bool), String> {
         match command {
             "session.info" => Ok((self.session_info(), false)),
+            "operation.status" => {
+                let args: OperationArgs = parse(arguments)?;
+                let operation = self
+                    .operation(&args.operation_id)
+                    .map_err(|error| format!("{}: {}", error.code, error.message))?;
+                Ok((json!({"operation": operation}), false))
+            }
+            "operation.wait" => {
+                let args: OperationWaitArgs = parse(arguments)?;
+                let result = self
+                    .wait_operation(
+                        &args.operation_id,
+                        Duration::from_millis(args.timeout_ms.unwrap_or(60_000).min(3_600_000)),
+                    )
+                    .map_err(|error| format!("{}: {}", error.code, error.message))?;
+                Ok((result.result, false))
+            }
+            "operation.cancel" => {
+                let args: OperationArgs = parse(arguments)?;
+                let operation = self
+                    .cancel_operation(&args.operation_id)
+                    .map_err(|error| format!("{}: {}", error.code, error.message))?;
+                Ok((json!({"operation": operation}), false))
+            }
+            "events.read" => {
+                let args: EventsArgs = parse(arguments)?;
+                let (events, truncated, latest_sequence) = self.events(
+                    args.after_sequence.unwrap_or(0),
+                    args.limit.unwrap_or(256).clamp(1, 2048),
+                );
+                Ok((
+                    json!({"events": events, "truncated": truncated, "latest_sequence": latest_sequence}),
+                    false,
+                ))
+            }
+            "audit.read" => {
+                let args: EventsArgs = parse(arguments)?;
+                let entries: Vec<_> = self
+                    .audit
+                    .iter()
+                    .rev()
+                    .take(args.limit.unwrap_or(256).clamp(1, 2048))
+                    .cloned()
+                    .collect();
+                Ok((json!({"entries": entries}), false))
+            }
             "session.capabilities" => Ok((
                 json!({
                     "backend": "headless",
@@ -175,8 +603,7 @@ impl HeadlessSession {
                         "gui_ipc": "phase_3_not_implemented",
                         "printer_send": "not_implemented",
                         "generation": "not_implemented",
-                        "custom_profiles": "not_implemented",
-                        "async_operations": "operations_execute_synchronously"
+                        "custom_profiles": "not_implemented"
                     }
                 }),
                 false,
@@ -636,10 +1063,21 @@ impl HeadlessSession {
     }
 }
 
+impl Drop for HeadlessSession {
+    fn drop(&mut self) {
+        self.cancel_all();
+    }
+}
+
+fn is_async_operation(command: &str) -> bool {
+    matches!(command, "supports.auto" | "job.slice" | "job.export")
+}
+
 fn parse<T: DeserializeOwned>(value: Value) -> Result<T, String> {
     let mut value = value;
     if let Some(object) = value.as_object_mut() {
         object.remove("expected_revision");
+        object.remove("timeout_ms");
     }
     serde_json::from_value(value).map_err(|error| format!("invalid_arguments: {error}"))
 }
@@ -650,6 +1088,16 @@ fn error_code(error: &str) -> &'static str {
         "confirmation_required"
     } else if error.starts_with("revision_conflict") {
         "revision_conflict"
+    } else if error.starts_with("unknown_operation") {
+        "unknown_operation"
+    } else if error.starts_with("wait_timeout") {
+        "wait_timeout"
+    } else if error.starts_with("operation_cancelled") {
+        "operation_cancelled"
+    } else if error.starts_with("operation_timeout") {
+        "operation_timeout"
+    } else if error.starts_with("worker_crashed") {
+        "worker_crashed"
     } else {
         "operation_failed"
     }
@@ -819,6 +1267,26 @@ struct JobExportArgs {
     #[serde(default)]
     overwrite: bool,
     expected_job_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OperationArgs {
+    operation_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OperationWaitArgs {
+    operation_id: String,
+    timeout_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EventsArgs {
+    after_sequence: Option<u64>,
+    limit: Option<usize>,
 }
 
 #[cfg(test)]

@@ -45,6 +45,51 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         false,
     );
     add(
+        "operation.status",
+        "Operation status",
+        "Read supervised worker state and progress.",
+        json!({"operation_id": string()}),
+        vec!["operation_id"],
+        true,
+        false,
+    );
+    add(
+        "operation.wait",
+        "Wait for operation",
+        "Wait for a supervised worker to finish.",
+        json!({"operation_id": string(), "timeout_ms": integer()}),
+        vec!["operation_id"],
+        true,
+        false,
+    );
+    add(
+        "operation.cancel",
+        "Cancel operation",
+        "Cancel a worker and discard its uncommitted result.",
+        json!({"operation_id": string()}),
+        vec!["operation_id"],
+        false,
+        false,
+    );
+    add(
+        "events.read",
+        "Read events",
+        "Read ordered operation events after a sequence number.",
+        json!({"after_sequence": integer(), "limit": integer()}),
+        vec![],
+        true,
+        false,
+    );
+    add(
+        "audit.read",
+        "Read audit log",
+        "Read the bounded, redacted control audit log.",
+        json!({"after_sequence": integer(), "limit": integer()}),
+        vec![],
+        true,
+        false,
+    );
+    add(
         "project.new",
         "New project",
         "Replace the session with an empty in-memory project.",
@@ -408,6 +453,9 @@ fn spec(
     long_running: bool,
 ) -> ToolSpec {
     properties["expected_revision"] = json!({"type": "integer", "minimum": 0});
+    if long_running {
+        properties["timeout_ms"] = json!({"type": "integer", "minimum": 1, "maximum": 3600000});
+    }
     ToolSpec {
         name,
         title,
@@ -470,4 +518,8 @@ fn overwrite_path_properties_with_model() -> Value {
 }
 fn support_position_properties() -> Value {
     json!({"model_id": integer(), "position_mm": vector3(), "level": string()})
+}
+
+pub fn cli_operation_names() -> Vec<&'static str> {
+    tool_specs().into_iter().map(|tool| tool.name).collect()
 }

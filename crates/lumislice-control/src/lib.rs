@@ -1,8 +1,10 @@
+mod operations;
 mod session;
 mod tools;
 
+pub use operations::{ControlEvent, OperationSnapshot, OperationStatus};
 pub use session::HeadlessSession;
-pub use tools::tool_specs;
+pub use tools::{cli_operation_names, tool_specs};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,6 +42,16 @@ impl ControlResult {
             state_uri: STATE_URI.into(),
         }
     }
+
+    pub(crate) fn operation(revision: u64, operation_id: String, result: Value) -> Self {
+        Self {
+            ok: true,
+            revision,
+            operation_id: Some(operation_id),
+            result,
+            state_uri: STATE_URI.into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -61,7 +73,7 @@ impl ControlError {
         }
     }
 
-    fn with_details(mut self, details: Value) -> Self {
+    pub(crate) fn with_details(mut self, details: Value) -> Self {
         self.details = Some(details);
         self
     }

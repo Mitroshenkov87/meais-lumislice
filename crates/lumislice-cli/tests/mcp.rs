@@ -27,13 +27,18 @@ fn request(
     )
     .unwrap();
     child.flush().unwrap();
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
-    assert!(!line.is_empty(), "MCP server closed stdout");
-    let response: Value = serde_json::from_str(line.trim()).unwrap();
-    assert_eq!(response["id"], id);
-    assert!(response.get("error").is_none(), "{response}");
-    response["result"].clone()
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(!line.is_empty(), "MCP server closed stdout");
+        let response: Value = serde_json::from_str(line.trim()).unwrap();
+        if response.get("id").is_none() {
+            continue;
+        }
+        assert_eq!(response["id"], id);
+        assert!(response.get("error").is_none(), "{response}");
+        return response["result"].clone();
+    }
 }
 
 fn call(
@@ -51,7 +56,19 @@ fn call(
         json!({"name": name, "arguments": arguments}),
     );
     assert_eq!(result["isError"], false, "{result}");
-    result["structuredContent"].clone()
+    let content = result["structuredContent"].clone();
+    if let Some(operation_id) = content["operation_id"].as_str() {
+        let waited = request(
+            child,
+            reader,
+            id + 10_000,
+            "tools/call",
+            json!({"name": "operation.wait", "arguments": {"operation_id": operation_id, "timeout_ms": 60000}}),
+        );
+        assert_eq!(waited["isError"], false, "{waited}");
+        return waited["structuredContent"].clone();
+    }
+    content
 }
 
 #[test]
