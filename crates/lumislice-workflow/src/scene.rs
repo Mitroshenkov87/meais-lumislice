@@ -188,7 +188,7 @@ pub struct GeometryEditReport {
     pub supports_removed: usize,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Scene {
     models: Vec<SceneModel>,
     selected: Option<ModelId>,

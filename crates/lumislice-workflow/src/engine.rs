@@ -135,7 +135,7 @@ impl Default for SliceOptions {
 pub struct ParameterJob {
     pub name: String,
     pub model_ids: Vec<crate::scene::ModelId>,
-    pub job: PrintJob,
+    pub job: Arc<PrintJob>,
 }
 
 pub fn slice_parameter_jobs_with_options_and_progress(
@@ -151,7 +151,7 @@ pub fn slice_parameter_jobs_with_options_and_progress(
         return Ok(vec![ParameterJob {
             name: "All models".into(),
             model_ids: models.iter().map(|model| model.id).collect(),
-            job,
+            job: Arc::new(job),
         }]);
     }
     let mut jobs = Vec::new();
@@ -178,7 +178,7 @@ pub fn slice_parameter_jobs_with_options_and_progress(
         jobs.push(ParameterJob {
             name: "Default parameters".into(),
             model_ids: unoverridden.iter().map(|model| model.id).collect(),
-            job,
+            job: Arc::new(job),
         });
     }
     for override_ in settings
@@ -211,7 +211,7 @@ pub fn slice_parameter_jobs_with_options_and_progress(
         jobs.push(ParameterJob {
             name: model.name.clone(),
             model_ids: vec![model.id],
-            job,
+            job: Arc::new(job),
         });
     }
     Ok(jobs)

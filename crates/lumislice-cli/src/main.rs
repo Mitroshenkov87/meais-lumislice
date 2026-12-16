@@ -272,7 +272,7 @@ fn run_shared(config: Config) -> Result<(), String> {
         printer: config.machine_name,
         lay_flat: true,
         supports: config.supports,
-        support_structure: config.support_structure,
+        support_structure: Some(config.support_structure),
         crosslinks: config.crosslinks,
         hollow: config.hollow,
         drain: config.drain_holes,

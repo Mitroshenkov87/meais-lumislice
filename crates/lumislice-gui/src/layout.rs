@@ -3,6 +3,7 @@ use eframe::egui;
 
 pub const MENU_HEIGHT: f32 = 28.0;
 pub const TOOLBAR_HEIGHT: f32 = 36.0;
+pub const PLATFORM_TABS_HEIGHT: f32 = 32.0;
 pub const STATUS_HEIGHT: f32 = 24.0;
 pub const RIGHT_PANEL_WIDTH: f32 = 320.0;
 pub const COLLAPSED_PANEL_WIDTH: f32 = 36.0;
@@ -24,6 +25,12 @@ pub fn toolbar() -> egui::Panel {
     egui::Panel::top("fixed-toolbar")
         .exact_size(TOOLBAR_HEIGHT)
         .frame(bar_frame(4))
+}
+
+pub fn platform_tabs() -> egui::Panel {
+    egui::Panel::top("platform-tabs")
+        .exact_size(PLATFORM_TABS_HEIGHT)
+        .frame(bar_frame(3))
 }
 
 pub fn status_bar() -> egui::Panel {

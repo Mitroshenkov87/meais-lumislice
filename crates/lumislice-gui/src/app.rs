@@ -6,6 +6,7 @@ use crate::labels::{LabelFace, LabelMode, LabelOptions};
 use crate::layer_preview::LayerSelection;
 use crate::layer_tools::{LayerEditor, LayerTool, LayerView, ReferenceMode};
 use crate::model_export::ModelExportResult;
+use crate::platform::{Platform, PlatformId, PlatformRevision, Platforms, SliceCompletion};
 use crate::print_settings::{LayerEdit, PrintSettings, ProjectPrintProfile, VariableLayerHeight};
 use crate::scene::{ModelId, Scene, SceneModel, SupportOrigin};
 use crate::tools::{
@@ -95,11 +96,15 @@ enum WorkerResult {
         level: SupportLevel,
     },
     SliceProgress {
+        platform_id: PlatformId,
+        revision: u64,
         completed: u32,
         total: u32,
     },
     Sliced {
+        platform_id: PlatformId,
         jobs: Vec<engine::ParameterJob>,
+        format: engine::OutputFormat,
         revision: u64,
     },
     Exported {
@@ -128,18 +133,16 @@ enum WorkerResult {
 }
 
 struct HighlightWorkerResult {
+    platform_id: PlatformId,
     revision: u64,
     highlights: HighlightMap,
 }
 
-struct GuiParameterJob {
-    name: String,
-    model_ids: Vec<ModelId>,
-    job: Arc<PrintJob>,
-}
-
 pub struct LumisliceApp {
     language: Language,
+    platforms: Platforms,
+    platform_rename: String,
+    show_platform_rename: bool,
     printers: Vec<Printer>,
     custom_profiles: Vec<CustomPrinterProfile>,
     custom_profiles_path: Option<PathBuf>,
@@ -207,7 +210,7 @@ pub struct LumisliceApp {
     manual_supports: bool,
     selected_support: Option<SupportSelection>,
     job: Option<Arc<PrintJob>>,
-    parameter_jobs: Vec<GuiParameterJob>,
+    parameter_jobs: Vec<engine::ParameterJob>,
     selected_parameter_job: usize,
     job_is_imported: bool,
     job_format: Option<engine::OutputFormat>,
@@ -246,7 +249,6 @@ pub struct LumisliceApp {
     status: String,
     status_is_error: bool,
     project_path: Option<PathBuf>,
-    saved_revision: u64,
     recent: crate::recent::RecentFiles,
     recent_store: Option<PathBuf>,
     generation: crate::generation::GenerationFlow,
@@ -385,8 +387,29 @@ impl LumisliceApp {
             language,
         );
         let native_output_format = engine::OutputFormat::native(&printers[selected_printer]);
+        let mut initial_platform = Platform::new(
+            1,
+            "Platform 1".into(),
+            printers[selected_printer].clone(),
+            print_profile.clone(),
+        );
+        initial_platform.preparation.hollowing = crate::project::HollowingSettings {
+            wall_thickness_mm: preferences.wall_thickness,
+            drain: preferences.drain,
+            drain_diameter_mm: preferences.drain_diameter,
+            infill_density_percent: 30.0,
+        };
+        initial_platform.supports.level = preferences
+            .support_level
+            .parse()
+            .unwrap_or(SupportLevel::Medium);
+        initial_platform.slice_active_only = preferences.slice_active_only;
+        let platforms = Platforms::new(initial_platform);
         let mut app = Self {
             language,
+            platforms,
+            platform_rename: String::new(),
+            show_platform_rename: false,
             printers,
             custom_profiles,
             custom_profiles_path,
@@ -500,7 +523,6 @@ impl LumisliceApp {
             status: Text::Ready.get(language).to_owned(),
             status_is_error: false,
             project_path: None,
-            saved_revision: 0,
             recent: crate::recent::config_dir()
                 .map(|dir| crate::recent::RecentFiles::load(&dir.join("recent.toml")))
                 .unwrap_or_default(),
@@ -604,6 +626,171 @@ impl LumisliceApp {
 
     fn output_choices(&self) -> Vec<crate::output::OutputFormatChoice> {
         crate::output::declared_output_formats(&self.output_formats, self.printer())
+    }
+
+    fn store_active_platform(&mut self) {
+        let printer = self.printer().clone();
+        let hollowing = self.hollowing_settings();
+        let platform = self.platforms.active_mut();
+        platform.scene = self.scene.clone();
+        platform.printer = printer;
+        platform.print_profile = self.print_profile.clone();
+        platform.preparation = crate::platform::PreparationSettings {
+            hollowing,
+            target_height_mm: self.target_height,
+            prepare_hollow: self.prepare_hollow,
+            thickness_threshold_mm: self.thickness_threshold,
+            drain_center: self.drain_center,
+            drain_direction: self.drain_direction,
+            drain_length_mm: self.drain_length,
+        };
+        platform.supports = crate::platform::PlatformSupportSettings {
+            level: self.support_level,
+            structure: self.scene.support_profile().structure,
+            crosslinks: self.scene.support_profile().crosslinks,
+            manual: self.manual_supports,
+        };
+        platform.slice_active_only = self.slice_scope == SliceScope::Active;
+        platform.revision = self.revision;
+        platform.job = self.job.clone();
+        platform.job_is_imported = self.job_is_imported;
+        platform.job_format = self.job_format.clone();
+        platform.parameter_jobs = self.parameter_jobs.clone();
+        platform.selected_parameter_job = self.selected_parameter_job;
+        platform.estimate_job = self.estimate_job.clone();
+        platform.estimate = self.estimate;
+    }
+
+    fn load_active_platform(&mut self) {
+        let platform = self.platforms.active_mut();
+        self.selected_printer = match self
+            .printers
+            .iter()
+            .position(|printer| printer.id == platform.printer.id)
+        {
+            Some(index) => {
+                self.printers[index] = platform.printer.clone();
+                index
+            }
+            None => {
+                self.printers.push(platform.printer.clone());
+                self.printers.len() - 1
+            }
+        };
+        self.plate_mm = [platform.printer.display_mm_x, platform.printer.display_mm_y];
+        self.selected_resin = platform
+            .print_profile
+            .resin_id
+            .as_deref()
+            .and_then(|id| self.resins.iter().position(|resin| resin.id == id));
+        self.print_profile = platform.print_profile.clone();
+        self.scene = std::mem::take(&mut platform.scene);
+        self.target_height = platform.preparation.target_height_mm;
+        self.prepare_hollow = platform.preparation.prepare_hollow;
+        self.thickness_threshold = platform.preparation.thickness_threshold_mm;
+        self.wall_thickness = platform.preparation.hollowing.wall_thickness_mm;
+        self.drain = platform.preparation.hollowing.drain;
+        self.drain_diameter = platform.preparation.hollowing.drain_diameter_mm;
+        self.infill_density = platform.preparation.hollowing.infill_density_percent;
+        self.drain_center = platform.preparation.drain_center;
+        self.drain_direction = platform.preparation.drain_direction;
+        self.drain_length = platform.preparation.drain_length_mm;
+        self.support_level = platform.supports.level;
+        self.manual_supports = platform.supports.manual;
+        self.slice_scope = if platform.slice_active_only {
+            SliceScope::Active
+        } else {
+            SliceScope::All
+        };
+        self.revision = platform.revision;
+        self.job = platform.job.take();
+        self.job_is_imported = platform.job_is_imported;
+        self.job_format = platform.job_format.take();
+        self.parameter_jobs = std::mem::take(&mut platform.parameter_jobs);
+        self.selected_parameter_job = platform.selected_parameter_job;
+        self.estimate_job = platform.estimate_job.take();
+        self.estimate = platform.estimate;
+        self.view_mode = if self.job.is_some() {
+            ViewMode::Layers
+        } else {
+            ViewMode::Model
+        };
+        self.layer_selection = LayerSelection::default();
+        self.layer_view.reset();
+        self.layer_editor = LayerEditor::default();
+        self.layer_reference = None;
+        self.layer_reference_name.clear();
+        self.layer_texture = None;
+        self.layer_texture_number = None;
+        self.mini_view = None;
+        self.mini_texture = None;
+        self.mini_texture_number = None;
+        self.selected_support = None;
+        self.geometry.clear_results();
+        self.two_point_start = None;
+        self.mesh_report = None;
+        self.thickness_report = None;
+        self.transform_edit_active = false;
+        self.out_of_bounds = self
+            .scene
+            .out_of_bounds_model_ids(self.machine_profile().build_volume_mm());
+        self.orbit = viewport::Orbit::default();
+        self.rotate_flyout_open = false;
+        self.slice_progress = None;
+        self.invalidate_highlights();
+    }
+
+    fn switch_platform(&mut self, id: PlatformId) {
+        if id == self.platforms.active_id()
+            || (self.busy.is_some() && self.busy != Some(Operation::Slice))
+        {
+            return;
+        }
+        self.store_active_platform();
+        if self.platforms.switch(id) {
+            self.load_active_platform();
+            self.status = self.t(Text::Ready).to_owned();
+            self.status_is_error = false;
+        }
+    }
+
+    fn add_platform(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.store_active_platform();
+        let number = self.platforms.len() + 1;
+        let printer = self.printer().clone();
+        let profile = self.print_profile.clone();
+        self.platforms
+            .add(format!("Platform {number}"), printer, profile);
+        self.load_active_platform();
+    }
+
+    fn duplicate_platform(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.store_active_platform();
+        self.platforms.duplicate_active();
+        self.load_active_platform();
+    }
+
+    fn delete_platform(&mut self) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.store_active_platform();
+        if self.platforms.delete(self.platforms.active_id()) {
+            self.load_active_platform();
+        }
+    }
+
+    fn rename_platform(&mut self) -> Result<(), String> {
+        let id = self.platforms.active_id();
+        self.platforms.rename(id, &self.platform_rename)?;
+        self.show_platform_rename = false;
+        Ok(())
     }
 
     fn reload_printer_profile(&mut self) {
@@ -818,7 +1005,7 @@ impl LumisliceApp {
     }
 
     fn is_dirty(&self) -> bool {
-        self.revision != self.saved_revision
+        self.platforms.is_dirty() || self.revision != self.platforms.active().saved_revision
     }
 
     fn hollowing_settings(&self) -> crate::project::HollowingSettings {
@@ -836,23 +1023,12 @@ impl LumisliceApp {
         } else {
             path.with_extension("lmsproj")
         };
-        let printer = self.printer().clone();
-        let result = crate::project::save(
-            &path,
-            &self.scene,
-            &printer,
-            self.print_profile.resin_id.as_deref(),
-            self.print_profile.settings(),
-            self.hollowing_settings(),
-            self.support_level,
-            self.scene.support_profile().structure,
-            self.scene.support_profile(),
-            self.slice_scope == SliceScope::Active,
-        );
+        self.store_active_platform();
+        let result = crate::project::save_platforms(&path, &self.platforms);
         match result {
             Ok(()) => {
                 self.project_path = Some(path.clone());
-                self.saved_revision = self.revision;
+                self.platforms.mark_saved();
                 self.record_recent(&path);
                 crate::logging::log(&format!("project saved: {}", path.display()));
                 self.status = format!("{}: {}", self.t(Text::ProjectSaved), path.display());
@@ -899,44 +1075,13 @@ impl LumisliceApp {
 
     fn open_project_file(&mut self, path: PathBuf) -> Result<(), String> {
         let loaded = crate::project::load(&path)?;
-        let printer_id = loaded.printer.id.clone();
-        let index = match self
-            .printers
-            .iter()
-            .position(|printer| printer.id == printer_id)
-        {
-            Some(index) => index,
-            None => {
-                self.printers.push(loaded.printer.clone());
-                self.printers.len() - 1
-            }
-        };
-        self.selected_printer = index;
-        self.selected_output_format = None;
-        self.plate_mm = [self.printer().display_mm_x, self.printer().display_mm_y];
-        self.selected_resin = loaded
-            .print_profile
-            .resin_id
-            .as_deref()
-            .and_then(|id| self.resins.iter().position(|resin| resin.id == id));
-        self.print_profile = loaded.print_profile;
-        self.wall_thickness = loaded.hollowing.wall_thickness_mm;
-        self.drain = loaded.hollowing.drain;
-        self.drain_diameter = loaded.hollowing.drain_diameter_mm;
-        self.infill_density = loaded.hollowing.infill_density_percent;
-        self.support_level = loaded.support_level;
+        self.platforms = loaded.platforms;
+        self.load_active_platform();
+        self.platforms.mark_saved();
         self.two_point_start = None;
-        self.slice_scope = if loaded.slice_active_only {
-            SliceScope::Active
-        } else {
-            SliceScope::All
-        };
-        self.scene = loaded.scene;
         self.project_path = Some(path.clone());
         self.record_recent(&path);
         crate::logging::log(&format!("project opened: {}", path.display()));
-        self.invalidate_job();
-        self.saved_revision = self.revision;
         self.status = format!("{}: {}", self.t(Text::ProjectOpened), path.display());
         self.status_is_error = false;
         Ok(())
@@ -953,7 +1098,7 @@ impl LumisliceApp {
         if let Some(name) = name {
             title = format!("{name} — {product}");
         }
-        if self.is_dirty() && !self.scene.models().is_empty() {
+        if self.is_dirty() {
             title.insert(0, '*');
         }
         if self.last_title.borrow().as_str() != title {
@@ -986,10 +1131,6 @@ impl LumisliceApp {
     fn set_error(&mut self, error: String) {
         self.status = format!("{}: {error}", self.t(Text::OperationFailed));
         self.status_is_error = true;
-    }
-
-    fn select_model(&mut self, id: ModelId) {
-        self.select_model_with_modifiers(id, false, false);
     }
 
     fn select_model_with_modifiers(&mut self, id: ModelId, ctrl: bool, shift: bool) {
@@ -1233,7 +1374,6 @@ impl LumisliceApp {
         if ctx.input(|input| input.viewport().close_requested())
             && !self.allow_close
             && self.is_dirty()
-            && !self.scene.models().is_empty()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_prompt = true;
@@ -1554,10 +1694,13 @@ impl LumisliceApp {
             self.status_is_error = true;
             return;
         }
-        if let Err(error) = self.validated_output() {
-            self.set_error(error);
-            return;
-        }
+        let format = match self.validated_output() {
+            Ok(format) => format,
+            Err(error) => {
+                self.set_error(error);
+                return;
+            }
+        };
         if let Err(error) = self.print_profile.settings().validate() {
             self.set_error(error);
             return;
@@ -1570,6 +1713,7 @@ impl LumisliceApp {
             support_parameters: Some(self.scene.support_profile()),
         };
         let revision = self.revision;
+        let platform_id = self.platforms.active_id();
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -1582,14 +1726,24 @@ impl LumisliceApp {
                 options,
                 move |completed, total| {
                     if progress_sender
-                        .send(WorkerResult::SliceProgress { completed, total })
+                        .send(WorkerResult::SliceProgress {
+                            platform_id,
+                            revision,
+                            completed,
+                            total,
+                        })
                         .is_ok()
                     {
                         progress_ctx.request_repaint();
                     }
                 },
             ) {
-                Ok(jobs) => WorkerResult::Sliced { jobs, revision },
+                Ok(jobs) => WorkerResult::Sliced {
+                    platform_id,
+                    jobs,
+                    format,
+                    revision,
+                },
                 Err(error) => WorkerResult::Failed { error },
             };
             let _ = sender.send(result);
@@ -1616,6 +1770,7 @@ impl LumisliceApp {
     fn start_overhang_detection(&mut self, ctx: &egui::Context) {
         let models = self.scene.models().to_vec();
         let revision = self.highlight_revision;
+        let platform_id = self.platforms.active_id();
         let angle = self.overhang_angle_degrees;
         let layer_height = self.print_profile.settings().layer_height_mm;
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -1630,6 +1785,7 @@ impl LumisliceApp {
                 })
                 .collect();
             let _ = sender.send(HighlightWorkerResult {
+                platform_id,
                 revision,
                 highlights,
             });
@@ -1659,7 +1815,10 @@ impl LumisliceApp {
         };
         self.highlight_busy = false;
         self.highlight_worker_rx = None;
-        if result.revision == self.highlight_revision && self.overhangs_enabled {
+        if result.platform_id == self.platforms.active_id()
+            && result.revision == self.highlight_revision
+            && self.overhangs_enabled
+        {
             self.overhang_highlights = Arc::new(result.highlights);
             self.highlight_dirty = false;
         }
@@ -1775,8 +1934,9 @@ impl LumisliceApp {
         let settings = self.print_profile.settings().clone();
         let format = self.model_export_format.clone();
         let slice_options = engine::SliceOptions {
-            support_structure: self.support_structure,
-            crosslinks: self.crosslinks,
+            support_structure: self.scene.support_profile().structure,
+            crosslinks: self.scene.support_profile().crosslinks,
+            support_parameters: Some(self.scene.support_profile()),
         };
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
@@ -1963,8 +2123,15 @@ impl LumisliceApp {
                 return;
             };
             match receiver.try_recv() {
-                Ok(WorkerResult::SliceProgress { completed, total }) => {
-                    self.slice_progress = Some((completed, total));
+                Ok(WorkerResult::SliceProgress {
+                    platform_id,
+                    revision,
+                    completed,
+                    total,
+                }) => {
+                    if platform_id == self.platforms.active_id() && revision == self.revision {
+                        self.slice_progress = Some((completed, total));
+                    }
                 }
                 Ok(result) => break result,
                 Err(TryRecvError::Empty) => return,
@@ -2125,44 +2292,57 @@ impl LumisliceApp {
                     self.status_is_error = false;
                 }
             }
-            WorkerResult::Sliced { jobs, revision } => {
-                if revision == self.revision {
-                    let parameter_jobs: Vec<_> = jobs
-                        .into_iter()
-                        .map(|parameter_job| GuiParameterJob {
-                            name: parameter_job.name,
-                            model_ids: parameter_job.model_ids,
-                            job: Arc::new(parameter_job.job),
-                        })
-                        .collect();
-                    let Some(first) = parameter_jobs.first() else {
+            WorkerResult::Sliced {
+                platform_id,
+                jobs,
+                format,
+                revision,
+            } => {
+                if jobs.is_empty() {
+                    if platform_id == self.platforms.active_id() {
                         self.set_error("Slicing produced no parameter jobs".into());
-                        return;
-                    };
-                    let estimate = PrintEstimate::from_job(&first.job);
-                    self.status = self.t(Text::SliceDone).to_owned();
-                    self.status_is_error = false;
-                    self.layer_selection = LayerSelection::default();
-                    self.layer_view.reset();
-                    self.layer_editor = LayerEditor::default();
-                    self.layer_reference = None;
-                    self.layer_reference_name.clear();
-                    self.layer_texture = None;
-                    self.layer_texture_number = None;
-                    self.mini_view = None;
-                    self.mini_texture = None;
-                    self.mini_texture_number = None;
-                    self.view_mode = ViewMode::Layers;
-                    self.estimate_job = None;
-                    self.estimate = Some(estimate);
-                    self.job = Some(first.job.clone());
-                    self.selected_parameter_job = 0;
-                    self.parameter_jobs = parameter_jobs;
-                    self.job_is_imported = false;
-                    self.job_format = Some(engine::OutputFormat::native(self.printer()));
+                    }
+                    return;
+                }
+                if platform_id == self.platforms.active_id() {
+                    if revision == self.revision {
+                        let estimate = PrintEstimate::from_job(&jobs[0].job);
+                        self.status = self.t(Text::SliceDone).to_owned();
+                        self.status_is_error = false;
+                        self.layer_selection = LayerSelection::default();
+                        self.layer_view.reset();
+                        self.layer_editor = LayerEditor::default();
+                        self.layer_reference = None;
+                        self.layer_reference_name.clear();
+                        self.layer_texture = None;
+                        self.layer_texture_number = None;
+                        self.mini_view = None;
+                        self.mini_texture = None;
+                        self.mini_texture_number = None;
+                        self.view_mode = ViewMode::Layers;
+                        self.estimate_job = None;
+                        self.estimate = Some(estimate);
+                        self.job = Some(jobs[0].job.clone());
+                        self.selected_parameter_job = 0;
+                        self.parameter_jobs = jobs;
+                        self.job_is_imported = false;
+                        self.job_format = Some(format);
+                    } else {
+                        self.status = self.t(Text::Ready).to_owned();
+                        self.status_is_error = false;
+                    }
                 } else {
-                    self.status = self.t(Text::Ready).to_owned();
-                    self.status_is_error = false;
+                    let key = PlatformRevision {
+                        id: platform_id,
+                        revision,
+                    };
+                    match self.platforms.complete_parameter_slice(key, jobs, format) {
+                        SliceCompletion::Applied => {
+                            self.status = self.t(Text::SliceDone).to_owned();
+                            self.status_is_error = false;
+                        }
+                        SliceCompletion::Stale | SliceCompletion::Missing => {}
+                    }
                 }
             }
             WorkerResult::Exported { bytes, path } => {
@@ -2255,6 +2435,117 @@ impl LumisliceApp {
                 });
             });
         ctx.request_repaint_after(Duration::from_millis(16));
+    }
+
+    fn platform_tabs(&mut self, ui: &mut egui::Ui) {
+        let idle = self.busy.is_none() && !self.generation.is_active();
+        let can_switch = !self.generation.is_active()
+            && (self.busy.is_none() || self.busy == Some(Operation::Slice));
+        let platforms: Vec<_> = self
+            .platforms
+            .iter()
+            .map(|platform| (platform.id, platform.name.clone()))
+            .collect();
+        let active = self.platforms.active_id();
+        let mut switch = None;
+        let mut add = false;
+        let mut duplicate = false;
+        let mut rename = false;
+        let mut delete = false;
+        layout::platform_tabs().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(self.t(Text::Platforms)).color(theme::MUTED));
+                for (id, name) in platforms {
+                    let response = ui.add_enabled(
+                        can_switch,
+                        egui::Button::selectable(
+                            id == active,
+                            RichText::new(name).color(theme::TEXT),
+                        ),
+                    );
+                    if response.clicked() {
+                        switch = Some(id);
+                    }
+                    if idle && response.double_clicked() {
+                        rename = true;
+                    }
+                }
+                if ui
+                    .add_enabled(idle, egui::Button::new("+"))
+                    .on_hover_text(self.t(Text::AddPlatform))
+                    .clicked()
+                {
+                    add = true;
+                }
+                ui.separator();
+                if ui
+                    .add_enabled(idle, egui::Button::new(self.t(Text::DuplicatePlatform)))
+                    .clicked()
+                {
+                    duplicate = true;
+                }
+                if ui
+                    .add_enabled(idle, egui::Button::new(self.t(Text::RenamePlatform)))
+                    .clicked()
+                {
+                    rename = true;
+                }
+                if ui
+                    .add_enabled(
+                        idle && self.platforms.len() > 1,
+                        egui::Button::new(self.t(Text::DeletePlatform)),
+                    )
+                    .clicked()
+                {
+                    delete = true;
+                }
+            });
+        });
+        if let Some(id) = switch {
+            self.switch_platform(id);
+        }
+        if add {
+            self.add_platform();
+        }
+        if duplicate {
+            self.duplicate_platform();
+        }
+        if delete {
+            self.delete_platform();
+        }
+        if rename {
+            self.platform_rename = self.platforms.active().name.clone();
+            self.show_platform_rename = true;
+        }
+    }
+
+    fn platform_rename_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.show_platform_rename {
+            return;
+        }
+        let mut open = self.show_platform_rename;
+        let mut apply = false;
+        egui::Window::new(self.t(Text::RenamePlatform))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.label(self.t(Text::PlatformName));
+                let response = ui.text_edit_singleline(&mut self.platform_rename);
+                if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    apply = true;
+                }
+                if ui.button(self.t(Text::Save)).clicked() {
+                    apply = true;
+                }
+            });
+        self.show_platform_rename = open;
+        if apply {
+            if let Err(error) = self.rename_platform() {
+                self.show_platform_rename = true;
+                self.set_error(error);
+            }
+        }
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
@@ -6395,6 +6686,7 @@ impl eframe::App for LumisliceApp {
         self.update_window_title(ui.ctx());
         self.ensure_overhang_detection(ui.ctx());
         self.menu_bar(ui);
+        self.platform_tabs(ui);
         self.toolbar(ui);
         layout::status_bar().show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -6562,6 +6854,7 @@ impl eframe::App for LumisliceApp {
         });
         self.custom_printer_dialog(ui);
         self.custom_resin_dialog(ui);
+        self.platform_rename_dialog(ui);
         self.calibration_dialog(ui);
         self.network_dialog(ui);
         self.separate_models_export_dialog(ui);

@@ -97,10 +97,11 @@ pub struct Config {
     pub models: Vec<PathBuf>,
     pub inspect: Option<PathBuf>,
     pub printer: String,
+    pub platform: Option<String>,
     pub lay_flat: bool,
     pub auto_orient: bool,
     pub supports: Option<SupportLevel>,
-    pub support_structure: SupportStructure,
+    pub support_structure: Option<SupportStructure>,
     pub crosslinks: bool,
     pub hollow: bool,
     pub drain: bool,
@@ -122,10 +123,11 @@ impl Default for Config {
             models: Vec::new(),
             inspect: None,
             printer: String::new(),
+            platform: None,
             lay_flat: false,
             auto_orient: false,
             supports: None,
-            support_structure: SupportStructure::Pillars,
+            support_structure: None,
             crosslinks: false,
             hollow: false,
             drain: true,
@@ -158,6 +160,7 @@ pub struct Report {
 pub fn is_headless(args: &[OsString]) -> bool {
     const FLAGS: &[&str] = &[
         "--printer",
+        "--platform",
         "--lay-flat",
         "--auto-orient",
         "--supports",
@@ -215,10 +218,11 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
     let mut models = Vec::new();
     let mut inspect = None;
     let mut printer = None;
+    let mut platform = None;
     let mut lay_flat = false;
     let mut auto_orient = false;
     let mut supports = None;
-    let mut support_structure = SupportStructure::Pillars;
+    let mut support_structure = None;
     let mut crosslinks = false;
     let mut hollow = false;
     let mut slice = false;
@@ -289,6 +293,13 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
                         .map_err(|_| "--printer requires a valid UTF-8 name".to_owned())?,
                 );
             }
+            "--platform" => {
+                platform = Some(
+                    value
+                        .into_string()
+                        .map_err(|_| "--platform requires a valid UTF-8 id or name".to_owned())?,
+                );
+            }
             "--supports" => {
                 let value = value
                     .to_str()
@@ -303,9 +314,11 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
                 let value = value.to_str().ok_or_else(|| {
                     "--support-structure requires pillars, branches, or tree".to_owned()
                 })?;
-                support_structure = value
-                    .parse()
-                    .map_err(|error: lumislice_core::Error| error.to_string())?;
+                support_structure = Some(
+                    value
+                        .parse()
+                        .map_err(|error: lumislice_core::Error| error.to_string())?,
+                );
             }
             "--export" => {
                 if value.is_empty() {
@@ -436,10 +449,11 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
     if inspect.is_some()
         && (!models.is_empty()
             || printer.is_some()
+            || platform.is_some()
             || lay_flat
             || auto_orient
             || supports.is_some()
-            || support_structure != SupportStructure::Pillars
+            || support_structure.is_some()
             || crosslinks
             || hollow
             || slice
@@ -475,6 +489,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
         models,
         inspect,
         printer,
+        platform,
         lay_flat,
         auto_orient,
         supports,
@@ -568,32 +583,68 @@ pub fn run(config: &Config) -> Result<Report, String> {
         });
     }
     let database = PrinterDatabase::built_in().map_err(|error| error.to_string())?;
-    let printer = database
-        .lookup(&config.printer)
-        .map_err(|error| error.to_string())?
-        .clone();
+    let printer = match database.lookup(&config.printer) {
+        Ok(printer) => printer.clone(),
+        Err(error)
+            if config
+                .models
+                .iter()
+                .any(|path| crate::project::is_project_path(path)) =>
+        {
+            database
+                .printers()
+                .first()
+                .cloned()
+                .ok_or_else(|| error.to_string())?
+        }
+        Err(error) => return Err(error.to_string()),
+    };
     run_with_printer(config, &printer)
 }
 
 pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, String> {
+    let project_paths: Vec<_> = config
+        .models
+        .iter()
+        .filter(|path| crate::project::is_project_path(path))
+        .collect();
+    if project_paths.len() > 1 {
+        return Err("headless mode accepts at most one project".into());
+    }
+    let mut loaded_project = project_paths
+        .first()
+        .map(|path| crate::project::load(path))
+        .transpose()?;
+    if let Some(loaded) = loaded_project.as_mut() {
+        loaded.select(config.platform.as_deref())?;
+    } else if config.platform.is_some() {
+        return Err("--platform requires a project opened with --open".into());
+    }
+    let project_platform = loaded_project
+        .as_ref()
+        .map(|loaded| loaded.active().clone());
+    let printer = project_platform
+        .as_ref()
+        .map_or_else(|| printer.clone(), |platform| platform.printer.clone());
     if config.export.is_some() {
         let format = config
             .format
             .clone()
-            .unwrap_or_else(|| engine::OutputFormat::native(printer));
-        crate::output::validate_printer_output(printer, &format)
+            .unwrap_or_else(|| engine::OutputFormat::native(&printer));
+        crate::output::validate_printer_output(&printer, &format)
             .map_err(|error| error.to_string())?;
     }
 
     let mut scene = Scene::default();
-    let mut project_settings: Option<PrintSettings> = None;
     for path in &config.models {
         if crate::project::is_project_path(path) {
-            let loaded = crate::project::load(path)?;
-            scene = loaded.scene;
-            project_settings = Some(loaded.print_profile.settings().clone());
+            scene = project_platform
+                .as_ref()
+                .expect("project was loaded")
+                .scene
+                .clone();
         } else {
-            engine::load_model_into_scene(&mut scene, printer, path.clone())?;
+            engine::load_model_into_scene(&mut scene, &printer, path.clone())?;
         }
     }
     let mut orientation = None;
@@ -636,7 +687,7 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
             .ok_or_else(|| "The selected model no longer exists".to_owned())?;
         let layer_height = config
             .layer_height_mm
-            .unwrap_or_else(|| startup_layer_height(printer));
+            .unwrap_or_else(|| startup_layer_height(&printer));
         let contacts = engine::automatic_supports(&model.world_mesh(), level, layer_height)?;
         if !scene.regenerate_auto_supports_from_world(active, contacts, level) {
             return Err("The selected model no longer exists".into());
@@ -660,7 +711,7 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
             config
                 .resin
                 .as_ref()
-                .map_or_else(|| resin.matches_printer(printer), |id| &resin.id == id)
+                .map_or_else(|| resin.matches_printer(&printer), |id| &resin.id == id)
         });
     if config.resin.is_some() && resin.is_none() {
         return Err(format!(
@@ -668,7 +719,7 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
             config.resin.as_deref().unwrap_or_default()
         ));
     }
-    let profile = ProjectPrintProfile::new(printer, resin);
+    let profile = ProjectPrintProfile::new(&printer, resin);
     let custom_settings = config.resin.as_ref().and_then(|id| {
         custom_resins
             .iter()
@@ -679,22 +730,47 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
         settings
     } else if config.resin.is_some() {
         profile.settings().clone()
+    } else if let Some(platform) = &project_platform {
+        platform.print_profile.settings().clone()
     } else {
-        project_settings.unwrap_or_else(|| profile.settings().clone())
+        profile.settings().clone()
     };
     if let Some(layer_height) = config.layer_height_mm {
         settings.layer_height_mm = layer_height;
     }
     config.settings.apply(&mut settings);
     settings.validate_with_layer_height_limit(printer.build_height_mm)?;
+    let support_structure = config.support_structure.unwrap_or_else(|| {
+        project_platform
+            .as_ref()
+            .map_or(SupportStructure::Pillars, |platform| {
+                platform.supports.structure
+            })
+    });
+    let crosslinks = config.crosslinks
+        || project_platform
+            .as_ref()
+            .is_some_and(|platform| platform.supports.crosslinks);
+    let models = if project_platform
+        .as_ref()
+        .is_some_and(|platform| platform.slice_active_only)
+    {
+        scene
+            .selected_model()
+            .cloned()
+            .into_iter()
+            .collect::<Vec<_>>()
+    } else {
+        scene.models().to_vec()
+    };
     let job = engine::slice_models_with_options_and_progress(
-        scene.models(),
+        &models,
         &printer.machine_profile(),
         &settings,
         engine::SliceOptions {
-            support_structure: config.support_structure,
-            crosslinks: config.crosslinks,
-            support_parameters: None,
+            support_structure,
+            crosslinks,
+            support_parameters: Some(scene.support_profile()),
         },
         |_, _| {},
     )?;
@@ -703,7 +779,7 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
             let format = config
                 .format
                 .clone()
-                .unwrap_or_else(|| engine::OutputFormat::native(printer));
+                .unwrap_or_else(|| engine::OutputFormat::native(&printer));
             let mut path = path.clone();
             if path.extension().is_none() {
                 path.set_extension(format.extension());
@@ -834,6 +910,8 @@ mod tests {
             "--slice",
             "--anti-alias-level",
             "4",
+            "--support-structure",
+            "pillars",
             "--variable-layer",
             "3:0.1",
             "--layer-exposure",
@@ -855,6 +933,7 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(config.settings.anti_alias_level, Some(4));
+        assert_eq!(config.support_structure, Some(SupportStructure::Pillars));
         assert_eq!(config.settings.variable_layers[0].from_layer, 3);
         assert_eq!(config.settings.variable_layers[0].layer_height_mm, 0.1);
         assert_eq!(config.settings.layer_edits[0].exposure_s, Some(7.5));
@@ -1058,5 +1137,144 @@ mod tests {
     #[test]
     fn inspection_rejects_slicing_options() {
         assert!(parse_args(args(&["--inspect", "job.ctb", "--open", "cube.stl"])).is_err());
+    }
+
+    #[test]
+    fn project_platform_selection_uses_saved_profiles_and_defaults_to_active() {
+        use crate::platform::{Platform, Platforms};
+        use std::sync::Arc;
+
+        let mut first = {
+            let printer = small_printer();
+            let profile = ProjectPrintProfile::from_parts(
+                &printer,
+                None,
+                PrintSettings::from_profiles(&printer, None),
+            );
+            Platform::new(4, "Fine".into(), printer, profile)
+        };
+        first.print_profile.settings_mut().layer_height_mm = 0.1;
+        let mesh = Arc::new(lumislice_slice::stl::load_stl(cube()).unwrap());
+        first
+            .scene
+            .add_model("Fine cube".into(), None, mesh.clone(), [30.0, 30.0]);
+
+        let mut second = {
+            let printer = small_printer();
+            let profile = ProjectPrintProfile::from_parts(
+                &printer,
+                None,
+                PrintSettings::from_profiles(&printer, None),
+            );
+            Platform::new(8, "Fast".into(), printer, profile)
+        };
+        second.print_profile.settings_mut().layer_height_mm = 0.25;
+        second.print_profile.settings_mut().exposure_s = 7.5;
+        second
+            .scene
+            .add_model("Fast cube".into(), None, mesh, [30.0, 30.0]);
+        let platforms = Platforms::from_parts(vec![first, second], 4).unwrap();
+        let project = output_path("lmsproj");
+        crate::project::save_platforms(&project, &platforms).unwrap();
+
+        let config = Config {
+            models: vec![project.clone()],
+            printer: "project".into(),
+            slice: true,
+            ..Config::default()
+        };
+        let report = run_with_printer(&config, &small_printer()).unwrap();
+        assert_eq!(report.layers, 100);
+
+        let output = output_path("ctb");
+        let config = Config {
+            models: vec![project.clone()],
+            printer: "project".into(),
+            platform: Some("Fast".into()),
+            slice: true,
+            export: Some(output.clone()),
+            ..Config::default()
+        };
+        let report = run_with_printer(&config, &small_printer()).unwrap();
+        assert_eq!(report.layers, 40);
+        let bytes = std::fs::read(&output).unwrap();
+        let job = lumislice_fileformats::ctb_encrypted::read(
+            &bytes,
+            &lumislice_fileformats::ctb_encrypted::EncryptionMaterial::uvtools_compatible(),
+        )
+        .unwrap();
+        assert_eq!(job.normal.exposure_s, 7.5);
+        assert_eq!(job.layers.len(), 40);
+
+        let config = Config {
+            platform: Some("8".into()),
+            export: None,
+            ..config
+        };
+        assert_eq!(
+            run_with_printer(&config, &small_printer()).unwrap().layers,
+            40
+        );
+        let invalid = Config {
+            platform: Some("missing".into()),
+            ..config
+        };
+        assert!(run_with_printer(&invalid, &small_printer())
+            .unwrap_err()
+            .contains("unknown project platform"));
+        std::fs::remove_file(output).unwrap();
+        std::fs::remove_file(project).unwrap();
+    }
+
+    #[test]
+    fn legacy_project_headless_defaults_to_its_only_platform() {
+        let printer = small_printer();
+        let mut scene = Scene::default();
+        engine::load_model_into_scene(&mut scene, &printer, cube()).unwrap();
+        let mut settings = PrintSettings::from_profiles(&printer, None);
+        settings.layer_height_mm = 0.25;
+        let project = output_path("lmsproj");
+        crate::project::save(
+            &project,
+            &scene,
+            &printer,
+            None,
+            &settings,
+            crate::project::HollowingSettings {
+                wall_thickness_mm: 2.0,
+                drain: true,
+                drain_diameter_mm: 5.0,
+                infill_density_percent: 30.0,
+            },
+            SupportLevel::Medium,
+            SupportStructure::Pillars,
+            scene.support_profile(),
+            false,
+        )
+        .unwrap();
+        let config = Config {
+            models: vec![project.clone()],
+            printer: "project".into(),
+            slice: true,
+            ..Config::default()
+        };
+        assert_eq!(run_with_printer(&config, &printer).unwrap().layers, 40);
+        std::fs::remove_file(project).unwrap();
+    }
+
+    #[test]
+    fn parses_platform_selection() {
+        let config = parse_args(args(&[
+            "--open",
+            "project.lmsproj",
+            "--printer",
+            "project",
+            "--platform",
+            "Platform 2",
+            "--slice",
+        ]))
+        .unwrap();
+        assert_eq!(config.platform.as_deref(), Some("Platform 2"));
+        assert!(parse_args(args(&["--inspect", "job.ctb", "--platform", "1"])).is_err());
     }
 }
