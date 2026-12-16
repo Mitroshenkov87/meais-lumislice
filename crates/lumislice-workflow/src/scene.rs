@@ -1,6 +1,6 @@
 use crate::labels::{self, LabelOptions, ModelLabel};
 use lumislice_slice::{Mesh, Vec3};
-use lumislice_supports::{ContactPoint, SupportLevel};
+use lumislice_supports::{ContactPoint, SupportLevel, SupportProfile};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -60,6 +60,8 @@ pub struct SceneSupport {
     pub position: Vec3,
     pub level: SupportLevel,
     pub origin: SupportOrigin,
+    pub parameters: Option<SupportProfile>,
+    pub link_to: Option<SupportId>,
 }
 
 #[derive(Clone, Debug)]
@@ -159,6 +161,10 @@ enum Action {
         after: Vec<SceneModel>,
         selected: ModelId,
     },
+    SetSupportProfile {
+        before: SupportProfile,
+        after: SupportProfile,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -191,11 +197,52 @@ pub struct Scene {
     next_id: ModelId,
     next_support_id: SupportId,
     next_label_id: LabelId,
+    support_profile: SupportProfile,
     undo: Vec<HistoryEntry>,
     redo: Vec<HistoryEntry>,
 }
 
 impl Scene {
+    pub fn with_support_profile(support_profile: SupportProfile) -> Self {
+        Self {
+            support_profile,
+            ..Self::default()
+        }
+    }
+
+    pub fn support_profile(&self) -> SupportProfile {
+        self.support_profile
+    }
+
+    pub fn set_support_profile(&mut self, profile: SupportProfile) -> bool {
+        if self.support_profile == profile || profile.validate().is_err() {
+            return false;
+        }
+        let before = std::mem::replace(&mut self.support_profile, profile);
+        if let Some(entry) = self.undo.last_mut() {
+            if let Action::SetSupportProfile { after, .. } = &mut entry.action {
+                *after = profile;
+                self.redo.clear();
+                return true;
+            }
+        }
+        let selection = self.selection_snapshot();
+        self.undo.push(HistoryEntry {
+            action: Action::SetSupportProfile {
+                before,
+                after: profile,
+            },
+            selection_before: selection.clone(),
+            selection_after: selection,
+        });
+        self.redo.clear();
+        true
+    }
+
+    pub(crate) fn replace_support_profile(&mut self, profile: SupportProfile) {
+        self.support_profile = profile;
+    }
+
     pub fn models(&self) -> &[SceneModel] {
         &self.models
     }
@@ -392,8 +439,14 @@ impl Scene {
             model.name = format!("{} #{}", model.name, id);
             model.transform.position[0] += 10.0;
             model.transform.position[1] += 10.0;
+            let mut support_ids = std::collections::HashMap::new();
             for support in &mut model.supports {
+                let old_id = support.id;
                 support.id = self.allocate_support_id();
+                support_ids.insert(old_id, support.id);
+            }
+            for support in &mut model.supports {
+                support.link_to = support.link_to.and_then(|id| support_ids.get(&id).copied());
             }
             for label in &mut model.labels {
                 label.id = self.allocate_label_id();
@@ -673,20 +726,140 @@ impl Scene {
         position: Vec3,
         level: SupportLevel,
     ) -> Option<SupportId> {
-        if !position.iter().all(|value| value.is_finite()) {
-            return None;
+        self.add_support_batch(id, &[position], level, &[])
+            .first()
+            .copied()
+    }
+
+    pub fn add_support_batch(
+        &mut self,
+        id: ModelId,
+        positions: &[Vec3],
+        level: SupportLevel,
+        links: &[(usize, usize)],
+    ) -> Vec<SupportId> {
+        self.add_support_batch_with_external(id, positions, level, links, &[])
+    }
+
+    pub fn add_support_batch_with_external(
+        &mut self,
+        id: ModelId,
+        positions: &[Vec3],
+        level: SupportLevel,
+        links: &[(usize, usize)],
+        external_links: &[(usize, SupportId)],
+    ) -> Vec<SupportId> {
+        if positions.is_empty()
+            || positions.iter().flatten().any(|value| !value.is_finite())
+            || links
+                .iter()
+                .any(|&(from, to)| from >= positions.len() || to >= positions.len() || from == to)
+            || external_links.iter().any(|(from, target)| {
+                *from >= positions.len()
+                    || self.model(id).is_none_or(|model| {
+                        !model.supports.iter().any(|support| support.id == *target)
+                    })
+            })
+            || self.model(id).is_none()
+        {
+            return Vec::new();
         }
-        let model = self.model(id)?;
-        let mut supports = model.supports.clone();
-        let support_id = self.allocate_support_id();
-        supports.push(SceneSupport {
-            id: support_id,
-            position,
-            level,
-            origin: SupportOrigin::Manual,
-        });
+        let mut supports = self
+            .model(id)
+            .map_or_else(Vec::new, |model| model.supports.clone());
+        let first_index = supports.len();
+        let ids: Vec<_> = positions
+            .iter()
+            .map(|_| self.allocate_support_id())
+            .collect();
+        supports.extend(
+            positions
+                .iter()
+                .zip(&ids)
+                .map(|(position, support_id)| SceneSupport {
+                    id: *support_id,
+                    position: *position,
+                    level,
+                    origin: SupportOrigin::Manual,
+                    parameters: None,
+                    link_to: None,
+                }),
+        );
+        for &(from, to) in links {
+            supports[first_index + from].link_to = Some(ids[to]);
+        }
+        for &(from, target) in external_links {
+            supports[first_index + from].link_to = Some(target);
+        }
         self.set_supports(id, supports, None);
-        Some(support_id)
+        ids
+    }
+
+    pub fn set_support_parameters(
+        &mut self,
+        id: ModelId,
+        support_id: SupportId,
+        parameters: Option<SupportProfile>,
+    ) -> bool {
+        if parameters
+            .as_ref()
+            .is_some_and(|profile| profile.validate().is_err())
+        {
+            return false;
+        }
+        let Some(model) = self.model(id) else {
+            return false;
+        };
+        let mut supports = model.supports.clone();
+        let Some(support) = supports.iter_mut().find(|support| support.id == support_id) else {
+            return false;
+        };
+        if support.parameters == parameters {
+            return true;
+        }
+        support.parameters = parameters;
+        self.set_supports(id, supports, Some(support_id));
+        true
+    }
+
+    pub fn link_supports(
+        &mut self,
+        id: ModelId,
+        support_id: SupportId,
+        target_id: SupportId,
+    ) -> bool {
+        self.link_support_pairs(id, &[(support_id, target_id)])
+    }
+
+    pub fn link_support_pairs(&mut self, id: ModelId, links: &[(SupportId, SupportId)]) -> bool {
+        if links.is_empty() || links.iter().any(|(from, to)| from == to) {
+            return false;
+        }
+        let Some(model) = self.model(id) else {
+            return false;
+        };
+        if links.iter().any(|(from, to)| {
+            !model.supports.iter().any(|support| support.id == *from)
+                || !model.supports.iter().any(|support| support.id == *to)
+        }) {
+            return false;
+        }
+        let mut supports = model.supports.clone();
+        let mut changed = false;
+        for &(from, to) in links {
+            let support = supports
+                .iter_mut()
+                .find(|support| support.id == from)
+                .expect("support checked above");
+            if support.link_to != Some(to) {
+                support.link_to = Some(to);
+                changed = true;
+            }
+        }
+        if changed {
+            self.set_supports(id, supports, None);
+        }
+        true
     }
 
     pub fn remove_support(&mut self, id: ModelId, support_id: SupportId) -> bool {
@@ -696,6 +869,11 @@ impl Scene {
         let mut supports = model.supports.clone();
         let previous_len = supports.len();
         supports.retain(|support| support.id != support_id);
+        for support in &mut supports {
+            if support.link_to == Some(support_id) {
+                support.link_to = None;
+            }
+        }
         if supports.len() == previous_len {
             return false;
         }
@@ -769,6 +947,8 @@ impl Scene {
                 position: contact.position,
                 level,
                 origin: SupportOrigin::Auto,
+                parameters: None,
+                link_to: None,
             });
         }
         self.set_supports(id, supports, None);
@@ -1206,8 +1386,21 @@ impl Scene {
                 if support.id == 0
                     || !support_ids.insert(support.id)
                     || !support.position.iter().all(|value| value.is_finite())
+                    || support
+                        .parameters
+                        .as_ref()
+                        .is_some_and(|profile| profile.validate().is_err())
+                    || support.link_to.is_some_and(|target| {
+                        target == support.id
+                            || !model
+                                .supports
+                                .iter()
+                                .any(|candidate| candidate.id == target)
+                    })
                 {
-                    return Err("Project support IDs and positions are invalid".into());
+                    return Err(
+                        "Project support IDs, positions, links, or parameters are invalid".into(),
+                    );
                 }
                 next_support_id = next_support_id.max(support.id);
             }
@@ -1319,6 +1512,7 @@ impl Scene {
             }
             Action::SetSupports { id, before, .. } => self.apply_supports(*id, before),
             Action::ReplaceModels { before, .. } => self.models = before.clone(),
+            Action::SetSupportProfile { before, .. } => self.support_profile = *before,
         }
         self.restore_selection(entry.selection_before.clone());
         self.redo.push(entry);
@@ -1346,6 +1540,7 @@ impl Scene {
             }
             Action::SetSupports { id, after, .. } => self.apply_supports(*id, after),
             Action::ReplaceModels { after, .. } => self.models = after.clone(),
+            Action::SetSupportProfile { after, .. } => self.support_profile = *after,
         }
         self.restore_selection(entry.selection_after.clone());
         self.undo.push(entry);
@@ -1385,7 +1580,8 @@ impl Scene {
             | Action::SetGeometry { .. }
             | Action::SetTransform { .. }
             | Action::GroupTransform { .. }
-            | Action::SetSupports { .. } => unreachable!(),
+            | Action::SetSupports { .. }
+            | Action::SetSupportProfile { .. } => unreachable!(),
         }
         self.undo.push(HistoryEntry {
             action,
@@ -2137,6 +2333,45 @@ mod tests {
         assert!(scene.redo());
         assert!(scene.clear_supports(model_id));
         assert!(scene.selected_model().unwrap().supports.is_empty());
+    }
+
+    #[test]
+    fn batch_authoring_links_overrides_and_global_parameters_are_undoable() {
+        let mut scene = Scene::default();
+        let model_id = add_cube(&mut scene, "Cube");
+        let original_profile = scene.support_profile();
+        let mut profile = original_profile;
+        profile.pillar_diameter_mm = 2.4;
+        assert!(scene.set_support_profile(profile));
+        let ids = scene.add_support_batch(
+            model_id,
+            &[[1.0, 2.0, 3.0], [8.0, 2.0, 3.0]],
+            SupportLevel::Medium,
+            &[(1, 0)],
+        );
+        assert_eq!(ids.len(), 2);
+        assert_eq!(
+            scene.selected_model().unwrap().supports[1].link_to,
+            Some(ids[0])
+        );
+        let mut custom = profile;
+        custom.pillar_diameter_mm = 4.0;
+        assert!(scene.set_support_parameters(model_id, ids[1], Some(custom)));
+        assert_eq!(scene.selected_model().unwrap().supports[0].parameters, None);
+        assert!(scene.undo());
+        assert_eq!(scene.selected_model().unwrap().supports[1].parameters, None);
+        assert!(scene.undo());
+        assert!(scene.selected_model().unwrap().supports.is_empty());
+        assert!(scene.redo());
+        assert_eq!(
+            scene.selected_model().unwrap().supports[1].link_to,
+            Some(ids[0])
+        );
+        assert!(scene.undo());
+        assert!(scene.undo());
+        assert_eq!(scene.support_profile(), original_profile);
+        assert!(scene.redo());
+        assert_eq!(scene.support_profile(), profile);
     }
 
     #[test]

@@ -105,10 +105,20 @@ pub fn automatic_supports(
         .map_err(|error| error.to_string())
 }
 
+pub fn automatic_supports_with_profile(
+    mesh: &Mesh,
+    profile: lumislice_supports::SupportProfile,
+    layer_height_mm: f32,
+) -> Result<Vec<lumislice_supports::ContactPoint>, String> {
+    lumislice_supports::auto_support_points_with_profile(mesh, profile, layer_height_mm)
+        .map_err(|error| error.to_string())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SliceOptions {
     pub support_structure: lumislice_supports::SupportStructure,
     pub crosslinks: bool,
+    pub support_parameters: Option<lumislice_supports::SupportProfile>,
 }
 
 impl Default for SliceOptions {
@@ -116,6 +126,7 @@ impl Default for SliceOptions {
         Self {
             support_structure: lumislice_supports::SupportStructure::Pillars,
             crosslinks: false,
+            support_parameters: None,
         }
     }
 }
@@ -160,18 +171,61 @@ pub fn slice_models_with_options_and_progress(
     for model in models {
         let world_mesh = model.world_mesh();
         model_triangles.extend(world_mesh.tris.iter().copied());
-        let supports: Vec<_> = model
-            .world_supports()
-            .into_iter()
-            .map(|support| lumislice_supports::SupportPoint {
+        let world_supports = model.world_supports();
+        let supports: Vec<_> = world_supports
+            .iter()
+            .enumerate()
+            .map(|(index, support)| lumislice_supports::SupportPoint {
                 position: support.position,
                 level: support.level,
+                parameters: support.parameters,
+                link_to: support.link_to.and_then(|target| {
+                    world_supports
+                        .iter()
+                        .position(|candidate| candidate.id == target)
+                        .filter(|target| *target != index)
+                }),
             })
             .collect();
         has_supports |= !supports.is_empty();
-        let world_mesh = if options.support_structure
-            == lumislice_supports::SupportStructure::Pillars
-            && !options.crosslinks
+        let structure = options
+            .support_parameters
+            .map_or(options.support_structure, |profile| profile.structure);
+        let crosslinks = options
+            .support_parameters
+            .map_or(options.crosslinks, |profile| profile.crosslinks);
+        let world_mesh = if let Some(profile) = options.support_parameters {
+            if structure == lumislice_supports::SupportStructure::Pillars
+                && !crosslinks
+                && !supports.iter().any(|point| {
+                    point.link_to.is_some()
+                        || point.parameters.is_some_and(|profile| {
+                            profile.structure != lumislice_supports::SupportStructure::Pillars
+                        })
+                })
+            {
+                lumislice_supports::add_support_points_with_profile(
+                    &world_mesh,
+                    &supports,
+                    0.0,
+                    profile,
+                )
+            } else {
+                lumislice_supports::add_advanced_supports_with_profile(
+                    &world_mesh,
+                    &supports,
+                    0.0,
+                    profile,
+                )
+            }
+        } else if structure == lumislice_supports::SupportStructure::Pillars
+            && !crosslinks
+            && !supports.iter().any(|point| {
+                point.link_to.is_some()
+                    || point.parameters.is_some_and(|profile| {
+                        profile.structure != lumislice_supports::SupportStructure::Pillars
+                    })
+            })
         {
             lumislice_supports::add_support_points_on_platform(&world_mesh, &supports, 0.0)
         } else {
@@ -180,8 +234,8 @@ pub fn slice_models_with_options_and_progress(
                 &supports,
                 0.0,
                 lumislice_supports::AdvancedSupportOptions {
-                    structure: options.support_structure,
-                    crosslinks: options.crosslinks,
+                    structure,
+                    crosslinks,
                     ..lumislice_supports::AdvancedSupportOptions::default()
                 },
             )
@@ -1288,6 +1342,7 @@ mod tests {
             SliceOptions {
                 support_structure: lumislice_supports::SupportStructure::Tree,
                 crosslinks: true,
+                support_parameters: None,
             },
             |_, _| {},
         )

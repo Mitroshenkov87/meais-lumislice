@@ -55,6 +55,7 @@ pub struct Preferences {
     pub drain: bool,
     pub drain_diameter: f32,
     pub support_level: String,
+    pub support_parameters: lumislice_supports::SupportProfile,
     pub overhangs_enabled: bool,
     pub overhang_angle_degrees: f32,
     pub slice_active_only: bool,
@@ -74,6 +75,7 @@ impl Default for Preferences {
             drain: true,
             drain_diameter: 5.0,
             support_level: "medium".into(),
+            support_parameters: lumislice_supports::SupportProfile::default(),
             overhangs_enabled: true,
             overhang_angle_degrees: 45.0,
             slice_active_only: false,
@@ -119,6 +121,9 @@ pub fn load_preferences(config_dir: &Path) -> Preferences {
         .is_some_and(|settings| settings.validate().is_err())
     {
         preferences.print_settings = None;
+    }
+    if preferences.support_parameters.validate().is_err() {
+        preferences.support_parameters = lumislice_supports::SupportProfile::default();
     }
     preferences
 }
@@ -267,6 +272,10 @@ mod tests {
             drain: false,
             drain_diameter: 4.5,
             support_level: "light".into(),
+            support_parameters: lumislice_supports::SupportProfile::load(
+                lumislice_supports::SupportLevel::Light,
+            )
+            .unwrap(),
             overhangs_enabled: false,
             overhang_angle_degrees: 55.0,
             slice_active_only: true,

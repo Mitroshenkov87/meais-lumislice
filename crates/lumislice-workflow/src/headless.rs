@@ -694,6 +694,7 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
         engine::SliceOptions {
             support_structure: config.support_structure,
             crosslinks: config.crosslinks,
+            support_parameters: None,
         },
         |_, _| {},
     )?;

@@ -2857,6 +2857,7 @@ dependencies = [
  "lumislice-mesh-ops",
  "lumislice-slice",
  "manifold-rust",
+ "serde",
  "toml 0.8.23",
 ]
 
