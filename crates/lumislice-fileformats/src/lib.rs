@@ -6,6 +6,7 @@ pub mod anycubic;
 pub mod cbddlp;
 pub mod ctb;
 pub mod ctb_encrypted;
+pub mod cxdlp;
 pub mod inspect;
 pub mod output;
 pub mod profile;
