@@ -999,9 +999,8 @@ impl HeadlessSession {
                             .map_err(|error| error.to_string())?;
                         let mut stages = 0_u64;
                         loop {
-                            progress.check(&cancel).map_err(|error| {
+                            progress.check(&cancel).inspect_err(|_| {
                                 let _ = sidecar.cancel_and_wait(&job_id);
-                                error
                             })?;
                             match sidecar
                                 .poll_event(Duration::from_millis(50))
