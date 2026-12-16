@@ -6,6 +6,7 @@ pub mod geometry;
 pub mod i18n;
 pub mod icons;
 pub mod layer_preview;
+pub mod layer_tools;
 pub mod layout;
 pub mod logging;
 pub mod mini_view;
@@ -20,8 +21,8 @@ pub mod tools;
 pub mod viewport;
 
 pub use lumislice_workflow::{
-    calibration, custom_printer, custom_resin, engine, headless, labels, mesh_io, network, orient,
-    output, print_settings, printer_mask, project, scene,
+    calibration, custom_printer, custom_resin, engine, headless, labels, mesh_io, model_export,
+    network, orient, output, print_settings, printer_mask, project, scene,
 };
 
 #[cfg(test)]

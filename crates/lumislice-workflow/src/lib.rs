@@ -5,6 +5,7 @@ pub mod engine;
 pub mod headless;
 pub mod labels;
 pub mod mesh_io;
+pub mod model_export;
 pub mod network;
 pub mod orient;
 pub mod output;
