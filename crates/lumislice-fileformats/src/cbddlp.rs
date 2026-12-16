@@ -82,7 +82,13 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
                 i, layer.image.width, layer.image.height, px_w, px_h
             )));
         }
-        encoded.push(rle::encode(&layer.image.pixels.to_vec()));
+        let pixels = layer.image.pixels.to_vec();
+        if pixels.iter().any(|pixel| *pixel != 0 && *pixel != 255) {
+            return Err(Error::Invalid(
+                "CBDDLP writer does not support grayscale pixels; use CTB or PM4U output".into(),
+            ));
+        }
+        encoded.push(rle::encode(&pixels));
     }
 
     let small_pixels = ctb::project_preview(&job.layers, job.resolution, SMALL_PREVIEW_SIZE);

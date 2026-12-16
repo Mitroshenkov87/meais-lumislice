@@ -427,6 +427,14 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
     let n = u32::try_from(job.layers.len())
         .map_err(|_| Error::Invalid("layer count exceeds u32::MAX".into()))?;
 
+    let grayscale = job.anti_alias_level > 1
+        || job.layers.iter().any(|layer| {
+            layer
+                .image
+                .pixels
+                .runs()
+                .any(|(pixel, _)| pixel != 0 && pixel != 255)
+        });
     // Validate and encode all layers first so we know exact sizes.
     let mut encoded: Vec<Vec<u8>> = Vec::with_capacity(job.layers.len());
     for (i, layer) in job.layers.iter().enumerate() {
@@ -437,10 +445,10 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
                 i, layer.image.width, layer.image.height, px_w, px_h
             )));
         }
-        encoded.push(if job.anti_alias_level == 1 {
-            encode_rle(&layer.image.pixels.to_vec())
-        } else {
+        encoded.push(if grayscale {
             encode_rle_grayscale(&layer.image.pixels.to_vec())
+        } else {
+            encode_rle(&layer.image.pixels.to_vec())
         });
     }
 
@@ -568,11 +576,7 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
     buf.write_f32::<LittleEndian>(job.normal.rest_after_lift_s)?; // 0x18 rest time after lift
     buf.write_u32::<LittleEndian>(machine_name_off)?; // 0x1C
     buf.write_u32::<LittleEndian>(machine_name_size)?; // 0x20
-    buf.write_u8(if job.anti_alias_level == 1 {
-        0x07
-    } else {
-        0x0F
-    })?; // 0x24
+    buf.write_u8(if grayscale { 0x0F } else { 0x07 })?; // 0x24
     buf.write_u16::<LittleEndian>(0)?; // 0x25 padding
     buf.write_u8(0x40)?; // 0x27 per-layer settings, v4
     buf.write_u32::<LittleEndian>(job.modified_timestamp_minutes)?; // 0x28

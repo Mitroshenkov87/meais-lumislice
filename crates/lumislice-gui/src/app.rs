@@ -95,7 +95,7 @@ enum WorkerResult {
         total: u32,
     },
     Sliced {
-        job: PrintJob,
+        jobs: Vec<engine::ParameterJob>,
         revision: u64,
     },
     Exported {
@@ -125,12 +125,20 @@ struct HighlightWorkerResult {
     highlights: HighlightMap,
 }
 
+struct GuiParameterJob {
+    name: String,
+    model_ids: Vec<ModelId>,
+    job: Arc<PrintJob>,
+}
+
 pub struct LumisliceApp {
     language: Language,
     printers: Vec<Printer>,
     custom_profiles: Vec<CustomPrinterProfile>,
     custom_profiles_path: Option<PathBuf>,
     custom_printer_draft: CustomPrinterProfile,
+    custom_mask_texture: Option<egui::TextureHandle>,
+    custom_mask_erase: bool,
     show_custom_printer: bool,
     custom_resins: Vec<CustomResinProfile>,
     custom_resins_path: Option<PathBuf>,
@@ -187,6 +195,8 @@ pub struct LumisliceApp {
     manual_supports: bool,
     selected_support: Option<SupportSelection>,
     job: Option<Arc<PrintJob>>,
+    parameter_jobs: Vec<GuiParameterJob>,
+    selected_parameter_job: usize,
     job_is_imported: bool,
     estimate_job: Option<PrintJob>,
     estimate: Option<PrintEstimate>,
@@ -290,7 +300,7 @@ impl LumisliceApp {
                     .iter()
                     .position(|resin| resin.matches_printer(&printers[selected_printer]))
             });
-        let print_profile = preferences
+        let mut print_profile = preferences
             .print_settings
             .clone()
             .map(|settings| {
@@ -306,6 +316,12 @@ impl LumisliceApp {
                     selected_resin.map(|index| &resins[index]),
                 )
             });
+        if let Some(profile) = custom_profiles
+            .iter()
+            .find(|profile| profile.id == printers[selected_printer].id)
+        {
+            print_profile.settings_mut().printer_mask = profile.mask.clone();
+        }
         let mut custom_resin_draft = selected_resin
             .map(|index| resins[index].clone())
             .unwrap_or_else(|| {
@@ -355,6 +371,8 @@ impl LumisliceApp {
             custom_profiles,
             custom_profiles_path,
             custom_printer_draft: CustomPrinterProfile::default(),
+            custom_mask_texture: None,
+            custom_mask_erase: false,
             show_custom_printer: false,
             custom_resins,
             custom_resins_path,
@@ -418,6 +436,8 @@ impl LumisliceApp {
             manual_supports: false,
             selected_support: None,
             job: None,
+            parameter_jobs: Vec::new(),
+            selected_parameter_job: 0,
             job_is_imported: false,
             estimate_job: None,
             estimate: None,
@@ -590,6 +610,12 @@ impl LumisliceApp {
         if let Some(index) = self.selected_custom_resin() {
             *self.print_profile.settings_mut() = self.custom_resins[index].settings.clone();
         }
+        self.print_profile.settings_mut().printer_mask = self
+            .custom_profiles
+            .iter()
+            .find(|profile| profile.id == self.printer().id)
+            .map(|profile| profile.mask.clone())
+            .unwrap_or_default();
         if settings_change_requires_new_layers(&before, self.print_profile.settings()) {
             self.invalidate_job();
         } else {
@@ -625,6 +651,8 @@ impl LumisliceApp {
 
     fn invalidate_job(&mut self) {
         self.job = None;
+        self.parameter_jobs.clear();
+        self.selected_parameter_job = 0;
         self.job_is_imported = false;
         self.estimate_job = None;
         self.estimate = None;
@@ -1464,7 +1492,7 @@ impl LumisliceApp {
         std::thread::spawn(move || {
             let progress_sender = sender.clone();
             let progress_ctx = ctx.clone();
-            let result = match engine::slice_models_with_options_and_progress(
+            let result = match engine::slice_parameter_jobs_with_options_and_progress(
                 &models,
                 &machine,
                 &settings,
@@ -1478,7 +1506,7 @@ impl LumisliceApp {
                     }
                 },
             ) {
-                Ok(job) => WorkerResult::Sliced { job, revision },
+                Ok(jobs) => WorkerResult::Sliced { jobs, revision },
                 Err(error) => WorkerResult::Failed { error },
             };
             let _ = sender.send(result);
@@ -1813,9 +1841,21 @@ impl LumisliceApp {
                     self.status_is_error = false;
                 }
             }
-            WorkerResult::Sliced { job, revision } => {
+            WorkerResult::Sliced { jobs, revision } => {
                 if revision == self.revision {
-                    let estimate = PrintEstimate::from_job(&job);
+                    let parameter_jobs: Vec<_> = jobs
+                        .into_iter()
+                        .map(|parameter_job| GuiParameterJob {
+                            name: parameter_job.name,
+                            model_ids: parameter_job.model_ids,
+                            job: Arc::new(parameter_job.job),
+                        })
+                        .collect();
+                    let Some(first) = parameter_jobs.first() else {
+                        self.set_error("Slicing produced no parameter jobs".into());
+                        return;
+                    };
+                    let estimate = PrintEstimate::from_job(&first.job);
                     self.status = self.t(Text::SliceDone).to_owned();
                     self.status_is_error = false;
                     self.layer_selection = LayerSelection::default();
@@ -1827,7 +1867,9 @@ impl LumisliceApp {
                     self.view_mode = ViewMode::Layers;
                     self.estimate_job = None;
                     self.estimate = Some(estimate);
-                    self.job = Some(Arc::new(job));
+                    self.job = Some(first.job.clone());
+                    self.selected_parameter_job = 0;
+                    self.parameter_jobs = parameter_jobs;
                     self.job_is_imported = false;
                 } else {
                     self.status = self.t(Text::Ready).to_owned();
@@ -2973,6 +3015,8 @@ impl LumisliceApp {
                 name: self.t(Text::CustomPrinter).to_owned(),
                 ..CustomPrinterProfile::default()
             };
+            self.custom_mask_texture = None;
+            self.custom_mask_erase = false;
             self.show_custom_printer = true;
         }
         if theme::secondary_button(
@@ -3152,9 +3196,10 @@ impl LumisliceApp {
         let mut open = self.show_custom_printer;
         let mut draft = self.custom_printer_draft.clone();
         let mut save = false;
+        let mut mask_error = None;
         egui::Window::new(self.t(Text::CustomPrinter))
             .open(&mut open)
-            .resizable(false)
+            .resizable(true)
             .collapsible(false)
             .show(ui, |ui| {
                 layout::property_grid(ui, "custom-printer-grid", |ui| {
@@ -3202,6 +3247,16 @@ impl LumisliceApp {
                     });
                     ui.end_row();
                 });
+                ui.separator();
+                if let Err(error) = printer_mask_controls(
+                    ui,
+                    &mut draft,
+                    &mut self.custom_mask_texture,
+                    &mut self.custom_mask_erase,
+                    self.language,
+                ) {
+                    mask_error = Some(error);
+                }
                 ui.add_space(8.0);
                 if theme::primary_button(
                     ui,
@@ -3217,6 +3272,9 @@ impl LumisliceApp {
             });
         self.show_custom_printer = open;
         self.custom_printer_draft = draft;
+        if let Some(error) = mask_error {
+            self.set_error(error);
+        }
         if save {
             self.save_custom_printer();
         }
@@ -3742,6 +3800,29 @@ impl LumisliceApp {
                     egui::DragValue::new(&mut settings.bottom_light_pwm).range(1..=255),
                 );
                 ui.end_row();
+                ui.label(self.t(Text::GrayscaleRange));
+                layout::property_cell(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (label, value) in [
+                            (self.t(Text::GrayMin), &mut settings.grayscale.min),
+                            (self.t(Text::GrayMid), &mut settings.grayscale.mid),
+                            (self.t(Text::GrayMax), &mut settings.grayscale.max),
+                        ] {
+                            ui.label(label);
+                            ui.add(egui::DragValue::new(value).range(0..=255));
+                        }
+                    });
+                });
+                ui.end_row();
+                float_print_field(
+                    ui,
+                    self.t(Text::DisplayCorrection),
+                    &mut settings.grayscale.display_correction,
+                    0.1..=5.0,
+                    0.05,
+                    2,
+                    self.t(Text::DisplayCorrection),
+                );
                 float_print_field(
                     ui,
                     self.t(Text::ResinBottlePrice),
@@ -3778,7 +3859,13 @@ impl LumisliceApp {
                 });
                 ui.end_row();
             });
-            advanced_layer_controls(ui, settings, self.language);
+            advanced_layer_controls(
+                ui,
+                settings,
+                self.scene.models(),
+                self.scene.selected(),
+                self.language,
+            );
             if theme::secondary_button(ui, self.t(Text::ResetPrintSettings), true, None)
                 .on_hover_text(self.t(Text::ResetPrintSettingsHint))
                 .clicked()
@@ -4698,6 +4785,22 @@ impl LumisliceApp {
         }
     }
 
+    fn select_parameter_job(&mut self, index: usize) {
+        let Some(parameter_job) = self.parameter_jobs.get(index) else {
+            return;
+        };
+        self.selected_parameter_job = index;
+        self.estimate = Some(PrintEstimate::from_job(&parameter_job.job));
+        self.job = Some(parameter_job.job.clone());
+        self.layer_selection = LayerSelection::default();
+        self.layer_texture = None;
+        self.layer_texture_number = None;
+        self.mini_view = None;
+        self.mini_texture = None;
+        self.mini_texture_number = None;
+        self.view_mode = ViewMode::Layers;
+    }
+
     fn output_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let previous_scope = self.slice_scope;
         let active_label = self.t(Text::ActiveModel);
@@ -4760,6 +4863,32 @@ impl LumisliceApp {
         let format = self
             .selected_output()
             .unwrap_or_else(|_| engine::OutputFormat::native(self.printer()));
+        if self.parameter_jobs.len() > 1 {
+            let mut selected = self.selected_parameter_job;
+            ui.label(self.t(Text::PrintJobs));
+            egui::ComboBox::from_id_salt("parameter-jobs")
+                .selected_text(&self.parameter_jobs[self.selected_parameter_job].name)
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for (index, parameter_job) in self.parameter_jobs.iter().enumerate() {
+                        ui.selectable_value(
+                            &mut selected,
+                            index,
+                            format!(
+                                "{} · {} {} · {} {}",
+                                parameter_job.name,
+                                parameter_job.model_ids.len(),
+                                self.t(Text::Models),
+                                parameter_job.job.layers.len(),
+                                self.t(Text::Layers)
+                            ),
+                        );
+                    }
+                });
+            if selected != self.selected_parameter_job {
+                self.select_parameter_job(selected);
+            }
+        }
         let export_label = format!(
             "{} .{}",
             self.t(Text::Export),
@@ -5875,6 +6004,121 @@ fn label_face_text(face: LabelFace) -> Text {
     }
 }
 
+fn printer_mask_controls(
+    ui: &mut egui::Ui,
+    draft: &mut CustomPrinterProfile,
+    texture: &mut Option<egui::TextureHandle>,
+    erase: &mut bool,
+    language: Language,
+) -> Result<(), String> {
+    ui.label(RichText::new(Text::PrinterMask.get(language)).color(theme::TEXT));
+    ui.checkbox(&mut draft.mask.enabled, Text::PrinterMask.get(language));
+    let mut import = false;
+    let mut invert = false;
+    let mut reset = false;
+    ui.horizontal(|ui| {
+        import = ui.button(Text::ImportMask.get(language)).clicked();
+        invert = ui.button(Text::Invert.get(language)).clicked();
+        reset = ui.button(Text::ResetMask.get(language)).clicked();
+    });
+    if import {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("PNG", &["png"])
+            .pick_file()
+        {
+            draft.mask = crate::printer_mask::PrinterMask::import_png(
+                &path,
+                draft.resolution[0],
+                draft.resolution[1],
+            )?;
+            *texture = None;
+        }
+    }
+    if invert || reset {
+        let resolution_changed =
+            draft.mask.width != draft.resolution[0] || draft.mask.height != draft.resolution[1];
+        if draft.mask.pixels.is_empty() || resolution_changed {
+            draft.mask =
+                crate::printer_mask::PrinterMask::new(draft.resolution[0], draft.resolution[1])?;
+        } else if invert {
+            draft.mask.invert();
+        } else {
+            draft.mask.reset();
+        }
+        draft.mask.enabled = true;
+        *texture = None;
+    }
+    if draft.mask.pixels.is_empty() {
+        ui.label(Text::MaskResolution.get(language));
+        return Ok(());
+    }
+    draft
+        .mask
+        .validate(draft.resolution[0], draft.resolution[1])?;
+    let width = draft.mask.width as usize;
+    let height = draft.mask.height as usize;
+    if texture.is_none() {
+        *texture = Some(ui.ctx().load_texture(
+            "custom-printer-mask",
+            egui::ColorImage::from_gray([width, height], &draft.mask.pixels),
+            egui::TextureOptions::NEAREST,
+        ));
+    }
+    ui.horizontal(|ui| {
+        if ui
+            .selectable_label(!*erase, Text::Paint.get(language))
+            .clicked()
+        {
+            *erase = false;
+        }
+        if ui
+            .selectable_label(*erase, Text::Erase.get(language))
+            .clicked()
+        {
+            *erase = true;
+        }
+        ui.label(format!(
+            "{}: {}x{}",
+            Text::Resolution.get(language),
+            draft.mask.width,
+            draft.mask.height
+        ));
+    });
+    let available = ui.available_width().max(64.0);
+    let scale = (available / draft.mask.width as f32)
+        .min(320.0 / draft.mask.height as f32)
+        .min(1.0);
+    let size = egui::vec2(
+        (draft.mask.width as f32 * scale).max(1.0),
+        (draft.mask.height as f32 * scale).max(1.0),
+    );
+    let response = ui.add(
+        egui::Image::new((texture.as_ref().unwrap().id(), size))
+            .sense(egui::Sense::click_and_drag()),
+    );
+    let mut changed = false;
+    if (response.clicked() || response.dragged()) && draft.mask.enabled {
+        if let Some(position) = response.interact_pointer_pos() {
+            let normalized = (position - response.rect.min) / response.rect.size();
+            let x = (normalized.x * draft.mask.width as f32)
+                .floor()
+                .clamp(0.0, draft.mask.width.saturating_sub(1) as f32) as u32;
+            let y = (normalized.y * draft.mask.height as f32)
+                .floor()
+                .clamp(0.0, draft.mask.height.saturating_sub(1) as f32) as u32;
+            draft.mask.set(x, y, *erase)?;
+            changed = true;
+        }
+    }
+    if changed {
+        texture.as_mut().unwrap().set(
+            egui::ColorImage::from_gray([width, height], &draft.mask.pixels),
+            egui::TextureOptions::NEAREST,
+        );
+    }
+    Ok(())
+}
+
 fn vector_fields(
     ui: &mut egui::Ui,
     values: &mut [f32; 3],
@@ -5908,11 +6152,58 @@ fn settings_change_requires_new_layers(before: &PrintSettings, after: &PrintSett
         || before.xy_compensation_mm != after.xy_compensation_mm
         || before.morphology != after.morphology
         || before.morphology_radius_px != after.morphology_radius_px
+        || before.adaptive_layers != after.adaptive_layers
+        || before.model_overrides != after.model_overrides
+        || before.grayscale != after.grayscale
+        || before.printer_mask != after.printer_mask
 }
 
-fn advanced_layer_controls(ui: &mut egui::Ui, settings: &mut PrintSettings, language: Language) {
+fn advanced_layer_controls(
+    ui: &mut egui::Ui,
+    settings: &mut PrintSettings,
+    models: &[SceneModel],
+    selected_model: Option<ModelId>,
+    language: Language,
+) {
     ui.separator();
     ui.label(RichText::new(Text::VariableLayers.get(language)).color(theme::TEXT));
+    ui.checkbox(
+        &mut settings.adaptive_layers.enabled,
+        Text::AdaptiveLayers.get(language),
+    );
+    if settings.adaptive_layers.enabled {
+        ui.horizontal(|ui| {
+            ui.label(Text::AdaptiveMinHeight.get(language));
+            ui.add(
+                egui::DragValue::new(&mut settings.adaptive_layers.min_height_mm)
+                    .range(
+                        crate::print_settings::MIN_LAYER_HEIGHT_MM
+                            ..=crate::print_settings::MAX_LAYER_HEIGHT_MM,
+                    )
+                    .speed(0.005)
+                    .fixed_decimals(3),
+            );
+            ui.label(Text::AdaptiveMaxHeight.get(language));
+            ui.add(
+                egui::DragValue::new(&mut settings.adaptive_layers.max_height_mm)
+                    .range(
+                        crate::print_settings::MIN_LAYER_HEIGHT_MM
+                            ..=crate::print_settings::MAX_LAYER_HEIGHT_MM,
+                    )
+                    .speed(0.005)
+                    .fixed_decimals(3),
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.label(Text::AreaChangeThreshold.get(language));
+            ui.add(
+                egui::DragValue::new(&mut settings.adaptive_layers.area_change_threshold_mm2)
+                    .range(0.001..=1_000_000.0)
+                    .speed(0.1)
+                    .fixed_decimals(3),
+            );
+        });
+    }
     let mut remove = None;
     for (index, entry) in settings.variable_layers.iter_mut().enumerate() {
         ui.horizontal(|ui| {
@@ -6006,6 +6297,114 @@ fn advanced_layer_controls(ui: &mut egui::Ui, settings: &mut PrintSettings, lang
             light_pwm: None,
         });
     }
+    ui.separator();
+    ui.label(RichText::new(Text::ModelOverrides.get(language)).color(theme::TEXT));
+    let Some(model_id) = selected_model else {
+        ui.label(Text::NoModel.get(language));
+        return;
+    };
+    if let Some(model) = models.iter().find(|model| model.id == model_id) {
+        ui.label(&model.name);
+    }
+    let mut enabled = settings
+        .model_overrides
+        .iter()
+        .any(|override_| override_.model_id == model_id);
+    if ui
+        .checkbox(&mut enabled, Text::UseModelOverride.get(language))
+        .changed()
+    {
+        if enabled {
+            settings
+                .model_overrides
+                .push(crate::print_settings::ModelParameterOverride {
+                    model_id,
+                    layer_height_mm: None,
+                    exposure_s: Some(settings.exposure_s),
+                    light_pwm: None,
+                });
+        } else {
+            settings
+                .model_overrides
+                .retain(|override_| override_.model_id != model_id);
+        }
+    }
+    let Some(index) = settings
+        .model_overrides
+        .iter()
+        .position(|override_| override_.model_id == model_id)
+    else {
+        return;
+    };
+    let override_ = &mut settings.model_overrides[index];
+    ui.horizontal(|ui| {
+        let mut height_enabled = override_.layer_height_mm.is_some();
+        if ui
+            .checkbox(&mut height_enabled, Text::LayerHeight.get(language))
+            .changed()
+        {
+            override_.layer_height_mm = height_enabled.then_some(settings.layer_height_mm);
+        }
+        if height_enabled {
+            let mut height = override_
+                .layer_height_mm
+                .unwrap_or(settings.layer_height_mm);
+            if ui
+                .add(
+                    egui::DragValue::new(&mut height)
+                        .range(
+                            crate::print_settings::MIN_LAYER_HEIGHT_MM
+                                ..=crate::print_settings::MAX_LAYER_HEIGHT_MM,
+                        )
+                        .speed(0.005)
+                        .fixed_decimals(3),
+                )
+                .changed()
+            {
+                override_.layer_height_mm = Some(height);
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        let mut exposure_enabled = override_.exposure_s.is_some();
+        if ui
+            .checkbox(&mut exposure_enabled, Text::Exposure.get(language))
+            .changed()
+        {
+            override_.exposure_s = exposure_enabled.then_some(settings.exposure_s);
+        }
+        if exposure_enabled {
+            let mut exposure = override_.exposure_s.unwrap_or(settings.exposure_s);
+            if ui
+                .add(
+                    egui::DragValue::new(&mut exposure)
+                        .range(f32::EPSILON..=crate::print_settings::MAX_EXPOSURE_S)
+                        .speed(0.1),
+                )
+                .changed()
+            {
+                override_.exposure_s = Some(exposure);
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        let mut pwm_enabled = override_.light_pwm.is_some();
+        if ui
+            .checkbox(&mut pwm_enabled, Text::LightPwm.get(language))
+            .changed()
+        {
+            override_.light_pwm = pwm_enabled.then_some(settings.light_pwm);
+        }
+        if pwm_enabled {
+            let mut pwm = override_.light_pwm.unwrap_or(settings.light_pwm);
+            if ui
+                .add(egui::DragValue::new(&mut pwm).range(1..=255))
+                .changed()
+            {
+                override_.light_pwm = Some(pwm);
+            }
+        }
+    });
 }
 
 fn float_print_field(

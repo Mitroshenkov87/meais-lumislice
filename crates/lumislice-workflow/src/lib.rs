@@ -9,5 +9,6 @@ pub mod network;
 pub mod orient;
 pub mod output;
 pub mod print_settings;
+pub mod printer_mask;
 pub mod project;
 pub mod scene;

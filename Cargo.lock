@@ -2866,6 +2866,7 @@ name = "lumislice-workflow"
 version = "10.11.0"
 dependencies = [
  "epaint_default_fonts",
+ "image",
  "lumislice-core",
  "lumislice-fileformats",
  "lumislice-mdl",
@@ -2873,6 +2874,7 @@ dependencies = [
  "lumislice-slice",
  "lumislice-supports",
  "manifold-rust",
+ "png",
  "serde",
  "serde_json",
  "sha2",

@@ -1,3 +1,4 @@
+use crate::printer_mask::PrinterMask;
 use lumislice_core::{LayerParams, Printer, ResinProfile};
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +45,80 @@ pub struct LayerEdit {
     pub light_pwm: Option<u16>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GrayscaleRange {
+    pub min: u8,
+    pub mid: u8,
+    pub max: u8,
+    pub display_correction: f32,
+}
+
+impl Default for GrayscaleRange {
+    fn default() -> Self {
+        Self {
+            min: 0,
+            mid: 128,
+            max: 255,
+            display_correction: 1.0,
+        }
+    }
+}
+
+impl GrayscaleRange {
+    pub fn is_identity(self) -> bool {
+        self == Self::default()
+    }
+
+    pub fn map(self, pixel: u8) -> u8 {
+        if self.is_identity() {
+            return pixel;
+        }
+        let (start, end, fraction) = if pixel <= 128 {
+            (self.min, self.mid, f32::from(pixel) / 128.0)
+        } else {
+            (self.mid, self.max, f32::from(pixel - 128) / 127.0)
+        };
+        let fraction = fraction.powf(self.display_correction);
+        (f32::from(start) + (f32::from(end) - f32::from(start)) * fraction).round() as u8
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AdaptiveLayerSettings {
+    pub enabled: bool,
+    pub min_height_mm: f32,
+    pub max_height_mm: f32,
+    pub area_change_threshold_mm2: f32,
+}
+
+impl Default for AdaptiveLayerSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            min_height_mm: 0.025,
+            max_height_mm: 0.1,
+            area_change_threshold_mm2: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ModelParameterOverride {
+    pub model_id: u64,
+    pub layer_height_mm: Option<f32>,
+    pub exposure_s: Option<f32>,
+    pub light_pwm: Option<u16>,
+}
+
+impl ModelParameterOverride {
+    pub fn is_empty(self) -> bool {
+        self.layer_height_mm.is_none() && self.exposure_s.is_none() && self.light_pwm.is_none()
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PrintSettings {
@@ -87,6 +162,14 @@ pub struct PrintSettings {
     pub retract_height_2_mm: f32,
     #[serde(default)]
     pub retract_speed_2_mm_min: f32,
+    #[serde(default)]
+    pub adaptive_layers: AdaptiveLayerSettings,
+    #[serde(default)]
+    pub model_overrides: Vec<ModelParameterOverride>,
+    #[serde(default)]
+    pub grayscale: GrayscaleRange,
+    #[serde(default)]
+    pub printer_mask: PrinterMask,
     pub resin_density_g_ml: f32,
     pub resin_bottle_price: f32,
     pub resin_bottle_volume_ml: f32,
@@ -158,6 +241,10 @@ impl PrintSettings {
             lift_speed_2_mm_min: 0.0,
             retract_height_2_mm: 0.0,
             retract_speed_2_mm_min: 0.0,
+            adaptive_layers: AdaptiveLayerSettings::default(),
+            model_overrides: Vec::new(),
+            grayscale: GrayscaleRange::default(),
+            printer_mask: PrinterMask::default(),
             resin_density_g_ml,
             resin_bottle_price: resin_cost_per_kg * resin_density_g_ml,
             resin_bottle_volume_ml: DEFAULT_RESIN_BOTTLE_VOLUME_ML,
@@ -370,6 +457,66 @@ impl PrintSettings {
         if !(1..=255).contains(&self.light_pwm) || !(1..=255).contains(&self.bottom_light_pwm) {
             return Err("light PWM must be between 1 and 255".into());
         }
+        if self.grayscale.min >= self.grayscale.mid || self.grayscale.mid >= self.grayscale.max {
+            return Err("grayscale values must satisfy min < mid < max".into());
+        }
+        validate_float(
+            "display correction",
+            self.grayscale.display_correction,
+            0.1,
+            5.0,
+        )?;
+        if self.adaptive_layers.enabled {
+            validate_float(
+                "adaptive minimum layer height",
+                self.adaptive_layers.min_height_mm,
+                MIN_LAYER_HEIGHT_MM,
+                maximum_mm,
+            )?;
+            validate_float(
+                "adaptive maximum layer height",
+                self.adaptive_layers.max_height_mm,
+                self.adaptive_layers.min_height_mm,
+                maximum_mm,
+            )?;
+            validate_float(
+                "adaptive area-change threshold",
+                self.adaptive_layers.area_change_threshold_mm2,
+                f32::EPSILON,
+                1_000_000.0,
+            )?;
+        }
+        let mut overridden_models = std::collections::HashSet::new();
+        for override_ in &self.model_overrides {
+            if override_.model_id == 0
+                || !overridden_models.insert(override_.model_id)
+                || override_.is_empty()
+            {
+                return Err(
+                    "model overrides must have unique nonzero model IDs and at least one value"
+                        .into(),
+                );
+            }
+            if let Some(height) = override_.layer_height_mm {
+                validate_float(
+                    "model layer height",
+                    height,
+                    MIN_LAYER_HEIGHT_MM,
+                    maximum_mm,
+                )?;
+            }
+            if let Some(exposure) = override_.exposure_s {
+                validate_float("model exposure", exposure, f32::EPSILON, MAX_EXPOSURE_S)?;
+            }
+            if override_
+                .light_pwm
+                .is_some_and(|pwm| !(1..=255).contains(&pwm))
+            {
+                return Err("model light PWM must be between 1 and 255".into());
+            }
+        }
+        self.printer_mask
+            .validate(self.printer_mask.width, self.printer_mask.height)?;
         validate_float("resin density", self.resin_density_g_ml, f32::EPSILON, 10.0)?;
         validate_float(
             "resin bottle price",
@@ -581,6 +728,10 @@ mod tests {
             "lift_speed_2_mm_min",
             "retract_height_2_mm",
             "retract_speed_2_mm_min",
+            "adaptive_layers",
+            "model_overrides",
+            "grayscale",
+            "printer_mask",
         ] {
             object.remove(field);
         }
@@ -592,7 +743,25 @@ mod tests {
         assert_eq!(old.morphology_radius_px, 0);
         assert_eq!(old.light_pwm, 255);
         assert_eq!(old.bottom_light_pwm, 255);
+        assert!(!old.adaptive_layers.enabled);
+        assert!(old.model_overrides.is_empty());
+        assert!(old.grayscale.is_identity());
+        assert_eq!(old.printer_mask, PrinterMask::default());
         assert!(old.validate().is_ok());
+    }
+
+    #[test]
+    fn grayscale_range_maps_endpoints_midpoint_and_display_correction() {
+        let range = GrayscaleRange {
+            min: 10,
+            mid: 100,
+            max: 200,
+            display_correction: 2.0,
+        };
+        assert_eq!(range.map(0), 10);
+        assert_eq!(range.map(64), 33);
+        assert_eq!(range.map(128), 100);
+        assert_eq!(range.map(255), 200);
     }
 
     #[test]

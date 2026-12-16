@@ -19,6 +19,7 @@ lumislice-supports = { path = "../lumislice-supports" }
 stl_io.workspace = true
 tobj.workspace = true
 threemf.workspace = true
+image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
@@ -30,3 +31,4 @@ manifold-rust.workspace = true
 
 [dev-dependencies]
 sha2.workspace = true
+png.workspace = true
