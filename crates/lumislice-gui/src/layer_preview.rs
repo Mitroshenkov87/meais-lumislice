@@ -36,6 +36,14 @@ pub fn selected_layer(layers: &[Layer], selection: LayerSelection) -> Option<&La
 }
 
 pub fn layer_color_image(layer: &Layer) -> Option<egui::ColorImage> {
+    layer_color_image_compared(layer, None, crate::layer_tools::ReferenceMode::Off)
+}
+
+pub fn layer_color_image_compared(
+    layer: &Layer,
+    reference: Option<&Layer>,
+    mode: crate::layer_tools::ReferenceMode,
+) -> Option<egui::ColorImage> {
     const MAX_TEXTURE_DIMENSION: usize = 2048;
 
     let image = &layer.image;
@@ -44,42 +52,52 @@ pub fn layer_color_image(layer: &Layer) -> Option<egui::ColorImage> {
     if image.width == 0 || image.height == 0 || image.pixels.len() != pixel_count {
         return None;
     }
+    let reference = reference.filter(|reference| {
+        mode != crate::layer_tools::ReferenceMode::Off
+            && reference.image.width == image.width
+            && reference.image.height == image.height
+            && reference.image.pixels.len() == pixel_count
+    });
     let decoded = image.pixels.to_vec();
     let source: &[u8] = &decoded;
-    if size
-        .iter()
-        .all(|dimension| *dimension <= MAX_TEXTURE_DIMENSION)
-    {
-        return Some(egui::ColorImage::from_gray(size, source));
-    }
-
     let scale = size[0].max(size[1]) as f32 / MAX_TEXTURE_DIMENSION as f32;
-    let target = [
-        (size[0] as f32 / scale).round().max(1.0) as usize,
-        (size[1] as f32 / scale).round().max(1.0) as usize,
-    ];
-    let mut pixels = vec![0_u8; target[0] * target[1]];
+    let target = if scale <= 1.0 {
+        size
+    } else {
+        [
+            (size[0] as f32 / scale).round().max(1.0) as usize,
+            (size[1] as f32 / scale).round().max(1.0) as usize,
+        ]
+    };
+    let mut pixels = vec![egui::Color32::BLACK; target[0] * target[1]];
     for (y, row) in pixels.chunks_exact_mut(target[0]).enumerate() {
         let source_y = y * size[1] / target[1];
         let source_y_end = ((y + 1) * size[1] / target[1]).max(source_y + 1);
         for (x, pixel) in row.iter_mut().enumerate() {
             let source_x = x * size[0] / target[0];
             let source_x_end = ((x + 1) * size[0] / target[0]).max(source_x + 1);
-            let mut maximum = 0_u8;
-            for source_y in source_y..source_y_end {
-                let row_start = source_y * size[0];
-                maximum = maximum.max(
-                    source[row_start + source_x..row_start + source_x_end]
-                        .iter()
-                        .copied()
-                        .max()
-                        .unwrap_or(0),
-                );
-            }
-            *pixel = maximum;
+            let current = if reference.is_none() {
+                let mut maximum = 0_u8;
+                for source_y in source_y..source_y_end {
+                    let row_start = source_y * size[0];
+                    maximum = maximum.max(
+                        source[row_start + source_x..row_start + source_x_end]
+                            .iter()
+                            .copied()
+                            .max()
+                            .unwrap_or(0),
+                    );
+                }
+                maximum
+            } else {
+                source[source_y * size[0] + source_x]
+            };
+            let reference = reference
+                .and_then(|reference| reference.image.pixels.get(source_y * size[0] + source_x));
+            *pixel = crate::layer_tools::comparison_color(current, reference, mode);
         }
     }
-    Some(egui::ColorImage::from_gray(target, &pixels))
+    Some(egui::ColorImage::new(target, pixels))
 }
 
 #[cfg(test)]

@@ -3,6 +3,8 @@ use crate::custom_printer::CustomPrinterProfile;
 use crate::custom_resin::CustomResinProfile;
 use crate::i18n::{Language, Text};
 use crate::layer_preview::LayerSelection;
+use crate::layer_tools::{LayerEditor, LayerTool, LayerView, ReferenceMode};
+use crate::model_export::ModelExportResult;
 use crate::print_settings::{LayerEdit, PrintSettings, ProjectPrintProfile, VariableLayerHeight};
 use crate::scene::{ModelId, Scene, SceneModel, SupportOrigin};
 use crate::tools::{
@@ -16,6 +18,7 @@ use lumislice_core::{
 };
 use lumislice_slice::Mesh;
 use lumislice_supports::{SupportLevel, SupportProfile, SupportStructure};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
@@ -31,6 +34,7 @@ enum Operation {
     Supports,
     Slice,
     Export,
+    SeparateExport,
     Calibration,
     Network,
 }
@@ -76,6 +80,9 @@ enum WorkerResult {
         bytes: usize,
         path: PathBuf,
     },
+    ModelsExported {
+        results: Vec<ModelExportResult>,
+    },
     CalibrationExported {
         files: usize,
         path: PathBuf,
@@ -117,6 +124,11 @@ pub struct LumisliceApp {
     calibration_exposures: String,
     calibration_output: Option<PathBuf>,
     show_network: bool,
+    show_model_export: bool,
+    model_export_selected: HashSet<ModelId>,
+    model_export_folder: Option<PathBuf>,
+    model_export_format: engine::OutputFormat,
+    model_export_results: Vec<ModelExportResult>,
     network_printer_id: String,
     network_printer_name: String,
     network_address: String,
@@ -157,11 +169,18 @@ pub struct LumisliceApp {
     selected_support: Option<SupportSelection>,
     job: Option<Arc<PrintJob>>,
     job_is_imported: bool,
+    job_format: Option<engine::OutputFormat>,
     estimate_job: Option<PrintJob>,
     estimate: Option<PrintEstimate>,
     revision: u64,
     view_mode: ViewMode,
     layer_selection: LayerSelection,
+    layer_view: LayerView,
+    layer_editor: LayerEditor,
+    layer_edit_revision: u64,
+    layer_texture_revision: u64,
+    layer_reference: Option<Arc<PrintJob>>,
+    layer_reference_name: String,
     layer_texture: Option<egui::TextureHandle>,
     layer_texture_number: Option<u32>,
     mini_view: Option<Box<crate::mini_view::MiniView>>,
@@ -305,6 +324,7 @@ impl LumisliceApp {
             printers[selected_printer].build_height_mm,
             language,
         );
+        let native_output_format = engine::OutputFormat::native(&printers[selected_printer]);
         let mut app = Self {
             language,
             printers,
@@ -323,6 +343,11 @@ impl LumisliceApp {
             calibration_exposures: "1.5, 2.0, 2.5, 3.0, 3.5".into(),
             calibration_output: None,
             show_network: false,
+            show_model_export: false,
+            model_export_selected: HashSet::new(),
+            model_export_folder: None,
+            model_export_format: native_output_format,
+            model_export_results: Vec::new(),
             network_printer_id: "compatible-printer".into(),
             network_printer_name: "HTTP JSON v1 printer".into(),
             network_address: "127.0.0.1".into(),
@@ -370,11 +395,18 @@ impl LumisliceApp {
             selected_support: None,
             job: None,
             job_is_imported: false,
+            job_format: None,
             estimate_job: None,
             estimate: None,
             revision: 0,
             view_mode: ViewMode::default(),
             layer_selection: LayerSelection::default(),
+            layer_view: LayerView::default(),
+            layer_editor: LayerEditor::default(),
+            layer_edit_revision: 0,
+            layer_texture_revision: u64::MAX,
+            layer_reference: None,
+            layer_reference_name: String::new(),
             layer_texture: None,
             layer_texture_number: None,
             mini_view: None,
@@ -556,11 +588,16 @@ impl LumisliceApp {
     fn invalidate_job(&mut self) {
         self.job = None;
         self.job_is_imported = false;
+        self.job_format = None;
         self.estimate_job = None;
         self.estimate = None;
         self.revision = self.revision.wrapping_add(1);
         self.view_mode = ViewMode::Model;
         self.layer_selection = LayerSelection::default();
+        self.layer_view.reset();
+        self.layer_editor = LayerEditor::default();
+        self.layer_reference = None;
+        self.layer_reference_name.clear();
         self.layer_texture = None;
         self.layer_texture_number = None;
         self.mini_view = None;
@@ -643,12 +680,22 @@ impl LumisliceApp {
         let inspected =
             lumislice_fileformats::inspect::read_path(&path).map_err(|error| error.to_string())?;
         let layers = inspected.job.layers.len();
+        let format = engine::OutputFormat::for_profile(
+            &inspected.format,
+            inspected.version,
+            Some(inspected.encrypted),
+        );
         self.estimate = Some(PrintEstimate::from_job(&inspected.job));
         self.estimate_job = None;
         self.job = Some(Arc::new(inspected.job));
         self.job_is_imported = true;
+        self.job_format = Some(format);
         self.view_mode = ViewMode::Layers;
         self.layer_selection = LayerSelection::default();
+        self.layer_view.reset();
+        self.layer_editor = LayerEditor::default();
+        self.layer_reference = None;
+        self.layer_reference_name.clear();
         self.layer_texture = None;
         self.layer_texture_number = None;
         self.mini_view = None;
@@ -855,12 +902,38 @@ impl LumisliceApp {
     }
 
     fn undo(&mut self) {
+        if self.view_mode == ViewMode::Layers {
+            if let Some(layer) = self
+                .job
+                .as_ref()
+                .and_then(|job| self.layer_selection.index(job.layers.len()))
+            {
+                if self.layer_editor.can_undo(layer) {
+                    let job = Arc::make_mut(self.job.as_mut().unwrap());
+                    if self.layer_editor.undo(job, layer) {
+                        self.finish_layer_edit(Text::LayerEditUndone);
+                    }
+                    return;
+                }
+            }
+        }
         if self.scene.undo() {
             self.invalidate_job();
             self.transform_edit_active = false;
             self.status = self.t(Text::Ready).to_owned();
             self.status_is_error = false;
         }
+    }
+
+    fn finish_layer_edit(&mut self, message: Text) {
+        if let Some(job) = self.job.as_deref() {
+            self.estimate = Some(PrintEstimate::from_job(job));
+            self.estimate_job = None;
+        }
+        self.layer_edit_revision = self.layer_edit_revision.wrapping_add(1);
+        self.layer_texture_number = None;
+        self.status = self.t(message).to_owned();
+        self.status_is_error = false;
     }
 
     fn redo(&mut self) {
@@ -962,7 +1035,15 @@ impl LumisliceApp {
             | Command::OpenProject
             | Command::SaveProject
             | Command::SaveProjectAs => idle,
-            Command::Undo => idle && self.scene.can_undo(),
+            Command::Undo => {
+                let layer_undo = self.job.as_ref().is_some_and(|job| {
+                    self.layer_selection
+                        .index(job.layers.len())
+                        .is_some_and(|layer| self.layer_editor.can_undo(layer))
+                });
+                idle && (self.scene.can_undo()
+                    || (self.view_mode == ViewMode::Layers && layer_undo))
+            }
             Command::Redo => idle && self.scene.can_redo(),
             Command::Duplicate
             | Command::Delete
@@ -985,8 +1066,10 @@ impl LumisliceApp {
             }
             Command::Export => {
                 idle && self.job.is_some()
-                    && !self.job_is_imported
-                    && engine::OutputFormat::native(self.printer()).is_supported()
+                    && self
+                        .job_format
+                        .as_ref()
+                        .is_some_and(engine::OutputFormat::is_supported)
             }
             Command::ResetView | Command::Exit => true,
         }
@@ -1428,14 +1511,12 @@ impl LumisliceApp {
     }
 
     fn start_export(&mut self, ctx: &egui::Context) {
-        if self.job_is_imported {
-            return;
-        }
         let Some(job) = self.job.clone() else {
             return;
         };
-        let printer = self.printer().clone();
-        let format = engine::OutputFormat::native(&printer);
+        let Some(format) = self.job_format.clone() else {
+            return;
+        };
         if !format.is_supported() {
             self.set_error(format!(
                 "{}: .{}",
@@ -1459,14 +1540,16 @@ impl LumisliceApp {
                 &[format.extension()],
             )
             .save_file();
-        let Some(path) = path else {
+        let Some(mut path) = path else {
             return;
         };
-        let path = engine::native_export_path(path, &printer);
+        if path.extension().is_none() {
+            path.set_extension(format.extension());
+        }
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = match engine::export_native(&job, &printer, &path) {
+            let result = match engine::export_with_options(&job, &path, &format, None) {
                 Ok(bytes) => WorkerResult::Exported { bytes, path },
                 Err(error) => WorkerResult::Failed { error },
             };
@@ -1477,6 +1560,207 @@ impl LumisliceApp {
         self.busy = Some(Operation::Export);
         self.status = self.t(Text::Working).to_owned();
         self.status_is_error = false;
+    }
+
+    fn open_separate_models_export(&mut self) {
+        self.model_export_selected = self.scene.models().iter().map(|model| model.id).collect();
+        self.model_export_results.clear();
+        let native = engine::OutputFormat::native(self.printer());
+        self.model_export_format = if native.is_supported() {
+            native
+        } else {
+            engine::OutputFormat::Ctb
+        };
+        self.show_model_export = true;
+    }
+
+    fn start_separate_models_export(&mut self, ctx: &egui::Context) {
+        let Some(folder) = self.model_export_folder.clone() else {
+            self.set_error(self.t(Text::NoExportFolder).into());
+            return;
+        };
+        let models = self.scene.models().to_vec();
+        let selected = self.model_export_selected.clone();
+        let printer = self.printer().clone();
+        let settings = self.print_profile.settings().clone();
+        let format = self.model_export_format.clone();
+        let slice_options = engine::SliceOptions {
+            support_structure: self.support_structure,
+            crosslinks: self.crosslinks,
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::model_export::export_models_separately(
+                &models,
+                &selected,
+                &printer,
+                &settings,
+                crate::model_export::SeparateExportOptions {
+                    folder: &folder,
+                    format: &format,
+                    slice_options,
+                },
+            )
+            .map(|results| WorkerResult::ModelsExported { results })
+            .unwrap_or_else(|error| WorkerResult::Failed { error });
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.worker_rx = Some(receiver);
+        self.busy = Some(Operation::SeparateExport);
+        self.status = self.t(Text::Working).to_owned();
+        self.status_is_error = false;
+    }
+
+    fn separate_models_export_dialog(&mut self, ui: &mut egui::Ui) {
+        if !self.show_model_export {
+            return;
+        }
+        let mut open = self.show_model_export;
+        let mut start = false;
+        let ctx = ui.ctx().clone();
+        let models: Vec<(ModelId, String)> = self
+            .scene
+            .models()
+            .iter()
+            .map(|model| (model.id, model.name.clone()))
+            .collect();
+        egui::Window::new(self.t(Text::SeparateModels))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size(egui::vec2(560.0, 480.0))
+            .show(ui, |ui| {
+                ui.label(RichText::new(self.t(Text::SeparateModelsHint)).color(theme::MUTED));
+                ui.horizontal(|ui| {
+                    if ui.button(self.t(Text::SelectAll)).clicked() {
+                        self.model_export_selected = models.iter().map(|(id, _)| *id).collect();
+                    }
+                    if ui.button(self.t(Text::SelectNone)).clicked() {
+                        self.model_export_selected.clear();
+                    }
+                });
+                egui::ScrollArea::vertical()
+                    .id_salt("separate-model-selection")
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        for (id, name) in &models {
+                            let mut selected = self.model_export_selected.contains(id);
+                            if ui.checkbox(&mut selected, name).changed() {
+                                if selected {
+                                    self.model_export_selected.insert(*id);
+                                } else {
+                                    self.model_export_selected.remove(id);
+                                }
+                            }
+                        }
+                    });
+                layout::property_grid(ui, "separate-export-grid", |ui| {
+                    ui.label(self.t(Text::ExportFolder));
+                    layout::property_cell(ui, |ui| {
+                        let folder = self
+                            .model_export_folder
+                            .as_deref()
+                            .map(display_path)
+                            .unwrap_or_else(|| self.t(Text::ChooseFolder).into());
+                        if ui.button(folder).clicked() {
+                            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                self.model_export_folder = Some(folder);
+                            }
+                        }
+                    });
+                    ui.end_row();
+                    ui.label(self.t(Text::ExportFormat));
+                    layout::property_cell(ui, |ui| {
+                        egui::ComboBox::from_id_salt("separate-export-format")
+                            .selected_text(
+                                self.model_export_format.extension().to_ascii_uppercase(),
+                            )
+                            .show_ui(ui, |ui| {
+                                for format in crate::model_export::supported_formats() {
+                                    ui.selectable_value(
+                                        &mut self.model_export_format,
+                                        format.clone(),
+                                        format.extension().to_ascii_uppercase(),
+                                    );
+                                }
+                            });
+                    });
+                    ui.end_row();
+                });
+                if theme::primary_button(
+                    ui,
+                    self.t(Text::StartSeparateExport),
+                    self.busy.is_none()
+                        && !self.model_export_selected.is_empty()
+                        && self.model_export_folder.is_some(),
+                    None,
+                )
+                .clicked()
+                {
+                    start = true;
+                }
+                if !self.model_export_results.is_empty() {
+                    ui.separator();
+                    ui.label(
+                        RichText::new(self.t(Text::ModelExportResults))
+                            .color(theme::TEXT)
+                            .strong(),
+                    );
+                    egui::ScrollArea::vertical()
+                        .id_salt("separate-model-results")
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            for result in &self.model_export_results {
+                                ui.group(|ui| {
+                                    ui.label(
+                                        RichText::new(&result.name).color(theme::TEXT).strong(),
+                                    );
+                                    ui.label(
+                                        RichText::new(display_path(&result.path))
+                                            .color(theme::MUTED)
+                                            .small(),
+                                    );
+                                    match &result.result {
+                                        Ok(exported) => {
+                                            ui.label(format!(
+                                                "{} · {} {} · {} {}",
+                                                self.t(Text::ExportSucceeded),
+                                                exported.layers,
+                                                self.t(Text::Layers),
+                                                exported.bytes,
+                                                self.t(Text::Bytes),
+                                            ));
+                                            ui.label(
+                                                RichText::new(compact_estimate(
+                                                    &exported.estimate,
+                                                    self.print_profile.settings(),
+                                                    self.language,
+                                                ))
+                                                .color(theme::MUTED)
+                                                .small(),
+                                            );
+                                        }
+                                        Err(error) => {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{}: {error}",
+                                                    self.t(Text::ExportFailed)
+                                                ))
+                                                .color(egui::Color32::from_rgb(255, 135, 125)),
+                                            );
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                }
+            });
+        self.show_model_export = open;
+        if start {
+            self.start_separate_models_export(&ctx);
+        }
     }
 
     fn poll_worker(&mut self) {
@@ -1568,6 +1852,10 @@ impl LumisliceApp {
                     self.status = self.t(Text::SliceDone).to_owned();
                     self.status_is_error = false;
                     self.layer_selection = LayerSelection::default();
+                    self.layer_view.reset();
+                    self.layer_editor = LayerEditor::default();
+                    self.layer_reference = None;
+                    self.layer_reference_name.clear();
                     self.layer_texture = None;
                     self.layer_texture_number = None;
                     self.mini_view = None;
@@ -1578,6 +1866,7 @@ impl LumisliceApp {
                     self.estimate = Some(estimate);
                     self.job = Some(Arc::new(job));
                     self.job_is_imported = false;
+                    self.job_format = Some(engine::OutputFormat::native(self.printer()));
                 } else {
                     self.status = self.t(Text::Ready).to_owned();
                     self.status_is_error = false;
@@ -1592,6 +1881,23 @@ impl LumisliceApp {
                     self.t(Text::Bytes)
                 );
                 self.status_is_error = false;
+            }
+            WorkerResult::ModelsExported { results } => {
+                let ok = results
+                    .iter()
+                    .filter(|result| result.result.is_ok())
+                    .count();
+                let failed = results.len() - ok;
+                self.status = format!(
+                    "{} · {}",
+                    self.t(Text::SeparateExportDone),
+                    self.t(Text::SeparateExportSummary)
+                        .replace("{ok}", &ok.to_string())
+                        .replace("{failed}", &failed.to_string())
+                );
+                self.status_is_error = failed > 0;
+                self.model_export_results = results;
+                self.show_model_export = true;
             }
             WorkerResult::CalibrationExported { files, path } => {
                 self.status = format!(
@@ -1759,6 +2065,17 @@ impl LumisliceApp {
                         Text::ExportHint,
                         "Ctrl+E",
                     );
+                    if ui
+                        .add_enabled(
+                            self.busy.is_none() && !self.scene.models().is_empty(),
+                            egui::Button::new(self.t(Text::SeparateModels)),
+                        )
+                        .on_hover_text(self.t(Text::SeparateModelsHint))
+                        .clicked()
+                    {
+                        self.open_separate_models_export();
+                        ui.close();
+                    }
                     ui.separator();
                     self.menu_command(ui, &ctx, Command::Exit, Text::Exit, Text::Exit, "Ctrl+Q");
                 });
@@ -3755,7 +4072,10 @@ impl LumisliceApp {
         {
             self.view_mode = ViewMode::Layers;
         }
-        let format = engine::OutputFormat::native(self.printer());
+        let format = self
+            .job_format
+            .clone()
+            .unwrap_or_else(|| engine::OutputFormat::native(self.printer()));
         let export_label = format!(
             "{} .{}",
             self.t(Text::Export),
@@ -3782,6 +4102,17 @@ impl LumisliceApp {
         .clicked()
         {
             self.start_export(ctx);
+        }
+        if theme::secondary_button(
+            ui,
+            self.t(Text::SeparateModels),
+            self.busy.is_none() && !self.scene.models().is_empty(),
+            Some(egui::vec2(ui.available_width(), 26.0)),
+        )
+        .on_hover_text(self.t(Text::SeparateModelsHint))
+        .clicked()
+        {
+            self.open_separate_models_export();
         }
         if let Some(job) = &self.job {
             ui.label(format!("{}: {}", self.t(Text::Layers), job.layers.len()));
@@ -3829,6 +4160,9 @@ impl LumisliceApp {
         let max_layer = u32::try_from(layer_count).unwrap_or(u32::MAX);
         let slider_rect =
             egui::Rect::from_min_max(egui::pos2(rect.right() - 86.0, rect.top()), rect.max);
+        let selected = &job.layers[self.layer_selection.index(layer_count).unwrap_or(0)];
+        let (mut layer_z, width, height) =
+            (selected.z_mm, selected.image.width, selected.image.height);
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(slider_rect)
@@ -3856,51 +4190,84 @@ impl LumisliceApp {
                         .show_value(false),
                 )
                 .on_hover_text(self.t(Text::LayerSliderHint));
-                let index = number.saturating_sub(1) as usize;
+                layer_z = job.layers[number.saturating_sub(1) as usize].z_mm;
+                ui.label(RichText::new(format!("Z {layer_z:.3} mm")).color(theme::TEXT));
                 ui.label(
-                    RichText::new(format!("Z {:.3} mm", job.layers[index].z_mm)).color(theme::TEXT),
-                );
-                ui.label(
-                    RichText::new(format!(
-                        "{} × {} px",
-                        job.layers[index].image.width, job.layers[index].image.height
-                    ))
-                    .color(theme::MUTED)
-                    .small(),
+                    RichText::new(format!("{width} × {height} px"))
+                        .color(theme::MUTED)
+                        .small(),
                 );
             },
         );
         self.layer_selection.set_number(number, layer_count);
         let number = self.layer_selection.number(layer_count).unwrap_or(1);
         let index = self.layer_selection.index(layer_count).unwrap_or(0);
-        if self.layer_texture_number != Some(number) {
-            self.layer_texture =
-                crate::layer_preview::selected_layer(&job.layers, self.layer_selection)
-                    .and_then(crate::layer_preview::layer_color_image)
-                    .map(|image| {
-                        ui.ctx().load_texture(
-                            format!("layer-preview-{}", self.revision),
-                            image,
-                            egui::TextureOptions::NEAREST,
-                        )
-                    });
+        if self.layer_texture_number != Some(number)
+            || self.layer_texture_revision != self.layer_edit_revision
+        {
+            let image = {
+                let job = self.job.as_ref().unwrap();
+                let layer = &job.layers[index];
+                let reference = self.matching_reference_layer(index, layer);
+                crate::layer_preview::layer_color_image_compared(
+                    layer,
+                    reference,
+                    self.layer_view.reference_mode,
+                )
+            };
+            self.layer_texture = image.map(|image| {
+                ui.ctx().load_texture(
+                    format!(
+                        "layer-preview-{}-{}",
+                        self.revision, self.layer_edit_revision
+                    ),
+                    image,
+                    egui::TextureOptions::NEAREST,
+                )
+            });
             self.layer_texture_number = Some(number);
+            self.layer_texture_revision = self.layer_edit_revision;
         }
-        let image_area = layer_image_area(rect);
+        let tools_and_image = layer_image_area(rect);
+        let toolbar_rect = egui::Rect::from_min_size(
+            tools_and_image.left_top(),
+            egui::vec2(tools_and_image.width(), 100.0),
+        );
+        self.layer_toolbar(ui, toolbar_rect, index);
+        let image_area = egui::Rect::from_min_max(
+            tools_and_image.left_top() + egui::vec2(0.0, 104.0),
+            tools_and_image.max,
+        );
+        let response = ui.interact(
+            image_area,
+            ui.scope_id().with("layer-image-canvas"),
+            egui::Sense::click_and_drag(),
+        );
+        if response.hovered() {
+            let scroll = ui.input(|input| input.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                let zoom = self.layer_view.zoom * (scroll * 0.002).exp();
+                self.layer_view.zoom = zoom.clamp(0.1, 16.0);
+            }
+        }
+        if (self.layer_view.tool == LayerTool::Pan
+            && response.dragged_by(egui::PointerButton::Primary))
+            || response.dragged_by(egui::PointerButton::Middle)
+        {
+            self.layer_view.pan += response.drag_delta();
+        }
+        let native_rect =
+            crate::layer_tools::image_rect(image_area, width, height, &self.layer_view);
+        self.handle_layer_canvas(&response, native_rect, index);
         if let Some(texture) = &self.layer_texture {
-            let texture_size = texture.resolution_vec2();
-            let scale = (image_area.width() / texture_size.x.max(1.0))
-                .min(image_area.height() / texture_size.y.max(1.0));
-            let image_rect =
-                egui::Rect::from_center_size(image_area.center(), texture_size * scale);
             ui.painter().image(
                 texture.id(),
-                image_rect,
+                native_rect,
                 egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
                 egui::Color32::WHITE,
             );
             ui.painter().rect_stroke(
-                image_rect,
+                native_rect,
                 0.0,
                 egui::Stroke::new(1.0, theme::BORDER),
                 egui::StrokeKind::Outside,
@@ -3914,10 +4281,346 @@ impl LumisliceApp {
                 theme::MUTED,
             );
         }
+        let pointer = ui.input(|input| input.pointer.hover_pos());
+        let pixel = pointer
+            .and_then(|pointer| crate::layer_tools::pixel_at(native_rect, pointer, width, height));
+        let inspection = if let Some(pixel) = pixel {
+            let gray = self.job.as_ref().and_then(|job| {
+                job.layers[index]
+                    .image
+                    .pixels
+                    .get((pixel[1] * width + pixel[0]) as usize)
+            });
+            format!(
+                "X {}, Y {} · {}: {}",
+                pixel[0],
+                pixel[1],
+                self.t(Text::LayerGrayValue),
+                gray.map_or_else(|| "—".into(), |value| value.to_string())
+            )
+        } else {
+            self.t(Text::LayerPixelOutside).to_owned()
+        };
+        ui.painter().text(
+            image_area.left_bottom() + egui::vec2(6.0, -6.0),
+            egui::Align2::LEFT_BOTTOM,
+            inspection,
+            egui::FontId::proportional(13.0),
+            theme::TEXT,
+        );
+        if self.layer_view.reference_mode != ReferenceMode::Off
+            && self
+                .matching_reference_layer(index, &self.job.as_ref().unwrap().layers[index])
+                .is_none()
+        {
+            ui.painter().text(
+                image_area.center_top() + egui::vec2(0.0, 6.0),
+                egui::Align2::CENTER_TOP,
+                self.t(Text::LayerReferenceMissing),
+                egui::FontId::proportional(13.0),
+                theme::GOLD,
+            );
+        }
+        if let (Some(pointer), Some(pixel)) = (pointer, pixel) {
+            self.draw_layer_magnifier(ui, pointer, index, pixel);
+        }
         self.layer_caption(ui, rect, number, layer_count);
-        let slice_z = self.job.as_ref().map_or(0.0, |job| job.layers[index].z_mm);
-        self.layer_mini_view(ui, rect, number, slice_z);
+        self.layer_mini_view(ui, rect, number, layer_z);
         rect
+    }
+
+    fn matching_reference_layer(
+        &self,
+        index: usize,
+        layer: &lumislice_core::Layer,
+    ) -> Option<&lumislice_core::Layer> {
+        let reference = self.layer_reference.as_deref()?.layers.get(index)?;
+        (reference.image.width == layer.image.width && reference.image.height == layer.image.height)
+            .then_some(reference)
+    }
+
+    fn layer_toolbar(&mut self, ui: &mut egui::Ui, rect: egui::Rect, layer: usize) {
+        let idle = self.busy.is_none();
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                ui.add_enabled_ui(idle, |ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for (tool, text) in [
+                                (LayerTool::Inspect, Text::LayerInspect),
+                                (LayerTool::Pan, Text::LayerPan),
+                                (LayerTool::Brush, Text::LayerBrush),
+                                (LayerTool::Erase, Text::LayerErase),
+                                (LayerTool::Fill, Text::LayerFill),
+                            ] {
+                                if ui
+                                    .selectable_label(self.layer_view.tool == tool, self.t(text))
+                                    .clicked()
+                                {
+                                    self.layer_view.tool = tool;
+                                }
+                            }
+                            let mut zoom = self.layer_view.zoom_percent();
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut zoom)
+                                        .range(10.0..=1600.0)
+                                        .speed(5.0)
+                                        .suffix("%")
+                                        .fixed_decimals(0),
+                                )
+                                .on_hover_text(self.t(Text::LayerZoom))
+                                .changed()
+                            {
+                                self.layer_view.set_zoom_percent(zoom);
+                            }
+                            if ui.button(self.t(Text::LayerFit)).clicked() {
+                                self.layer_view.reset();
+                            }
+                            let magnifier_label = self.t(Text::LayerMagnifier);
+                            ui.checkbox(&mut self.layer_view.magnifier, magnifier_label);
+                            if ui
+                                .add_enabled(
+                                    self.layer_editor.can_undo(layer),
+                                    egui::Button::new(self.t(Text::LayerUndoEdit)),
+                                )
+                                .clicked()
+                            {
+                                self.undo();
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            if matches!(
+                                self.layer_view.tool,
+                                LayerTool::Brush | LayerTool::Erase | LayerTool::Fill
+                            ) {
+                                ui.label(self.t(Text::LayerBrushRadius));
+                                ui.add(
+                                    egui::DragValue::new(&mut self.layer_view.brush_radius)
+                                        .range(0..=64),
+                                );
+                            }
+                            if matches!(self.layer_view.tool, LayerTool::Brush | LayerTool::Fill) {
+                                ui.label(self.t(Text::LayerGrayValue));
+                                ui.add(
+                                    egui::DragValue::new(&mut self.layer_view.brush_value)
+                                        .range(0..=255),
+                                );
+                            }
+                            if ui.button(self.t(Text::LayerReferenceLoad)).clicked() {
+                                self.open_layer_reference();
+                            }
+                            if self.layer_reference.is_some()
+                                && ui.button(self.t(Text::LayerReferenceClear)).clicked()
+                            {
+                                self.layer_reference = None;
+                                self.layer_reference_name.clear();
+                                self.layer_texture_number = None;
+                            }
+                            let previous = self.layer_view.reference_mode;
+                            egui::ComboBox::from_id_salt("layer-reference-mode")
+                                .selected_text(self.t(match self.layer_view.reference_mode {
+                                    ReferenceMode::Off => Text::LayerReferenceOff,
+                                    ReferenceMode::Parity => Text::LayerReferenceParity,
+                                    ReferenceMode::Difference => Text::LayerReferenceDifference,
+                                }))
+                                .show_ui(ui, |ui| {
+                                    for (mode, text) in [
+                                        (ReferenceMode::Off, Text::LayerReferenceOff),
+                                        (ReferenceMode::Parity, Text::LayerReferenceParity),
+                                        (ReferenceMode::Difference, Text::LayerReferenceDifference),
+                                    ] {
+                                        let mode_label = self.t(text);
+                                        ui.selectable_value(
+                                            &mut self.layer_view.reference_mode,
+                                            mode,
+                                            mode_label,
+                                        );
+                                    }
+                                });
+                            if previous != self.layer_view.reference_mode {
+                                self.layer_texture_number = None;
+                            }
+                            if !self.layer_reference_name.is_empty() {
+                                ui.label(
+                                    RichText::new(&self.layer_reference_name)
+                                        .color(theme::MUTED)
+                                        .small(),
+                                );
+                            }
+                        });
+                    });
+                });
+            },
+        );
+    }
+
+    fn open_layer_reference(&mut self) {
+        let path = rfd::FileDialog::new()
+            .add_filter(
+                self.t(Text::SlicedFiles),
+                &[
+                    "ctb", "cbddlp", "pm4u", "pm7", "pm7m", "pwsz", "pp1", "pp1m",
+                ],
+            )
+            .pick_file();
+        let Some(path) = path else {
+            return;
+        };
+        match lumislice_fileformats::inspect::read_path(&path) {
+            Ok(inspected) => {
+                self.layer_reference = Some(Arc::new(inspected.job));
+                self.layer_reference_name = path.display().to_string();
+                if self.layer_view.reference_mode == ReferenceMode::Off {
+                    self.layer_view.reference_mode = ReferenceMode::Parity;
+                }
+                self.layer_texture_number = None;
+            }
+            Err(error) => self.set_error(error.to_string()),
+        }
+    }
+
+    fn handle_layer_canvas(
+        &mut self,
+        response: &egui::Response,
+        image_rect: egui::Rect,
+        layer: usize,
+    ) {
+        let tool = self.layer_view.tool;
+        if tool == LayerTool::Fill && response.clicked_by(egui::PointerButton::Primary) {
+            if let Some(point) = response
+                .interact_pointer_pos()
+                .and_then(|pointer| self.layer_pixel(image_rect, pointer))
+            {
+                let job = Arc::make_mut(self.job.as_mut().unwrap());
+                match self
+                    .layer_editor
+                    .fill(job, layer, point, self.layer_view.brush_value)
+                {
+                    Ok(true) => self.finish_layer_edit(Text::LayerEditDone),
+                    Ok(false) => {}
+                    Err(error) => self.set_error(error),
+                }
+            }
+            return;
+        }
+        if !matches!(tool, LayerTool::Brush | LayerTool::Erase) || self.job.is_none() {
+            return;
+        }
+        let value = if tool == LayerTool::Erase {
+            0
+        } else {
+            self.layer_view.brush_value
+        };
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(point) = response
+                .interact_pointer_pos()
+                .and_then(|pointer| self.layer_pixel(image_rect, pointer))
+            {
+                let radius = self.layer_view.brush_radius;
+                let job = Arc::make_mut(self.job.as_mut().unwrap());
+                match self
+                    .layer_editor
+                    .begin_stroke(job, layer, point, radius, value)
+                {
+                    Ok(true) => self.layer_texture_number = None,
+                    Ok(false) => {}
+                    Err(error) => self.set_error(error),
+                }
+            }
+        }
+        if response.dragged_by(egui::PointerButton::Primary) && self.layer_editor.is_drawing() {
+            if let Some(point) = response
+                .interact_pointer_pos()
+                .and_then(|pointer| self.layer_pixel(image_rect, pointer))
+            {
+                let job = Arc::make_mut(self.job.as_mut().unwrap());
+                match self.layer_editor.continue_stroke(job, point) {
+                    Ok(true) => self.layer_texture_number = None,
+                    Ok(false) => {}
+                    Err(error) => self.set_error(error),
+                }
+            }
+        }
+        if response.drag_stopped_by(egui::PointerButton::Primary) && self.layer_editor.is_drawing()
+        {
+            let job = Arc::make_mut(self.job.as_mut().unwrap());
+            if self.layer_editor.end_stroke(job) {
+                self.finish_layer_edit(Text::LayerEditDone);
+            }
+        }
+        if response.clicked_by(egui::PointerButton::Primary) && !self.layer_editor.is_drawing() {
+            if let Some(point) = response
+                .interact_pointer_pos()
+                .and_then(|pointer| self.layer_pixel(image_rect, pointer))
+            {
+                let radius = self.layer_view.brush_radius;
+                let job = Arc::make_mut(self.job.as_mut().unwrap());
+                let result = self
+                    .layer_editor
+                    .begin_stroke(job, layer, point, radius, value)
+                    .map(|_| self.layer_editor.end_stroke(job));
+                match result {
+                    Ok(true) => self.finish_layer_edit(Text::LayerEditDone),
+                    Ok(false) => {}
+                    Err(error) => self.set_error(error),
+                }
+            }
+        }
+    }
+
+    fn layer_pixel(&self, image_rect: egui::Rect, pointer: egui::Pos2) -> Option<[u32; 2]> {
+        let layer = self.job.as_ref()?.layers.get(
+            self.layer_selection
+                .index(self.job.as_ref()?.layers.len())?,
+        )?;
+        crate::layer_tools::pixel_at(image_rect, pointer, layer.image.width, layer.image.height)
+    }
+
+    fn draw_layer_magnifier(
+        &self,
+        ui: &egui::Ui,
+        pointer: egui::Pos2,
+        index: usize,
+        pixel: [u32; 2],
+    ) {
+        if !self.layer_view.magnifier {
+            return;
+        }
+        let layer = &self.job.as_ref().unwrap().layers[index];
+        let reference = self.matching_reference_layer(index, layer);
+        let Some(image) = crate::layer_tools::magnifier_image(
+            layer,
+            reference,
+            self.layer_view.reference_mode,
+            pixel,
+            6,
+        ) else {
+            return;
+        };
+        let cell = 8.0;
+        let size = egui::vec2(image.width() as f32, image.height() as f32) * cell;
+        let magnifier = egui::Rect::from_center_size(pointer + egui::vec2(88.0, -88.0), size);
+        let painter = ui.painter();
+        painter.rect_filled(magnifier, 2.0, theme::PANEL);
+        for (index, color) in image.pixels().iter().enumerate() {
+            let x = index % image.width();
+            let y = index / image.width();
+            let cell_rect = egui::Rect::from_min_size(
+                magnifier.left_top() + egui::vec2(x as f32 * cell, y as f32 * cell),
+                egui::vec2(cell, cell),
+            );
+            painter.rect_filled(cell_rect, 0.0, *color);
+        }
+        painter.rect_stroke(
+            magnifier,
+            2.0,
+            egui::Stroke::new(1.0, theme::GOLD),
+            egui::StrokeKind::Outside,
+        );
     }
 
     /// Plain-language banner above the layer image: says what the picture is.
@@ -4560,7 +5263,7 @@ impl eframe::App for LumisliceApp {
                 let hint = match self.view_mode {
                     ViewMode::Model if self.manual_supports => Text::ManualViewportHint,
                     ViewMode::Model => Text::ViewportHint,
-                    ViewMode::Layers => Text::LayerPreviewHint,
+                    ViewMode::Layers => Text::LayerEditHint,
                 };
                 ui.label(RichText::new(self.t(hint)).color(theme::MUTED).small());
                 ui.separator();
@@ -4700,6 +5403,7 @@ impl eframe::App for LumisliceApp {
         self.custom_resin_dialog(ui);
         self.calibration_dialog(ui);
         self.network_dialog(ui);
+        self.separate_models_export_dialog(ui);
         self.generation.show(ui.ctx(), self.language);
         self.about(ui);
         self.persist_preferences();

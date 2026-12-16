@@ -42,7 +42,7 @@ impl OutputFormat {
         }
     }
 
-    fn for_profile(format: &str, version: Option<u32>, encrypted: Option<bool>) -> Self {
+    pub fn for_profile(format: &str, version: Option<u32>, encrypted: Option<bool>) -> Self {
         match format {
             "ctb" if encrypted == Some(true) || version >= Some(5) => Self::CtbEncrypted,
             "ctb" => Self::Ctb,
@@ -134,6 +134,22 @@ mod tests {
                 params,
             }],
         }
+    }
+
+    #[test]
+    fn detected_source_format_remains_available_for_edited_job_export() {
+        assert_eq!(
+            OutputFormat::for_profile("ctb", Some(4), Some(false)),
+            OutputFormat::Ctb
+        );
+        assert_eq!(
+            OutputFormat::for_profile("ctb", Some(5), Some(true)),
+            OutputFormat::CtbEncrypted
+        );
+        assert_eq!(
+            OutputFormat::for_profile("pm7", None, Some(false)),
+            OutputFormat::Anycubic("pm7")
+        );
     }
 
     #[test]
