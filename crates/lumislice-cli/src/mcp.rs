@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
@@ -39,6 +39,10 @@ impl Backend {
             Self::Headless(_) => tool_specs()
                 .into_iter()
                 .filter(|tool| !tool.name.starts_with("gui."))
+                .collect(),
+            Self::Gui(session) if session.read_only() => gui_tool_specs()
+                .into_iter()
+                .filter(|tool| tool.annotations["readOnlyHint"] == true)
                 .collect(),
             Self::Gui(_) => gui_tool_specs(),
         }
@@ -165,6 +169,8 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     let mut stdout = std::io::stdout().lock();
     let mut request_operations = HashMap::<String, String>::new();
     let mut event_sequence = 0;
+    let mut request_window = Instant::now();
+    let mut request_count = 0_u32;
     loop {
         for event in session.events(event_sequence)? {
             event_sequence = event["sequence"].as_u64().unwrap_or(event_sequence);
@@ -215,6 +221,22 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
                         continue;
                     }
                 };
+                if request_window.elapsed() >= Duration::from_secs(1) {
+                    request_window = Instant::now();
+                    request_count = 0;
+                }
+                if request_count >= 120 {
+                    write_message(
+                        &mut stdout,
+                        &rpc_error(
+                            request.get("id").cloned().unwrap_or(Value::Null),
+                            -32000,
+                            "Request rate limit exceeded",
+                        ),
+                    )?;
+                    continue;
+                }
+                request_count += 1;
                 if let Some(response) =
                     handle_request(&mut session, &request, &mut request_operations)?
                 {
@@ -309,9 +331,14 @@ fn handle_request(
                         }
                         let text =
                             serde_json::to_string(&result).map_err(|error| error.to_string())?;
+                        let content = if result.result["mime_type"] == "image/png" {
+                            json!([{"type": "image", "data": result.result["base64"], "mimeType": "image/png"}])
+                        } else {
+                            json!([{"type": "text", "text": text}])
+                        };
                         Some(rpc_result(
                             response_id,
-                            json!({"content": [{"type": "text", "text": text}], "structuredContent": result, "isError": false}),
+                            json!({"content": content, "structuredContent": result, "isError": false}),
                         ))
                     }
                     Err(error) => {

@@ -448,7 +448,9 @@ impl LumisliceApp {
         );
         let native_output_format = engine::OutputFormat::native(&printers[selected_printer]);
         let agent_ipc = agent_ipc
-            .map(|(endpoint, read_only)| crate::agent_ipc::AgentIpc::spawn(endpoint, read_only))
+            .map(|(endpoint, read_only)| {
+                crate::agent_ipc::AgentIpc::spawn(endpoint, read_only, &cc.egui_ctx)
+            })
             .transpose()?;
         let mut initial_platform = Platform::new(
             1,

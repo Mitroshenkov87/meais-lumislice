@@ -1,3 +1,4 @@
+use eframe::egui;
 use lumislice_control::{
     read_frame, write_frame, CommandEnvelope, ControlError, IpcClientHello, IpcResponse,
     IpcServerHello, IPC_PROTOCOL_VERSION, MAX_IPC_REQUEST_BYTES, MAX_IPC_RESPONSE_BYTES,
@@ -25,7 +26,11 @@ pub struct AgentIpc {
 
 impl AgentIpc {
     #[cfg(unix)]
-    pub fn spawn(endpoint: Option<PathBuf>, read_only: bool) -> Result<Self, String> {
+    pub fn spawn(
+        endpoint: Option<PathBuf>,
+        read_only: bool,
+        ctx: &egui::Context,
+    ) -> Result<Self, String> {
         let endpoint = endpoint.unwrap_or_else(lumislice_control::default_gui_endpoint);
         prepare_endpoint(&endpoint)?;
         let listener = std::os::unix::net::UnixListener::bind(&endpoint)
@@ -44,6 +49,7 @@ impl AgentIpc {
         let (sender, receiver) = mpsc::channel::<AgentRequest>();
         let thread_active = Arc::clone(&active);
         let thread_session_id = session_id.clone();
+        let repaint = ctx.clone();
         std::thread::Builder::new()
             .name("lumislice-agent-ipc".into())
             .spawn(move || {
@@ -57,6 +63,7 @@ impl AgentIpc {
                                 &thread_session_id,
                                 &sender,
                                 &thread_active,
+                                &repaint,
                             );
                             thread_active.store(false, Ordering::Release);
                         }
@@ -78,7 +85,11 @@ impl AgentIpc {
     }
 
     #[cfg(not(unix))]
-    pub fn spawn(_endpoint: Option<PathBuf>, _read_only: bool) -> Result<Self, String> {
+    pub fn spawn(
+        _endpoint: Option<PathBuf>,
+        _read_only: bool,
+        _ctx: &egui::Context,
+    ) -> Result<Self, String> {
         Err("GUI agent IPC currently requires a Unix domain socket".into())
     }
 
@@ -153,6 +164,7 @@ fn handle_client(
     session_id: &str,
     sender: &Sender<AgentRequest>,
     active: &AtomicBool,
+    repaint: &egui::Context,
 ) {
     if peer_uid(&stream).ok() != Some(unsafe { libc::geteuid() }) {
         return;
@@ -216,6 +228,7 @@ fn handle_client(
         {
             return;
         }
+        repaint.request_repaint();
         let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
         let response = match response_receiver.recv_timeout(Duration::from_secs(30)) {
             Ok(response) => response,
@@ -277,7 +290,8 @@ mod tests {
     fn same_user_handshake_forwards_versioned_commands() {
         let directory = tempfile::tempdir().unwrap();
         let endpoint = directory.path().join("agent.sock");
-        let server = AgentIpc::spawn(Some(endpoint.clone()), false).unwrap();
+        let server =
+            AgentIpc::spawn(Some(endpoint.clone()), false, &egui::Context::default()).unwrap();
         let dispatcher = std::thread::spawn(move || {
             let request = server.try_recv();
             let request = match request {

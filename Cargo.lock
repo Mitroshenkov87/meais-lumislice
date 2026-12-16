@@ -2742,6 +2742,8 @@ dependencies = [
  "libc",
  "lumislice-core",
  "lumislice-fileformats",
+ "lumislice-gen",
+ "lumislice-gen-protocol",
  "lumislice-mesh-ops",
  "lumislice-slice",
  "lumislice-supports",

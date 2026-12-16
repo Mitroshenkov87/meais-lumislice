@@ -730,6 +730,78 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         true,
     );
     add(
+        "generation.from_photo",
+        "Generate model from photo",
+        "Run the installed reconstruction sidecar and validate its STL artifact.",
+        json!({"path": string(), "model_path": string(), "backend": {"type": "string", "enum": ["configured", "mock"]}, "seed": integer(), "mock_delay_ms": integer(), "mock_scenario": string(), "prepare": {"type": "object"}}),
+        vec!["path", "model_path"],
+        false,
+        true,
+    );
+    add(
+        "generation.from_text",
+        "Generate model from text",
+        "Report availability of the configured text-to-model pipeline.",
+        json!({"prompt": string(), "seed": integer(), "backend": string(), "prepare": {"type": "object"}}),
+        vec!["prompt"],
+        false,
+        true,
+    );
+    add(
+        "generation.status",
+        "Generation status",
+        "Read progress and terminal state for a generation operation.",
+        json!({"operation_id": string()}),
+        vec!["operation_id"],
+        true,
+        false,
+    );
+    add(
+        "generation.cancel",
+        "Cancel generation",
+        "Cancel the generation sidecar process tree.",
+        json!({"operation_id": string()}),
+        vec!["operation_id"],
+        false,
+        false,
+    );
+    add(
+        "generation.retry",
+        "Retry generation",
+        "Retry a previous generation request with a new operation ID.",
+        json!({"operation_id": string()}),
+        vec!["operation_id"],
+        false,
+        true,
+    );
+    add(
+        "generation.list_models",
+        "List generation models",
+        "Report model-catalog availability and required revisions.",
+        json!({}),
+        vec![],
+        true,
+        false,
+    );
+    add(
+        "generation.download_model",
+        "Download generation model",
+        "Report model-installation availability; installation requires confirmation.",
+        json!({"model_id": string(), "confirmation_token": string()}),
+        vec!["model_id"],
+        false,
+        true,
+    );
+    add(
+        "generation.insert_artifact",
+        "Insert generation artifact",
+        "Import a validated generated artifact as one undoable scene model.",
+        json!({"path": string(), "auto_orient": boolean(), "lay_flat": boolean()}),
+        vec!["path"],
+        false,
+        false,
+    );
+    add(
         "gui.get_state",
         "Get GUI state",
         "Read the running GUI workspace, scene, job and camera.",

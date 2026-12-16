@@ -13,6 +13,7 @@ use std::path::PathBuf;
 const USAGE: &str =
     "Usage: lumislice <input.stl|input.obj|input.3mf|input.lmsproj> <output> [options]
        lumislice mcp --backend headless [--project path]
+       lumislice mcp --backend gui [--endpoint path] [--read-only]
        lumislice control <operation> [JSON arguments] [--project path] [--approve]
 
 Options:

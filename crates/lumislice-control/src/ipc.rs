@@ -293,4 +293,8 @@ impl GuiSession {
     }
 
     pub fn cancel_all(&mut self) {}
+
+    pub fn read_only(&self) -> bool {
+        true
+    }
 }

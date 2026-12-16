@@ -49,6 +49,7 @@ pub struct HeadlessSession {
     confirmations: HashMap<String, PendingConfirmation>,
     used_tokens: HashSet<String>,
     next_confirmation: u64,
+    generation_requests: HashMap<String, (String, Value)>,
 }
 
 struct PendingConfirmation {
@@ -156,6 +157,7 @@ impl HeadlessSession {
             confirmations: HashMap::new(),
             used_tokens: HashSet::new(),
             next_confirmation: 1,
+            generation_requests: HashMap::new(),
         })
     }
 
@@ -225,22 +227,71 @@ impl HeadlessSession {
         if expected_revision.is_some_and(|expected| expected != self.revision) {
             return Err(revision_conflict(self.revision));
         }
-        if is_async_operation(command) {
-            let result =
-                self.start_async(command, arguments, request_id.clone(), fingerprint.clone())?;
+        if command == "generation.retry" {
+            let args: GenerationRetryArgs = parse(arguments)
+                .map_err(|error| ControlError::new(self.revision, "invalid_arguments", error))?;
+            let (original, original_arguments) = self
+                .generation_requests
+                .get(&args.operation_id)
+                .cloned()
+                .ok_or_else(|| {
+                    ControlError::new(
+                        self.revision,
+                        "unknown_operation",
+                        "Unknown generation operation_id",
+                    )
+                })?;
+            let result = self.start_async(
+                &original,
+                original_arguments.clone(),
+                request_id.clone(),
+                fingerprint.clone(),
+            )?;
+            if let Some(operation_id) = &result.operation_id {
+                self.generation_requests
+                    .insert(operation_id.clone(), (original, original_arguments));
+            }
             self.cache_request(request_id.clone(), fingerprint, result.clone());
-            self.audit(command, &request_id, "started");
+            self.audit(
+                command,
+                &request_id,
+                "started",
+                json!({"operation_id": args.operation_id}),
+            );
             return Ok(result);
         }
-        let (result, mutated) = self
-            .dispatch(command, arguments)
-            .map_err(|error| error.into_control(self.revision))?;
+        if is_async_operation(command) {
+            let target = audit_target(&arguments);
+            let result = self.start_async(
+                command,
+                arguments.clone(),
+                request_id.clone(),
+                fingerprint.clone(),
+            )?;
+            if command == "generation.from_photo" {
+                if let Some(operation_id) = &result.operation_id {
+                    self.generation_requests
+                        .insert(operation_id.clone(), (command.into(), arguments));
+                }
+            }
+            self.cache_request(request_id.clone(), fingerprint, result.clone());
+            self.audit(command, &request_id, "started", target);
+            return Ok(result);
+        }
+        let target = audit_target(&arguments);
+        let (result, mutated) = match self.dispatch(command, arguments) {
+            Ok(result) => result,
+            Err(error) => {
+                self.audit(command, &request_id, "failed", target);
+                return Err(error.into_control(self.revision));
+            }
+        };
         if mutated {
             self.record_mutation(command)?;
         }
         let result = success(self.revision, result);
         self.cache_request(request_id.clone(), fingerprint, result.clone());
-        self.audit(command, &request_id, "succeeded");
+        self.audit(command, &request_id, "succeeded", target);
         Ok(result)
     }
 
@@ -386,11 +437,11 @@ impl HeadlessSession {
         }
         if !approved {
             self.confirmations.remove(confirmation_id);
-            self.audit("confirmation", confirmation_id, "denied");
+            self.audit("confirmation", confirmation_id, "denied", Value::Null);
             return Ok(json!({"approved": false}));
         }
         let token = confirmation.token.clone();
-        self.audit("confirmation", confirmation_id, "approved");
+        self.audit("confirmation", confirmation_id, "approved", Value::Null);
         Ok(json!({"approved": true, "confirmation_token": token, "expires_in_ms": 60_000}))
     }
 
@@ -475,7 +526,7 @@ impl HeadlessSession {
         if self.used_tokens.len() > 1024 {
             self.used_tokens.clear();
         }
-        self.audit("confirmation", &id, "consumed");
+        self.audit("confirmation", &id, "consumed", Value::Null);
         Ok(())
     }
 
@@ -549,10 +600,11 @@ impl HeadlessSession {
         }
     }
 
-    fn audit(&mut self, command: &str, request_id: &str, outcome: &str) {
+    fn audit(&mut self, command: &str, request_id: &str, outcome: &str, target: Value) {
         self.audit.push_back(json!({
             "request_id": request_id,
             "operation": command,
+            "target": target,
             "revision": self.revision,
             "outcome": outcome,
         }));
@@ -876,6 +928,164 @@ impl HeadlessSession {
                     })
                 })
             }
+            "generation.from_photo" => {
+                let args: GenerationPhotoArgs = parse(arguments).map_err(|error| {
+                    ControlError::new(self.revision, "invalid_arguments", error)
+                })?;
+                if !matches!(args.backend.as_deref(), None | Some("mock" | "configured")) {
+                    return Err(ControlError::new(
+                        self.revision,
+                        "invalid_arguments",
+                        "backend must be mock or configured",
+                    ));
+                }
+                let expected_backend = args.backend.clone();
+                let input = std::fs::canonicalize(&args.path).map_err(|error| {
+                    ControlError::new(self.revision, "invalid_arguments", error.to_string())
+                })?;
+                let model = std::fs::canonicalize(&args.model_path).map_err(|error| {
+                    ControlError::new(self.revision, "invalid_arguments", error.to_string())
+                })?;
+                let unique = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                let directory = std::env::temp_dir().join(format!(
+                    "lumislice-control-generation-{}-{unique}",
+                    std::process::id()
+                ));
+                std::fs::create_dir_all(&directory).map_err(|error| {
+                    ControlError::new(self.revision, "operation_failed", error.to_string())
+                })?;
+                let output = directory
+                    .join("model.stl.partial")
+                    .to_string_lossy()
+                    .into_owned();
+                let job_id = format!("generation-{}-{unique}", std::process::id());
+                let run = lumislice_gen_protocol::RunRequest {
+                    protocol: lumislice_gen_protocol::PROTOCOL_VERSION,
+                    job_id: job_id.clone(),
+                    op: lumislice_gen_protocol::Operation::Reconstruct,
+                    input: lumislice_gen_protocol::Input {
+                        image: input.to_string_lossy().into_owned(),
+                    },
+                    models: lumislice_gen_protocol::Models {
+                        birefnet: None,
+                        triposg: Some(model.to_string_lossy().into_owned()),
+                    },
+                    params: lumislice_gen_protocol::Params {
+                        seed: args.seed.unwrap_or(0),
+                        mock_delay_ms: args.mock_delay_ms,
+                        mock_scenario: args.mock_scenario.unwrap_or_default(),
+                        ..lumislice_gen_protocol::Params::default()
+                    },
+                    output: lumislice_gen_protocol::Output {
+                        image: None,
+                        mesh: Some(output),
+                    },
+                };
+                let config = generation_sidecar_config().map_err(|error| {
+                    ControlError::new(self.revision, "backend_unavailable", error)
+                })?;
+                Box::new(move |cancel, progress| {
+                    let keep = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let cleanup_directory = directory.clone();
+                    let cleanup_flag = Arc::clone(&keep);
+                    let result = (|| {
+                        let mut sidecar = lumislice_gen::Sidecar::spawn(config)
+                            .map_err(|error| error.to_string())?;
+                        sidecar
+                            .send(&lumislice_gen_protocol::Request::Run(run))
+                            .map_err(|error| error.to_string())?;
+                        let mut stages = 0_u64;
+                        loop {
+                            progress.check(&cancel).map_err(|error| {
+                                let _ = sidecar.cancel_and_wait(&job_id);
+                                error
+                            })?;
+                            match sidecar
+                                .poll_event(Duration::from_millis(50))
+                                .map_err(|error| error.to_string())?
+                            {
+                                Some(lumislice_gen_protocol::Event::Ready(event)) => {
+                                    if expected_backend.as_deref() == Some("mock")
+                                        && event.backend != "mock"
+                                    {
+                                        return Err(
+                                            "The installed sidecar is not a mock backend".into()
+                                        );
+                                    }
+                                }
+                                Some(lumislice_gen_protocol::Event::Progress(event)) => {
+                                    stages = stages.saturating_add(1);
+                                    progress.report(
+                                        event.completed.unwrap_or(stages),
+                                        event.total.or(Some(3)),
+                                    );
+                                }
+                                Some(lumislice_gen_protocol::Event::Done(done)) => {
+                                    let artifact = done
+                                        .artifacts
+                                        .into_iter()
+                                        .find(|artifact| {
+                                            artifact.kind
+                                                == lumislice_gen_protocol::ArtifactKind::Stl
+                                        })
+                                        .ok_or("Generation returned no STL artifact")?;
+                                    sidecar.wait().map_err(|error| error.to_string())?;
+                                    keep.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    return Ok((artifact, stages));
+                                }
+                                Some(lumislice_gen_protocol::Event::Error(event)) => {
+                                    return Err(event.message)
+                                }
+                                Some(_) => {}
+                                None => {}
+                            }
+                        }
+                    })();
+                    let (artifact, stages) = match result {
+                        Ok(result) => result,
+                        Err(error) => {
+                            let _ = std::fs::remove_dir_all(&directory);
+                            return Err(error);
+                        }
+                    };
+                    let mut artifact_path = PathBuf::from(&artifact.path);
+                    let mut preparation = Value::Null;
+                    if let Some(options) = args.prepare {
+                        let mesh = lumislice_workflow::mesh_io::load_model(&artifact_path)?;
+                        let (mesh, report) = engine::prepare_model(
+                            &mesh,
+                            lumislice_mesh_ops::PrepOptions {
+                                target_height_mm: options.target_height_mm,
+                                auto_orient: true,
+                                hollow: options.hollow.unwrap_or(false).then(|| {
+                                    lumislice_mesh_ops::HollowOptions {
+                                        wall_thickness_mm: options.wall_thickness_mm.unwrap_or(2.0),
+                                        drain_diameter_mm: options.drain_diameter_mm.unwrap_or(5.0),
+                                    }
+                                }),
+                                ..lumislice_mesh_ops::PrepOptions::default()
+                            },
+                        )?;
+                        artifact_path = directory.join("prepared.stl");
+                        engine::export_prepared_model(&mesh, &artifact_path)?;
+                        preparation = json!({"scale_factor": report.scale_factor, "drain_count": report.drain_count, "thickness": thickness_json(&report.thickness)});
+                    }
+                    progress.report(stages.max(1), Some(stages.max(1)));
+                    Ok(WorkerOutcome {
+                        result: json!({"artifact": artifact, "path": artifact_path, "preparation": preparation}),
+                        mutated: false,
+                        apply: None,
+                        cleanup: Some(Box::new(move || {
+                            if !cleanup_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                                let _ = std::fs::remove_dir_all(cleanup_directory);
+                            }
+                        })),
+                    })
+                })
+            }
             _ => {
                 return Err(ControlError::new(
                     self.revision,
@@ -947,6 +1157,23 @@ impl HeadlessSession {
                     .collect();
                 Ok((json!({"entries": entries}), false))
             }
+            "generation.status" => {
+                let args: OperationArgs = parse(arguments)?;
+                let operation = self.operation(&args.operation_id).map_err(|error| format!("{}: {}", error.code, error.message))?;
+                Ok((json!({"operation": operation}), false))
+            }
+            "generation.cancel" => {
+                let args: OperationArgs = parse(arguments)?;
+                let operation = self.cancel_operation(&args.operation_id).map_err(|error| format!("{}: {}", error.code, error.message))?;
+                Ok((json!({"operation": operation}), false))
+            }
+            "generation.insert_artifact" => {
+                let args: GenerationInsertArgs = parse(arguments)?;
+                self.dispatch("model.import", json!({"path": args.path, "auto_orient": args.auto_orient.unwrap_or(false), "lay_flat": args.lay_flat.unwrap_or(true)}))
+            }
+            "generation.from_text" => Err("capability_unavailable: generation_text_v1 requires the configured text-to-image pipeline; no compatible headless runner is installed".into()),
+            "generation.list_models" => Err("capability_unavailable: generation_model_catalog_v1 is available only in the GUI model manager".into()),
+            "generation.download_model" => Err("capability_unavailable: generation_model_catalog_v1 is available only in the GUI model manager".into()),
             "session.capabilities" => Ok((
                 json!({
                     "backend": "headless",
@@ -954,8 +1181,8 @@ impl HeadlessSession {
                     "enabled_formats": output::declared_output_formats(&self.output_catalog, self.printer()).into_iter().map(|choice| choice.suffix).collect::<Vec<_>>(),
                     "operations": crate::tool_specs().into_iter().map(|tool| tool.name).collect::<Vec<_>>(),
                     "unavailable": {
-                        "gui_ipc": "phase_3_not_implemented",
-                        "generation": "not_implemented"
+                        "generation_text": "generation_text_v1_requires_external_pipeline",
+                        "generation_model_catalog": "generation_model_catalog_v1_gui_only"
                     }
                 }),
                 false,
@@ -1905,6 +2132,28 @@ impl Drop for HeadlessSession {
     }
 }
 
+fn generation_sidecar_config() -> Result<lumislice_gen::SidecarConfig, String> {
+    let mut config = lumislice_gen::SidecarConfig::installed("lumislice-gen")
+        .map_err(|error| error.to_string())?;
+    if let Some(program) = std::env::var_os("LUMISLICE_GEN_SIDECAR") {
+        config.program = program.into();
+    } else if !config.program.is_file() {
+        if let Some(parent) = config.program.parent().and_then(Path::parent) {
+            let candidate = parent.join(format!("lumislice-gen{}", std::env::consts::EXE_SUFFIX));
+            if candidate.is_file() {
+                config.program = candidate;
+            }
+        }
+    }
+    if !config.program.is_file() {
+        return Err(format!(
+            "Generation sidecar is not installed at {}",
+            config.program.display()
+        ));
+    }
+    Ok(config)
+}
+
 fn printer_from_machine(machine: lumislice_core::MachineProfile) -> Printer {
     Printer {
         id: "imported-printer".into(),
@@ -2239,6 +2488,7 @@ fn is_async_operation(command: &str) -> bool {
             | "mesh.auto_drain"
             | "mesh.add_drain"
             | "calibration.generate"
+            | "generation.from_photo"
     )
 }
 
@@ -2250,6 +2500,28 @@ fn parse<T: DeserializeOwned>(value: Value) -> Result<T, String> {
     }
     serde_json::from_value(value).map_err(|error| format!("invalid_arguments: {error}"))
 }
+fn audit_target(arguments: &Value) -> Value {
+    let Some(object) = arguments.as_object() else {
+        return Value::Null;
+    };
+    let mut target = serde_json::Map::new();
+    for key in [
+        "path",
+        "output_dir",
+        "folder",
+        "model_id",
+        "support_id",
+        "printer_id",
+        "resin_id",
+        "operation_id",
+    ] {
+        if let Some(value) = object.get(key) {
+            target.insert(key.into(), value.clone());
+        }
+    }
+    Value::Object(target)
+}
+
 fn confirmation_digest(action: &str, target: &Value) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -2276,6 +2548,10 @@ fn error_code(error: &str) -> &'static str {
         "operation_timeout"
     } else if error.starts_with("worker_crashed") {
         "worker_crashed"
+    } else if error.starts_with("capability_unavailable") {
+        "capability_unavailable"
+    } else if error.starts_with("hash_mismatch") {
+        "hash_mismatch"
     } else {
         "operation_failed"
     }
@@ -2520,6 +2796,41 @@ struct CalibrationArgs {
     #[serde(default)]
     overwrite: bool,
     confirmation_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GenerationPhotoArgs {
+    path: PathBuf,
+    model_path: PathBuf,
+    backend: Option<String>,
+    seed: Option<u64>,
+    mock_delay_ms: Option<u64>,
+    mock_scenario: Option<lumislice_gen_protocol::MockScenario>,
+    prepare: Option<GenerationPrepareArgs>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GenerationPrepareArgs {
+    target_height_mm: f32,
+    hollow: Option<bool>,
+    wall_thickness_mm: Option<f32>,
+    drain_diameter_mm: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GenerationRetryArgs {
+    operation_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GenerationInsertArgs {
+    path: PathBuf,
+    auto_orient: Option<bool>,
+    lay_flat: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -2867,6 +3178,111 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(reused.code, "confirmation_reused");
+    }
+
+    #[test]
+    fn mock_generation_inserts_cancels_retries_and_reports_unavailable_text() {
+        if generation_sidecar_config().is_err() {
+            eprintln!("lumislice-gen is not built; skipping sidecar integration");
+            return;
+        }
+        let (mut session, _) = small_session();
+        let model = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(model.path(), b"mock model").unwrap();
+        let image =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/screenshots/07-export-en.png");
+        let arguments = json!({"path": image, "model_path": model.path(), "backend": "mock", "mock_delay_ms": 5});
+        let started = execute(
+            &mut session,
+            "generation.from_photo",
+            arguments,
+            "generation-success",
+        );
+        let generated = wait(&mut session, &started);
+        let artifact = generated.result["path"].as_str().unwrap();
+        execute(
+            &mut session,
+            "generation.insert_artifact",
+            json!({"path": artifact}),
+            "generation-insert",
+        );
+        assert_eq!(session.scene.models().len(), 1);
+        assert!(session.scene.undo());
+        assert_eq!(session.scene.models().len(), 0);
+        assert!(session.scene.redo());
+        assert_eq!(session.scene.models().len(), 1);
+
+        let slow = execute(
+            &mut session,
+            "generation.from_photo",
+            json!({"path": image, "model_path": model.path(), "backend": "mock", "mock_delay_ms": 1000}),
+            "generation-slow",
+        );
+        let operation_id = slow.operation_id.as_deref().unwrap();
+        execute(
+            &mut session,
+            "generation.cancel",
+            json!({"operation_id": operation_id}),
+            "generation-cancel",
+        );
+        let cancelled = session
+            .wait_operation(operation_id, Duration::from_secs(1))
+            .unwrap_err();
+        assert_eq!(cancelled.code, "operation_cancelled");
+        let retried = execute(
+            &mut session,
+            "generation.retry",
+            json!({"operation_id": operation_id}),
+            "generation-retry",
+        );
+        wait(&mut session, &retried);
+        let unavailable = session
+            .execute(
+                "generation.from_text",
+                json!({"prompt": "test", "backend": "mock"}),
+                None,
+                "generation-text".into(),
+            )
+            .unwrap_err();
+        assert_eq!(unavailable.code, "capability_unavailable");
+    }
+
+    #[test]
+    fn schema_registry_is_complete_stable_and_backend_scoped() {
+        let tools = crate::tool_specs();
+        for tool in &tools {
+            assert_eq!(tool.input_schema["type"], "object", "{}", tool.name);
+            assert_eq!(
+                tool.input_schema["additionalProperties"], false,
+                "{}",
+                tool.name
+            );
+            assert_eq!(tool.output_schema["type"], "object", "{}", tool.name);
+            assert!(
+                tool.annotations["readOnlyHint"].is_boolean(),
+                "{}",
+                tool.name
+            );
+            assert!(
+                tool.annotations["destructiveHint"].is_boolean(),
+                "{}",
+                tool.name
+            );
+            for required in tool.input_schema["required"].as_array().unwrap() {
+                assert!(
+                    tool.input_schema["properties"]
+                        .get(required.as_str().unwrap())
+                        .is_some(),
+                    "{} missing required schema property",
+                    tool.name
+                );
+            }
+        }
+        let gui = crate::gui_tool_specs();
+        assert!(gui.iter().any(|tool| tool.name == "gui.screenshot"));
+        assert!(gui
+            .iter()
+            .all(|tool| !matches!(tool.name, "printer.send" | "generation.from_photo")));
     }
 
     #[test]

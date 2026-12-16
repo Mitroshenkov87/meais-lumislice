@@ -80,18 +80,32 @@ is an optional override for advanced callers, not a requirement. Anti-alias leve
 resin density, and resin price are configurable with `--anti-alias-level`,
 `--resin-density`, and `--resin-cost-per-kg`.
 
-## Stateful MCP agent control
+## Stateful MCP and structured agent control
 
-Start a headless Model Context Protocol server, optionally opening a project:
+Start a headless Model Context Protocol server, optionally opening a project, or attach to a running GUI:
 
 ```sh
 cargo run -p lumislice-cli -- mcp --backend headless
 cargo run -p lumislice-cli -- mcp --backend headless --project scene.lmsproj
+cargo run -p lumislice-cli -- mcp --backend gui --endpoint /tmp/lumislice-agent.sock
+cargo run -p lumislice-cli -- mcp --backend gui --endpoint /tmp/lumislice-agent.sock --read-only
 ```
 
-The server uses newline-delimited JSON-RPC over stdin/stdout and supports MCP `initialize`, `tools/list`, `tools/call`, and the `lumislice://session/state` resource. The 39 tools cover session/project state, models and transforms, printer/resin/settings, supports, slicing, estimates, and atomic export. Revisions and request IDs protect against stale or repeated mutations. Existing output requires an explicit overwrite argument after user approval.
+The server uses newline-delimited JSON-RPC over stdin/stdout and supports MCP `initialize`, `tools/list`, `tools/call`, progress/cancellation notifications, and the `lumislice://session/state` resource. The global registry has 90 tools; headless discovery advertises 82, while GUI discovery is scoped to live operations and read-only mode. Coverage includes project/model/settings, mesh preparation, supports, slicing/export, layer editing and PNG I/O, custom profiles, calibration, network devices, and photo generation. Revisions and request IDs protect against stale or repeated mutations.
 
-Operations currently execute synchronously. GUI IPC, live screenshots, generation/device tools, and supervised worker cancellation are reported as unavailable capabilities; see `agent-control.md` for the remaining phases.
+Long operations return an `operation_id`. Use `operation.wait`, `operation.status`, and `operation.cancel`. Existing output and printer upload require fresh single-use approval through the `lumislice/confirm` JSON-RPC method. See `agent-control.md` for the exact safety contract and the explicitly unavailable text-generation and model-catalog capabilities.
+
+Every MCP tool has an equivalent one-shot CLI command through the shared headless dispatcher:
+
+```sh
+cargo run -p lumislice-cli -- control session.info
+cargo run -p lumislice-cli -- control printer.list '{"vendor":"Elegoo"}'
+cargo run -p lumislice-cli -- control model.import '{"path":"assets/cube.stl","lay_flat":true}'
+cargo run -p lumislice-cli -- control job.slice '{}'
+cargo run -p lumislice-cli -- control project.save_as '{"path":"scene.lmsproj"}'
+```
+
+`control` waits for supervised workers automatically. `--project` opens an existing project, `--wait-ms` changes the wait limit, and `--approve` explicitly approves a returned overwrite/destructive-action challenge. A registry test fails if an MCP tool loses its CLI mapping.
 
 ## Desktop GUI from the command line
 
@@ -102,3 +116,12 @@ cargo run -p lumislice-gui -- --open assets/cube.stl
 ```
 
 For automated screenshot runs, `LUMISLICE_OPEN=/path/to/model.stl` provides the same autoload behavior. The command-line option takes precedence over the environment variable.
+
+Enable same-user local agent IPC only when needed:
+
+```sh
+cargo run -p lumislice-gui -- --agent-ipc /tmp/lumislice-agent.sock --open assets/cube.stl
+cargo run -p lumislice-gui -- --agent-ipc /tmp/lumislice-agent.sock --agent-read-only
+```
+
+`--agent-ipc` without a path uses the default runtime-directory endpoint. The GUI shows an **Agent active** indicator and a **Disconnect agent** action. Unix sockets and application-only screenshot capture are implemented; Windows named-pipe transport remains a release task.

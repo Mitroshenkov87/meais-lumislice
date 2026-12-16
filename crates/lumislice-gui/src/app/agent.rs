@@ -63,6 +63,18 @@ impl LumisliceApp {
         if read_only && !agent_read_only(&envelope.command) {
             return Err(self.agent_error("read_only", "This GUI connection is read-only"));
         }
+        if let Some(tool) = lumislice_control::gui_tool_specs()
+            .into_iter()
+            .find(|tool| tool.name == envelope.command)
+        {
+            if let Some(arguments) = envelope.arguments.as_object() {
+                if arguments.keys().any(|key| {
+                    key != "expected_revision" && tool.input_schema["properties"].get(key).is_none()
+                }) {
+                    return Err(self.agent_error("invalid_arguments", "Unknown argument field"));
+                }
+            }
+        }
         if envelope
             .expected_revision
             .is_some_and(|expected| expected != self.revision)
@@ -594,6 +606,7 @@ fn agent_read_only(command: &str) -> bool {
             | "project.get_state"
             | "events.read"
             | "operation.status"
+            | "operation.wait"
             | "model.list"
             | "scene.bounds"
             | "job.get_state"
