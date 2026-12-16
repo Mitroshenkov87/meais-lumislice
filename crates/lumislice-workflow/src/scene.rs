@@ -1311,6 +1311,47 @@ impl Scene {
         Ok(true)
     }
 
+    pub fn place_face_on_plate(
+        &mut self,
+        id: ModelId,
+        triangle_index: usize,
+    ) -> Result<bool, String> {
+        let Some(model) = self.model(id) else {
+            return Err("The selected model no longer exists".into());
+        };
+        let mut transform = model.transform;
+        let (lo, hi) = model.mesh.bounds();
+        let pivot = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, lo[2]];
+        let local_triangle = *model
+            .mesh
+            .tris
+            .get(triangle_index)
+            .ok_or("The selected face no longer exists")?;
+        let world_triangle = local_triangle.map(|point| transform_point(point, pivot, transform));
+        let edge_a = vector_sub(world_triangle[1], world_triangle[0]);
+        let edge_b = vector_sub(world_triangle[2], world_triangle[0]);
+        let normal = vector_cross(edge_a, edge_b);
+        let length = vector_dot(normal, normal).sqrt();
+        if !length.is_finite() || length <= f32::EPSILON {
+            return Err("The selected face is degenerate".into());
+        }
+        let normal = vector_scale(normal, 1.0 / length);
+        let alignment = alignment_rotation(normal, [0.0, 0.0, -1.0]);
+        let rotation = matrix_multiply(alignment, rotation_matrix(transform.rotation_deg));
+        transform.rotation_deg = euler_from_matrix(rotation);
+        let old_center = centroid(world_triangle);
+        let new_triangle = local_triangle.map(|point| transform_point(point, pivot, transform));
+        let new_center = centroid(new_triangle);
+        transform.position[0] += old_center[0] - new_center[0];
+        transform.position[1] += old_center[1] - new_center[1];
+        transform.position[2] -= new_center[2];
+        let changed = transform != model.transform;
+        if changed {
+            self.set_transform(id, transform)?;
+        }
+        Ok(changed)
+    }
+
     pub fn rotate_selected_90(&mut self, axis: usize) -> Result<bool, String> {
         if axis >= 3 {
             return Err("Invalid rotation axis".into());
@@ -2015,6 +2056,116 @@ fn bounds_for_transform(mesh: &Mesh, transform: Transform) -> (Vec3, Vec3) {
     transformed.bounds()
 }
 
+fn centroid(triangle: [Vec3; 3]) -> Vec3 {
+    vector_scale(
+        vector_add(vector_add(triangle[0], triangle[1]), triangle[2]),
+        1.0 / 3.0,
+    )
+}
+
+fn vector_add(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn vector_sub(a: Vec3, b: Vec3) -> Vec3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn vector_scale(value: Vec3, factor: f32) -> Vec3 {
+    value.map(|component| component * factor)
+}
+
+fn vector_dot(a: Vec3, b: Vec3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn vector_cross(a: Vec3, b: Vec3) -> Vec3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn rotation_matrix(rotation_deg: Vec3) -> [[f32; 3]; 3] {
+    let (sx, cx) = rotation_deg[0].to_radians().sin_cos();
+    let (sy, cy) = rotation_deg[1].to_radians().sin_cos();
+    let (sz, cz) = rotation_deg[2].to_radians().sin_cos();
+    [
+        [cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx],
+        [sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx],
+        [-sy, cy * sx, cy * cx],
+    ]
+}
+
+fn matrix_multiply(a: [[f32; 3]; 3], b: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    std::array::from_fn(|row| {
+        std::array::from_fn(|column| (0..3).map(|index| a[row][index] * b[index][column]).sum())
+    })
+}
+
+fn alignment_rotation(from: Vec3, to: Vec3) -> [[f32; 3]; 3] {
+    let cross = vector_cross(from, to);
+    let sine = vector_dot(cross, cross).sqrt();
+    let cosine = vector_dot(from, to).clamp(-1.0, 1.0);
+    if sine <= f32::EPSILON {
+        if cosine > 0.0 {
+            return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        }
+        let helper = if from[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let axis = vector_cross(from, helper);
+        let axis = vector_scale(axis, 1.0 / vector_dot(axis, axis).sqrt());
+        return [
+            [
+                2.0 * axis[0] * axis[0] - 1.0,
+                2.0 * axis[0] * axis[1],
+                2.0 * axis[0] * axis[2],
+            ],
+            [
+                2.0 * axis[0] * axis[1],
+                2.0 * axis[1] * axis[1] - 1.0,
+                2.0 * axis[1] * axis[2],
+            ],
+            [
+                2.0 * axis[0] * axis[2],
+                2.0 * axis[1] * axis[2],
+                2.0 * axis[2] * axis[2] - 1.0,
+            ],
+        ];
+    }
+    let factor = (1.0 - cosine) / (sine * sine);
+    let skew = [
+        [0.0, -cross[2], cross[1]],
+        [cross[2], 0.0, -cross[0]],
+        [-cross[1], cross[0], 0.0],
+    ];
+    let squared = matrix_multiply(skew, skew);
+    std::array::from_fn(|row| {
+        std::array::from_fn(|column| {
+            let diagonal = if row == column { 1.0 } else { 0.0 };
+            diagonal + skew[row][column] + factor * squared[row][column]
+        })
+    })
+}
+
+fn euler_from_matrix(matrix: [[f32; 3]; 3]) -> Vec3 {
+    let sy = -matrix[2][0];
+    let y = sy.clamp(-1.0, 1.0).asin();
+    let (x, z) = if sy.abs() < 0.999_999 {
+        (
+            matrix[2][1].atan2(matrix[2][2]),
+            matrix[1][0].atan2(matrix[0][0]),
+        )
+    } else {
+        ((sy * matrix[0][1]).atan2(matrix[1][1]), 0.0)
+    };
+    [x.to_degrees(), y.to_degrees(), z.to_degrees()]
+}
+
 fn transform_point(point: Vec3, pivot: Vec3, transform: Transform) -> Vec3 {
     let mut output = [0.0; 3];
     for axis in 0..3 {
@@ -2152,6 +2303,37 @@ mod tests {
         assert!(scene.selected_model().unwrap().world_bounds().0[2] < 0.0);
         assert!(scene.redo());
         assert!((scene.selected_model().unwrap().world_bounds().0[2]).abs() < 0.0001);
+    }
+
+    #[test]
+    fn picked_face_becomes_the_base_plane_with_one_undoable_transform() {
+        let mut scene = Scene::default();
+        let id = add_cube(&mut scene, "Cube");
+        let original = Transform {
+            position: [50.0, 40.0, 7.0],
+            rotation_deg: [23.0, -31.0, 47.0],
+            scale_percent: [120.0, 80.0, 150.0],
+        };
+        scene.set_transform(id, original).unwrap();
+        assert!(scene.place_face_on_plate(id, 4).unwrap());
+
+        let model = scene.model(id).unwrap();
+        let triangle = model.world_mesh().tris[4];
+        let normal = vector_cross(
+            vector_sub(triangle[1], triangle[0]),
+            vector_sub(triangle[2], triangle[0]),
+        );
+        let normal = vector_scale(normal, 1.0 / vector_dot(normal, normal).sqrt());
+        assert_vec3_near(normal, [0.0, 0.0, -1.0]);
+        for vertex in triangle {
+            assert!(vertex[2].abs() < 0.0001, "{triangle:?}");
+        }
+        assert!(scene.undo());
+        assert_eq!(scene.model(id).unwrap().transform, original);
+        assert!(scene.redo());
+        for vertex in scene.model(id).unwrap().world_mesh().tris[4] {
+            assert!(vertex[2].abs() < 0.0001);
+        }
     }
 
     #[test]

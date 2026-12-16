@@ -82,6 +82,7 @@ pub struct ViewportOptions<'a> {
     pub collision_highlights: &'a Arc<CollisionHighlightMap>,
     pub measurement: &'a Measurement,
     pub settings: &'a ViewSettings,
+    pub select_base_face: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -139,6 +140,7 @@ pub struct ViewportEvent {
     pub support_moved: Option<SupportSurfaceEdit>,
     pub support_selected: Option<SupportSelection>,
     pub measurement_hit: Option<SurfaceSample>,
+    pub base_face_hit: Option<SurfaceHit>,
 }
 
 impl Default for ViewportEvent {
@@ -154,6 +156,7 @@ impl Default for ViewportEvent {
             support_moved: None,
             support_selected: None,
             measurement_hit: None,
+            base_face_hit: None,
         }
     }
 }
@@ -361,6 +364,7 @@ pub fn show(
 ) -> ViewportEvent {
     let geometry = ViewGeometry::from(machine);
     let measuring = options.measurement.active();
+    let surface_picking = measuring || options.select_base_face;
     let available = ui.available_size().max(egui::vec2(240.0, 240.0));
     let (rect, response) = ui.allocate_exact_size(available, egui::Sense::click_and_drag());
     let aspect = rect.width() / rect.height().max(1.0);
@@ -406,7 +410,7 @@ pub fn show(
             .and_then(|position| pick_model(scene.models(), &camera, rect, position))
             .is_some_and(|id| scene.is_selected(id));
         if !manual_supports
-            && !measuring
+            && !surface_picking
             && modifiers.ctrl
             && over_selected
             && scroll.abs() > f32::EPSILON
@@ -438,7 +442,7 @@ pub fn show(
         .is_some_and(|id| scene.is_selected(id));
     let show_gizmo = should_show_gizmo(
         manual_supports,
-        measuring,
+        surface_picking,
         pointer_over_selected,
         state.drag.is_some(),
     );
@@ -530,15 +534,19 @@ pub fn show(
                 }
             }
         }
-    } else if measuring {
+    } else if surface_picking {
         if response.clicked() {
-            event.measurement_hit = response
+            let hit = response
                 .interact_pointer_pos()
-                .and_then(|position| pick_surface(scene.models(), &camera, rect, position))
-                .map(|hit| SurfaceSample {
+                .and_then(|position| pick_surface(scene.models(), &camera, rect, position));
+            if options.select_base_face {
+                event.base_face_hit = hit;
+            } else {
+                event.measurement_hit = hit.map(|hit| SurfaceSample {
                     position: hit.position,
                     normal: hit.normal,
                 });
+            }
         }
     } else {
         if response.drag_started_by(egui::PointerButton::Primary) {
@@ -868,10 +876,11 @@ fn paint_support_markers(
 }
 
 #[derive(Clone, Copy, Debug)]
-struct SurfaceHit {
-    model_id: ModelId,
-    position: [f32; 3],
-    normal: [f32; 3],
+pub struct SurfaceHit {
+    pub model_id: ModelId,
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub triangle_index: usize,
 }
 
 fn pick_surface(
@@ -885,21 +894,25 @@ fn pick_surface(
         .iter()
         .flat_map(|model| {
             let mesh = model.world_mesh();
-            mesh.tris.into_iter().filter_map(move |triangle| {
-                ray_triangle(camera.eye, direction, triangle).map(|distance| {
-                    (
-                        distance,
-                        SurfaceHit {
-                            model_id: model.id,
-                            position: add(camera.eye, scale(direction, distance)),
-                            normal: normalize(cross(
-                                sub(triangle[1], triangle[0]),
-                                sub(triangle[2], triangle[0]),
-                            )),
-                        },
-                    )
+            mesh.tris
+                .into_iter()
+                .enumerate()
+                .filter_map(move |(triangle_index, triangle)| {
+                    ray_triangle(camera.eye, direction, triangle).map(|distance| {
+                        (
+                            distance,
+                            SurfaceHit {
+                                model_id: model.id,
+                                position: add(camera.eye, scale(direction, distance)),
+                                normal: normalize(cross(
+                                    sub(triangle[1], triangle[0]),
+                                    sub(triangle[2], triangle[0]),
+                                )),
+                                triangle_index,
+                            },
+                        )
+                    })
                 })
-            })
         })
         .min_by(|left, right| left.0.total_cmp(&right.0))
         .map(|(_, hit)| hit)

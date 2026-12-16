@@ -229,6 +229,7 @@ pub struct LumisliceApp {
     drain_direction: [f32; 3],
     drain_length: f32,
     drain_placement: bool,
+    base_face_placement: bool,
     support_level: SupportLevel,
     support_authoring: viewport::SupportAuthoringMode,
     support_symmetry: Option<lumislice_supports::SymmetryAxis>,
@@ -521,6 +522,7 @@ impl LumisliceApp {
             drain_direction: [1.0, 0.0, 0.0],
             drain_length: 10.0,
             drain_placement: false,
+            base_face_placement: false,
             support_level: preferences
                 .support_level
                 .parse()
@@ -634,6 +636,7 @@ impl LumisliceApp {
                 self.view_mode = ViewMode::Layers;
                 self.manual_supports = false;
                 self.drain_placement = false;
+                self.base_face_placement = false;
                 self.measurement.set_kind(None);
             }
         }
@@ -1470,6 +1473,7 @@ impl LumisliceApp {
             Command::ManualSupports => {
                 self.manual_supports = !self.manual_supports;
                 self.drain_placement = false;
+                self.base_face_placement = false;
                 self.measurement.set_kind(None);
                 self.selected_support = None;
                 self.two_point_start = None;
@@ -4084,6 +4088,21 @@ impl LumisliceApp {
                     }
                 }
             });
+            if theme::secondary_button(
+                ui,
+                self.t(Text::SelectBaseFace),
+                true,
+                Some(egui::vec2(ui.available_width(), 26.0)),
+            )
+            .on_hover_text(self.t(Text::SelectBaseFaceHint))
+            .clicked()
+            {
+                self.base_face_placement = true;
+                self.drain_placement = false;
+                self.manual_supports = false;
+                self.measurement.set_kind(None);
+                self.set_workspace_tab(WorkspaceTab::Prepare);
+            }
         });
         if let Some(axis) = mirror_axis {
             self.mirror_selected(axis);
@@ -5662,6 +5681,7 @@ impl LumisliceApp {
         .clicked()
         {
             self.drain_placement = true;
+            self.base_face_placement = false;
             self.manual_supports = false;
             self.measurement.set_kind(Some(MeasurementKind::PointPoint));
             self.set_workspace_tab(WorkspaceTab::Prepare);
@@ -6207,6 +6227,7 @@ impl LumisliceApp {
         });
         if kind != previous_kind {
             self.drain_placement = false;
+            self.base_face_placement = false;
             self.measurement.set_kind(kind);
             if kind.is_some() {
                 self.manual_supports = false;
@@ -8070,10 +8091,12 @@ impl eframe::App for LumisliceApp {
                             collision_highlights: &self.collision_highlights,
                             measurement: &self.measurement,
                             settings: &self.view_settings,
+                            select_base_face: self.base_face_placement,
                         },
                     );
                     if self.busy.is_some() {
                         event.transform = None;
+                        event.base_face_hit = None;
                         event.support_added = None;
                         event.support_stroke.clear();
                         event.support_marker_clicked = None;
@@ -8082,6 +8105,21 @@ impl eframe::App for LumisliceApp {
                     }
                     if let Some(selection) = event.support_selected {
                         self.selected_support = Some(selection);
+                    }
+                    if let Some(hit) = event.base_face_hit {
+                        self.base_face_placement = false;
+                        self.select_model_with_modifiers(hit.model_id, false, false);
+                        match self
+                            .scene
+                            .place_face_on_plate(hit.model_id, hit.triangle_index)
+                        {
+                            Ok(_) => {
+                                self.invalidate_job();
+                                self.status = self.t(Text::BaseFacePlaced).to_owned();
+                                self.status_is_error = false;
+                            }
+                            Err(error) => self.set_error(error),
+                        }
                     }
                     if let Some(hit) = event.measurement_hit {
                         if self.drain_placement {
