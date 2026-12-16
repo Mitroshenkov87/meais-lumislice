@@ -39,6 +39,7 @@ pub struct ThicknessReport {
     pub unhit_sample_count: usize,
     pub violation_count: usize,
     pub violations: Vec<ThicknessViolation>,
+    pub face_thickness_mm: Vec<Option<[f32; 3]>>,
 }
 
 impl ThicknessReport {
@@ -248,6 +249,7 @@ pub fn check_wall_thickness(mesh: &Mesh, options: ThicknessOptions) -> Result<Th
     let epsilon = options.self_epsilon_mm;
     let mut distances = Vec::new();
     let mut violations = Vec::new();
+    let mut face_thickness_mm = vec![None; mesh.tris.len()];
     let mut unhit_sample_count = 0;
     'faces: for (triangle_index, triangle) in mesh.tris.iter().enumerate() {
         let double_area = triangle_double_area(triangle[0], triangle[1], triangle[2]);
@@ -260,18 +262,23 @@ pub fn check_wall_thickness(mesh: &Mesh, options: ThicknessOptions) -> Result<Th
         let sample_count = (area / (options.sample_spacing_mm * options.sample_spacing_mm))
             .ceil()
             .clamp(4.0, 64.0) as usize;
+        let mut face_samples = Vec::with_capacity(sample_count);
         for sample_index in 0..sample_count {
             if distances.len() + unhit_sample_count >= options.max_samples {
-                break 'faces;
+                break;
             }
-            let position = if sample_index == 0 {
-                [
-                    (triangle[0][0] + triangle[1][0] + triangle[2][0]) / 3.0,
-                    (triangle[0][1] + triangle[1][1] + triangle[2][1]) / 3.0,
-                    (triangle[0][2] + triangle[1][2] + triangle[2][2]) / 3.0,
-                ]
+            let (weights, position) = if sample_index == 0 {
+                (
+                    [1.0 / 3.0; 3],
+                    [
+                        (triangle[0][0] + triangle[1][0] + triangle[2][0]) / 3.0,
+                        (triangle[0][1] + triangle[1][1] + triangle[2][1]) / 3.0,
+                        (triangle[0][2] + triangle[1][2] + triangle[2][2]) / 3.0,
+                    ],
+                )
             } else {
-                barycentric_sample(triangle, sample_index - 1)
+                let weights = barycentric_weights(sample_index - 1);
+                (weights, barycentric_position(triangle, weights))
             };
             let origin = add(position, normal.map(|value| -value * epsilon));
             let direction = normal.map(|value| -value);
@@ -285,6 +292,7 @@ pub fn check_wall_thickness(mesh: &Mesh, options: ThicknessOptions) -> Result<Th
             ) {
                 let thickness = (distance + epsilon).max(0.0);
                 distances.push(thickness);
+                face_samples.push((weights, thickness));
                 if thickness + 1e-5 < options.minimum_thickness_mm {
                     violations.push(ThicknessViolation {
                         position,
@@ -296,6 +304,10 @@ pub fn check_wall_thickness(mesh: &Mesh, options: ThicknessOptions) -> Result<Th
             } else {
                 unhit_sample_count += 1;
             }
+        }
+        face_thickness_mm[triangle_index] = fit_face_thickness(&face_samples);
+        if distances.len() + unhit_sample_count >= options.max_samples {
+            break 'faces;
         }
     }
     if distances.is_empty() {
@@ -317,6 +329,7 @@ pub fn check_wall_thickness(mesh: &Mesh, options: ThicknessOptions) -> Result<Th
         unhit_sample_count,
         violation_count: violations.len(),
         violations,
+        face_thickness_mm,
     })
 }
 
@@ -328,14 +341,17 @@ fn percentile(sorted: &[f32], fraction: f32) -> Option<f32> {
     sorted.get(index).copied()
 }
 
-fn barycentric_sample(triangle: &[[f32; 3]; 3], index: usize) -> [f32; 3] {
+fn barycentric_weights(index: usize) -> [f32; 3] {
     let mut u = radical_inverse(index + 1, 2);
     let mut v = radical_inverse(index + 1, 3);
     if u + v > 1.0 {
         u = 1.0 - u;
         v = 1.0 - v;
     }
-    let weights = [1.0 - u - v, u, v];
+    [1.0 - u - v, u, v]
+}
+
+fn barycentric_position(triangle: &[[f32; 3]; 3], weights: [f32; 3]) -> [f32; 3] {
     let mut position = [0.0; 3];
     for axis in 0..3 {
         position[axis] = triangle[0][axis] * weights[0]
@@ -343,6 +359,65 @@ fn barycentric_sample(triangle: &[[f32; 3]; 3], index: usize) -> [f32; 3] {
             + triangle[2][axis] * weights[2];
     }
     position
+}
+
+fn fit_face_thickness(samples: &[([f32; 3], f32)]) -> Option<[f32; 3]> {
+    if samples.is_empty() {
+        return None;
+    }
+    let average = samples.iter().map(|sample| sample.1).sum::<f32>() / samples.len() as f32;
+    if samples.len() < 3 {
+        return Some([average; 3]);
+    }
+    let mut matrix = [[0.0_f32; 3]; 3];
+    let mut rhs = [0.0_f32; 3];
+    for &(weights, thickness) in samples {
+        let basis = [weights[1], weights[2], 1.0];
+        for row in 0..3 {
+            rhs[row] += basis[row] * thickness;
+            for column in 0..3 {
+                matrix[row][column] += basis[row] * basis[column];
+            }
+        }
+    }
+    let vertices = solve_3x3(matrix, rhs).map_or([average; 3], |[a, b, c]| [c, a + c, b + c]);
+    Some(vertices.map(|value| {
+        if value.is_finite() {
+            value.max(0.0)
+        } else {
+            average
+        }
+    }))
+}
+
+fn solve_3x3(matrix: [[f32; 3]; 3], rhs: [f32; 3]) -> Option<[f32; 3]> {
+    let mut augmented: [[f32; 4]; 3] =
+        std::array::from_fn(|row| [matrix[row][0], matrix[row][1], matrix[row][2], rhs[row]]);
+    for pivot in 0..3 {
+        let best = (pivot..3).max_by(|left, right| {
+            augmented[*left][pivot]
+                .abs()
+                .total_cmp(&augmented[*right][pivot].abs())
+        })?;
+        if augmented[best][pivot].abs() <= 1.0e-10 {
+            return None;
+        }
+        augmented.swap(pivot, best);
+        let divisor = augmented[pivot][pivot];
+        for column in pivot..4 {
+            augmented[pivot][column] /= divisor;
+        }
+        for row in 0..3 {
+            if row == pivot {
+                continue;
+            }
+            let factor = augmented[row][pivot];
+            for column in pivot..4 {
+                augmented[row][column] -= factor * augmented[pivot][column];
+            }
+        }
+    }
+    Some([augmented[0][3], augmented[1][3], augmented[2][3]])
 }
 
 fn radical_inverse(mut index: usize, base: usize) -> f32 {
@@ -419,4 +494,32 @@ fn ray_bounds(origin: [f32; 3], direction: [f32; 3], bounds: Bounds) -> Option<f
         }
     }
     Some(near.max(0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn face_fit_recovers_a_linear_vertex_gradient() {
+        let samples = [
+            ([1.0, 0.0, 0.0], 1.0),
+            ([0.0, 1.0, 0.0], 2.0),
+            ([0.0, 0.0, 1.0], 3.0),
+            ([1.0 / 3.0; 3], 2.0),
+        ];
+        let vertices = fit_face_thickness(&samples).unwrap();
+        for (actual, expected) in vertices.into_iter().zip([1.0, 2.0, 3.0]) {
+            assert!((actual - expected).abs() < 1.0e-5, "{vertices:?}");
+        }
+    }
+
+    #[test]
+    fn face_fit_is_none_without_an_opposing_surface() {
+        assert_eq!(fit_face_thickness(&[]), None);
+        assert_eq!(
+            fit_face_thickness(&[([1.0, 0.0, 0.0], 0.5)]),
+            Some([0.5; 3])
+        );
+    }
 }

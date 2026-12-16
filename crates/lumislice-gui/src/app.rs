@@ -96,6 +96,7 @@ enum WorkerResult {
         revision: u64,
     },
     ThicknessChecked {
+        id: ModelId,
         report: lumislice_mesh_ops::ThicknessReport,
     },
     Prepared {
@@ -218,6 +219,8 @@ pub struct LumisliceApp {
     thickness_threshold: f32,
     mesh_report: Option<lumislice_mesh_ops::MeshReport>,
     thickness_report: Option<lumislice_mesh_ops::ThicknessReport>,
+    thickness_model: Option<ModelId>,
+    thickness_heatmap: Option<Arc<crate::analysis::ThicknessHeatMap>>,
     collision_report: Option<crate::collision::CollisionReport>,
     collision_highlights: Arc<crate::collision::CollisionHighlightMap>,
     measurement: crate::measurement::Measurement,
@@ -228,6 +231,7 @@ pub struct LumisliceApp {
     drain_direction: [f32; 3],
     drain_length: f32,
     drain_placement: bool,
+    base_face_placement: bool,
     support_level: SupportLevel,
     support_authoring: viewport::SupportAuthoringMode,
     support_symmetry: Option<lumislice_supports::SymmetryAxis>,
@@ -510,6 +514,8 @@ impl LumisliceApp {
             thickness_threshold: 1.0,
             mesh_report: None,
             thickness_report: None,
+            thickness_model: None,
+            thickness_heatmap: None,
             collision_report: None,
             collision_highlights: Arc::new(crate::collision::CollisionHighlightMap::new()),
             measurement: crate::measurement::Measurement::default(),
@@ -520,6 +526,7 @@ impl LumisliceApp {
             drain_direction: [1.0, 0.0, 0.0],
             drain_length: 10.0,
             drain_placement: false,
+            base_face_placement: false,
             support_level: preferences
                 .support_level
                 .parse()
@@ -633,6 +640,7 @@ impl LumisliceApp {
                 self.view_mode = ViewMode::Layers;
                 self.manual_supports = false;
                 self.drain_placement = false;
+                self.base_face_placement = false;
                 self.measurement.set_kind(None);
             }
         }
@@ -827,6 +835,8 @@ impl LumisliceApp {
         self.two_point_start = None;
         self.mesh_report = None;
         self.thickness_report = None;
+        self.thickness_model = None;
+        self.thickness_heatmap = None;
         self.transform_edit_active = false;
         self.out_of_bounds = self
             .scene
@@ -993,6 +1003,8 @@ impl LumisliceApp {
             .scene
             .out_of_bounds_model_ids(self.machine_profile().build_volume_mm());
         self.collision_report = None;
+        self.thickness_model = None;
+        self.thickness_heatmap = None;
         self.collision_highlights = Arc::new(crate::collision::CollisionHighlightMap::new());
         self.measurement.clear();
         self.invalidate_highlights();
@@ -1472,6 +1484,7 @@ impl LumisliceApp {
             Command::ManualSupports => {
                 self.manual_supports = !self.manual_supports;
                 self.drain_placement = false;
+                self.base_face_placement = false;
                 self.measurement.set_kind(None);
                 self.selected_support = None;
                 self.two_point_start = None;
@@ -1650,6 +1663,10 @@ impl LumisliceApp {
             return;
         };
         let id = model.id;
+        if operation == Operation::Thickness {
+            self.thickness_model = None;
+            self.thickness_heatmap = None;
+        }
         let mesh = match operation {
             Operation::Hollow => model.preparation_base_mesh.as_ref().clone(),
             Operation::DrainManual if model.hollowing_recipe.is_some() => {
@@ -1743,7 +1760,7 @@ impl LumisliceApp {
                         ..Default::default()
                     },
                 )
-                .map(|report| WorkerResult::ThicknessChecked { report }),
+                .map(|report| WorkerResult::ThicknessChecked { id, report }),
                 Operation::Prepare => engine::prepare_model(
                     &mesh,
                     lumislice_mesh_ops::PrepOptions {
@@ -2500,13 +2517,19 @@ impl LumisliceApp {
                     self.status_is_error = false;
                 }
             }
-            WorkerResult::ThicknessChecked { report } => {
+            WorkerResult::ThicknessChecked { id, report } => {
                 self.status = format!(
                     "{}: {}",
                     self.t(Text::ThicknessDone),
                     report.violation_count
                 );
                 self.status_is_error = false;
+                self.thickness_model = Some(id);
+                self.thickness_heatmap = Some(Arc::new(crate::analysis::ThicknessHeatMap::new(
+                    id,
+                    &report,
+                    self.thickness_threshold,
+                )));
                 self.thickness_report = Some(report);
             }
             WorkerResult::Prepared { id, mesh, report } => {
@@ -4117,6 +4140,21 @@ impl LumisliceApp {
                     }
                 }
             });
+            if theme::secondary_button(
+                ui,
+                self.t(Text::SelectBaseFace),
+                true,
+                Some(egui::vec2(ui.available_width(), 26.0)),
+            )
+            .on_hover_text(self.t(Text::SelectBaseFaceHint))
+            .clicked()
+            {
+                self.base_face_placement = true;
+                self.drain_placement = false;
+                self.manual_supports = false;
+                self.measurement.set_kind(None);
+                self.set_workspace_tab(WorkspaceTab::Prepare);
+            }
         });
         if let Some(axis) = mirror_axis {
             self.mirror_selected(axis);
@@ -5549,6 +5587,28 @@ impl LumisliceApp {
                 report.non_manifold_edge_count
             ));
         }
+        let mut heatmap_enabled = self.thickness_heatmap.is_some();
+        if ui
+            .add_enabled(
+                self.thickness_model.is_some(),
+                egui::Checkbox::new(&mut heatmap_enabled, self.t(Text::ThicknessHeatMap)),
+            )
+            .changed()
+        {
+            self.thickness_heatmap = if heatmap_enabled {
+                self.thickness_model
+                    .zip(self.thickness_report.as_ref())
+                    .map(|(id, report)| {
+                        Arc::new(crate::analysis::ThicknessHeatMap::new(
+                            id,
+                            report,
+                            self.thickness_threshold,
+                        ))
+                    })
+            } else {
+                None
+            };
+        }
         if let Some(report) = &self.thickness_report {
             ui.label(format!(
                 "{}: {}",
@@ -5695,6 +5755,7 @@ impl LumisliceApp {
         .clicked()
         {
             self.drain_placement = true;
+            self.base_face_placement = false;
             self.manual_supports = false;
             self.measurement.set_kind(Some(MeasurementKind::PointPoint));
             self.set_workspace_tab(WorkspaceTab::Prepare);
@@ -6240,6 +6301,7 @@ impl LumisliceApp {
         });
         if kind != previous_kind {
             self.drain_placement = false;
+            self.base_face_placement = false;
             self.measurement.set_kind(kind);
             if kind.is_some() {
                 self.manual_supports = false;
@@ -6951,6 +7013,47 @@ impl LumisliceApp {
                                         .range(0..=64),
                                 );
                             }
+                            if matches!(self.layer_view.tool, LayerTool::Brush | LayerTool::Erase) {
+                                let was_enabled = self.layer_view.stroke_replay;
+                                let replay_label = self.t(Text::LayerStrokeReplay);
+                                if ui
+                                    .checkbox(&mut self.layer_view.stroke_replay, replay_label)
+                                    .changed()
+                                    && !was_enabled
+                                {
+                                    self.layer_view.stroke_from = layer as u32 + 1;
+                                    self.layer_view.stroke_to = layer as u32 + 1;
+                                }
+                                if self.layer_view.stroke_replay {
+                                    ui.label(self.t(Text::LayerStrokeRange));
+                                    let layer_count =
+                                        self.job.as_ref().map_or(1, |job| job.layers.len()) as u32;
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut self.layer_view.stroke_from)
+                                                .range(1..=layer_count),
+                                        )
+                                        .changed()
+                                    {
+                                        self.layer_view.stroke_to = self
+                                            .layer_view
+                                            .stroke_to
+                                            .max(self.layer_view.stroke_from);
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut self.layer_view.stroke_to)
+                                                .range(1..=layer_count),
+                                        )
+                                        .changed()
+                                    {
+                                        self.layer_view.stroke_from = self
+                                            .layer_view
+                                            .stroke_from
+                                            .min(self.layer_view.stroke_to);
+                                    }
+                                }
+                            }
                             if matches!(
                                 self.layer_view.tool,
                                 LayerTool::Brush
@@ -7169,10 +7272,7 @@ impl LumisliceApp {
         }
         if response.drag_stopped_by(egui::PointerButton::Primary) && self.layer_editor.is_drawing()
         {
-            let job = Arc::make_mut(self.job.as_mut().unwrap());
-            if self.layer_editor.end_stroke(job) {
-                self.finish_layer_edit(Text::LayerEditDone);
-            }
+            self.finish_layer_stroke();
         }
         if response.clicked_by(egui::PointerButton::Primary) && !self.layer_editor.is_drawing() {
             if let Some(point) = response
@@ -7201,14 +7301,34 @@ impl LumisliceApp {
                     _ => self
                         .layer_editor
                         .begin_stroke(job, layer, point, radius, value),
-                }
-                .map(|_| self.layer_editor.end_stroke(job));
+                };
                 match result {
-                    Ok(true) => self.finish_layer_edit(Text::LayerEditDone),
-                    Ok(false) => {}
+                    Ok(_) => self.finish_layer_stroke(),
                     Err(error) => self.set_error(error),
                 }
             }
+        }
+    }
+
+    fn finish_layer_stroke(&mut self) {
+        let (from, to) = if self.layer_view.stroke_replay {
+            (
+                self.layer_view.stroke_from.saturating_sub(1) as usize,
+                self.layer_view.stroke_to.saturating_sub(1) as usize,
+            )
+        } else {
+            let layer = self
+                .job
+                .as_ref()
+                .and_then(|job| self.layer_selection.index(job.layers.len()))
+                .unwrap_or(0);
+            (layer, layer)
+        };
+        let job = Arc::make_mut(self.job.as_mut().unwrap());
+        match self.layer_editor.end_stroke_range(job, from, to) {
+            Ok(true) => self.finish_layer_edit(Text::LayerEditDone),
+            Ok(false) => {}
+            Err(error) => self.set_error(error),
         }
     }
 
@@ -8060,10 +8180,13 @@ impl eframe::App for LumisliceApp {
                             collision_highlights: &self.collision_highlights,
                             measurement: &self.measurement,
                             settings: &self.view_settings,
+                            select_base_face: self.base_face_placement,
+                            thickness_heatmap: &self.thickness_heatmap,
                         },
                     );
                     if self.busy.is_some() {
                         event.transform = None;
+                        event.base_face_hit = None;
                         event.support_added = None;
                         event.support_stroke.clear();
                         event.support_marker_clicked = None;
@@ -8072,6 +8195,21 @@ impl eframe::App for LumisliceApp {
                     }
                     if let Some(selection) = event.support_selected {
                         self.selected_support = Some(selection);
+                    }
+                    if let Some(hit) = event.base_face_hit {
+                        self.base_face_placement = false;
+                        self.select_model_with_modifiers(hit.model_id, false, false);
+                        match self
+                            .scene
+                            .place_face_on_plate(hit.model_id, hit.triangle_index)
+                        {
+                            Ok(_) => {
+                                self.invalidate_job();
+                                self.status = self.t(Text::BaseFacePlaced).to_owned();
+                                self.status_is_error = false;
+                            }
+                            Err(error) => self.set_error(error),
+                        }
                     }
                     if let Some(hit) = event.measurement_hit {
                         if self.drain_placement {

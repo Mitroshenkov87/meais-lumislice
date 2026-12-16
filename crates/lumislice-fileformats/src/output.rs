@@ -1,6 +1,6 @@
 use crate::{
     anycubic, anycubic_binary, cbddlp, ctb, ctb_encrypted, cws, cxdlp, cxdlpv4, fdg, fhd, goo, lgs,
-    photon, photons, phz, prz, qdx, svgx, wow,
+    photon, photons, phz, prz, qdt, qdx, svgx, wow,
 };
 use lumislice_core::{Error, MachineProfile, PrintJob, Printer, Result};
 
@@ -53,6 +53,7 @@ pub const IMPLEMENTED_FORMATS: &[&str] = &[
     "wow",
     "fhd",
     "qdx",
+    "qdt",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +78,7 @@ pub enum OutputFormat {
     Wow,
     Fhd,
     Qdx,
+    Qdt,
     Unsupported(String),
 }
 
@@ -116,6 +118,7 @@ impl OutputFormat {
             "wow" => return Self::Wow,
             "fhd" => return Self::Fhd,
             "qdx" => return Self::Qdx,
+            "qdt" => return Self::Qdt,
             _ => {}
         }
         if let Some(suffix) = declared_suffix(anycubic::ARCHIVE_FORMATS, name) {
@@ -159,6 +162,7 @@ impl OutputFormat {
             Self::Wow => "wow",
             Self::Fhd => "fhd",
             Self::Qdx => "qdx",
+            Self::Qdt => "qdt",
             Self::Unsupported(extension) => extension,
         }
     }
@@ -274,6 +278,7 @@ pub fn write_with_options(
         OutputFormat::Wow => wow::write(job),
         OutputFormat::Fhd => fhd::write(job),
         OutputFormat::Qdx => qdx::write(job),
+        OutputFormat::Qdt => qdt::write(job),
         OutputFormat::Unsupported(_) => unreachable!(),
     }
 }
