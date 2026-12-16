@@ -31,13 +31,13 @@
 ## Features
 
 - **Plug and print.** 198 printers from 25 vendors are built in, with the real display size, resolution, build height and sensible exposure and motion defaults. The build plate in the 3D view matches the selected printer exactly. Not on the list? Create a **custom printer** and save its profile.
-- **Edit models in 3D.** Open STL, 3MF and OBJ. Move, rotate (15° snapping), scale, lay flat, auto-orient (also right after opening a model), fit to plate, arrange several models, duplicate, undo and redo.
+- **Edit models in 3D.** Open STL, 3MF, OBJ and GLB. Move, rotate (15° snapping), scale, lay flat, auto-orient (also right after opening a model), fit to plate, arrange several models, duplicate, undo and redo.
 - **Make hollow.** Hollow a model with a chosen wall thickness and automatic drain holes.
 - **Supports.** One-click automatic supports (light, medium, heavy), plus manual points you can add, drag and remove. An overhang and island analysis highlights problem areas in the 3D view.
 - **Slice and preview.** Slice at 0.01–0.3 mm layers with anti-aliasing and blur options, then scrub through every layer in the layer preview.
 - **Print estimate.** Print time, resin volume and weight, support volume and cost, from your bottle price and resin density.
 - **Print settings.** Exposure, bottom layers, transition layers, lift height and speed, retract speed and light-off delay, with printer and resin profiles.
-- **Export the file your printer expects.** CTB (v4), encrypted CTB (v5), CBDDLP and the Anycubic archive formats (`pm4u`, `pm7`, `pm7m`, `pwsz`, `pp1`, `pp1m`).
+- **Export the file your printer expects.** Native writer/reader coverage for 184 of 198 built-in printers, including CTB (v4/v5), CBDDLP, Anycubic, Photon/PHZ, CXDLP, CWS, GOO/PRZ, FDG/LGS, SVGX, WOW/FHD, QDX and QDT. The 12 CRMASLICE and 2 CXLINE defaults are explicitly blocked; Phrozen's SLC alternate is unavailable. See [format limitations](docs/format-writer-limitations.md).
 - **Projects.** Save and reopen everything (models, printer, settings, supports) as `.lmsproj`, with recent files and a prompt before you lose changes.
 - **Russian and English interface**, switched from *View → Interface language*, and a dark theme.
 - **Command-line slicer** (`lumislice-cli`) for scripts and batch jobs.
@@ -89,7 +89,7 @@ The `.deb` also installs the command-line slicer as `lumislice-cli`.
 
 ## Quick start: your first print
 
-1. **Open a model.** *File → Add model*, the **Add model** button, or drag an STL / 3MF / OBJ into the window. Two samples (`cube.stl`, `overhang.stl`) are attached to every release.
+1. **Open a model.** *File → Add model*, the **Add model** button, or drag an STL / 3MF / OBJ / GLB into the window. Two samples (`cube.stl`, `overhang.stl`) are attached to every release.
 2. **Choose your printer** in the right-hand **Printer** list (filter by vendor). The plate in the 3D view changes to its real size. If the model does not fit, use **Fit to plate**.
 3. **Orient the model.** A new model is turned right away so it needs fewer supports and layers (turn this off in the *View* menu). **Auto-orient** picks the angle again, **Lay flat on plate** drops the model; use the move / rotate / scale tools on the left of the 3D view.
 4. *(Optional)* **Make hollow** to save resin, with drain holes.
@@ -105,14 +105,16 @@ Press **Ctrl+S** at any time to save the whole scene as a project.
 
 198 printer models from 25 vendors, including Anycubic, Elegoo, EPAX, Phrozen, Creality, Carima, Nova3D, Peopoly, QIDI, Uniformation, Voxelab, Flashforge, Longer 3D and more. See the **[full list](docs/supported-printers.md)**, or run `lumislice-cli --list-printers`.
 
-| Format | Used by | Write |
+| Format family | Used by | Write/read |
 | --- | --- | --- |
-| CTB v4 | many Chitu-mainboard printers | yes |
-| Encrypted CTB v5 | newer Chitu-mainboard printers | yes |
-| CBDDLP | older Chitu-mainboard printers | yes |
-| `pm4u`, `pm7`, `pm7m`, `pwsz`, `pp1`, `pp1m` | Anycubic printers | yes |
+| CTB v4, encrypted CTB v5, CBDDLP | Chitu-mainboard printers | yes |
+| `pm4u`, `pm7`, `pm7m`, `pwsz`, `pp1`, `pp1m` | Anycubic archive profiles | yes |
+| `pws` and other declared Anycubic binary suffixes | Anycubic binary profiles and the Photon alternate | yes |
+| Photon, Photons, PHZ, CXDLP, CXDLPv4 | Anycubic/Creality profiles | yes |
+| CWS, printer ZIP, GOO, PRZ, FDG, LGS | Other declared vendor profiles | yes |
+| SVGX, WOW, FHD, QDX, QDT | Flashforge, SparkMaker, and EMAKE3D profiles/alternates | yes |
 
-For each printer, MEAIS Lumislice picks the matching format automatically.
+For each printer with an implemented writer, MEAIS Lumislice picks a matching format automatically. Native coverage is 184 of 198 profiles; the remaining 12 CRMASLICE and 2 CXLINE defaults are blocked until their formats are specified. The declared Phrozen SLC alternate is also unavailable.
 
 ## Build from source
 
@@ -143,7 +145,6 @@ Release packages (Windows installer, portable zip, AppImage, `.deb`, `tar.gz`) a
 Known issues in 10.11 are listed in the [changelog](CHANGELOG.md#known-issues):
 
 - Auto supports are too dense on detailed figures (about 700 on the bonus model) and can hide the model in the 3D view.
-- Choosing the Light support profile in the GUI does not apply; supports stay Medium.
 - Auto-orientation may leave a standing figure upright when a 30–45° tilt would print better; rotate manually if needed.
 - The Windows installer is built and tested in CI but not yet confirmed on a physical Windows PC.
 
