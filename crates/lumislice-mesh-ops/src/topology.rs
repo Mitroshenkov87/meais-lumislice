@@ -374,7 +374,7 @@ pub(crate) fn validate_closed(report: &MeshReport) -> Result<()> {
 }
 
 pub(crate) fn clean_kernel_mesh(mesh: Mesh) -> Mesh {
-    let mut indexed = IndexedMesh::from_mesh(&mesh, 0.0);
+    let mut indexed = IndexedMesh::from_mesh(&mesh, RepairOptions::default().weld_tolerance_mm);
     remove_degenerate_and_duplicate_faces(&mut indexed);
     indexed.to_mesh()
 }

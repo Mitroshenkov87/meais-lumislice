@@ -133,7 +133,7 @@ impl Default for Config {
             export: None,
             layer_height_mm: None,
             wall_thickness_mm: None,
-            infill_density_percent: 0.0,
+            infill_density_percent: 30.0,
             drain_diameter_mm: None,
             resin: None,
             format: None,
@@ -225,7 +225,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
     let mut export = None;
     let mut layer_height_mm = None;
     let mut wall_thickness_mm = None;
-    let mut infill_density_percent = 0.0;
+    let mut infill_density_percent = 30.0;
     let mut drain_diameter_mm = None;
     let mut drain = true;
     let mut resin = None;
@@ -446,7 +446,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
             || export.is_some()
             || layer_height_mm.is_some()
             || wall_thickness_mm.is_some()
-            || infill_density_percent != 0.0
+            || infill_density_percent != 30.0
             || drain_diameter_mm.is_some()
             || !drain
             || resin.is_some()
@@ -913,6 +913,8 @@ mod tests {
             auto_orient: false,
             supports: Some(SupportLevel::Light),
             hollow: true,
+            infill_density_percent: 30.0,
+            drain: true,
             slice: true,
             export: Some(output.with_extension("")),
             layer_height_mm: Some(0.25),
@@ -921,6 +923,7 @@ mod tests {
         };
         let report = run_with_printer(&config, &small_printer()).unwrap();
         assert_eq!(report.models, 1);
+        assert!(report.support_points > 0);
         assert_eq!(report.layers, 40);
         let path = output.with_extension("");
         assert_eq!(report.output.unwrap().0, path.with_extension("ctb"));

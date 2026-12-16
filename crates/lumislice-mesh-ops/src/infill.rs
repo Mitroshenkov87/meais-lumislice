@@ -236,8 +236,17 @@ mod tests {
 
     #[test]
     fn drained_infill_preserves_the_vertical_channel() {
+        let cube = cube(10.0);
+        let shell = hollow_with_options(
+            &cube,
+            HollowingOptions {
+                drain: true,
+                ..HollowingOptions::default()
+            },
+        )
+        .unwrap();
         let drained = hollow_with_options(
-            &cube(10.0),
+            &cube,
             HollowingOptions {
                 infill_density_percent: 30.0,
                 drain: true,
@@ -246,6 +255,10 @@ mod tests {
         )
         .unwrap();
         assert!(!analyze_suction(&drained).has_suction_risk());
+        let shell_volume = to_manifold(&shell).unwrap().volume();
+        let infill_volume = to_manifold(&drained).unwrap().volume();
+        assert!(infill_volume > shell_volume);
+        assert!(infill_volume < to_manifold(&cube).unwrap().volume());
     }
 
     #[test]
