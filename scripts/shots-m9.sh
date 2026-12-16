@@ -353,11 +353,11 @@ for image in "$OUT"/ru-*.png "$OUT"/en-*.png; do
 done
 if [ -f "$OUT/ru-00-main-main.png" ]; then
     tesseract "$OUT/ru-00-main-main.png" "$RUNTIME/ru-main" -l rus 2>/dev/null
-    grep -q 'Маракуя' "$RUNTIME/ru-main.txt" || { echo 'Russian Маракуя branding was not detected' >&2; exit 1; }
+    grep -q 'уголь' "$RUNTIME/ru-main.txt" || { echo 'Russian Тёмный уголь theme label was not detected' >&2; exit 1; }
 fi
 if [ -f "$OUT/en-00-main-main.png" ]; then
     tesseract "$OUT/en-00-main-main.png" "$RUNTIME/en-main" -l eng 2>/dev/null
-    grep -q 'Passion Fruit' "$RUNTIME/en-main.txt" || { echo 'English Passion Fruit branding was not detected' >&2; exit 1; }
+    grep -q 'Dark Charcoal' "$RUNTIME/en-main.txt" || { echo 'English Dark Charcoal theme label was not detected' >&2; exit 1; }
     grep -q 'File' "$RUNTIME/en-main.txt" || { echo 'English menu was not detected' >&2; exit 1; }
 fi
 COUNT=$(find "$OUT" -maxdepth 1 \( -name 'ru-*.png' -o -name 'en-*.png' \) | wc -l)

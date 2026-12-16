@@ -2234,4 +2234,38 @@ mod tests {
             }
         }
     }
+
+    /// Owner order 2026-12-16: the GUI theme is Dark Charcoal / «Тёмный уголь».
+    /// The previous theme name must never come back (see AGENTS.md).
+    #[test]
+    fn default_theme_is_dark_charcoal_and_old_theme_name_is_gone() {
+        assert_eq!(Text::Theme.get(Language::Russian), "Тёмный уголь");
+        assert_eq!(Text::Theme.get(Language::English), "Dark Charcoal");
+        assert_eq!(
+            crate::theme::BACKGROUND,
+            eframe::egui::Color32::from_rgb(0x1E, 0x1F, 0x22),
+            "charcoal background"
+        );
+        // Old theme name, spelled with escapes so this file stays grep-clean.
+        let old_ru = "\u{41c}\u{430}\u{440}\u{430}\u{43a}\u{443}\u{44f}".to_lowercase();
+        let old_en = concat!("pass", "ion fruit");
+        let sources = [
+            include_str!("i18n.rs"),
+            include_str!("app.rs"),
+            include_str!("theme.rs"),
+            include_str!("branding.rs"),
+        ];
+        for text in Text::ALL {
+            for language in [Language::Russian, Language::English] {
+                let value = text.get(language).to_lowercase();
+                assert!(!value.contains(&old_ru), "{text:?} uses the old theme name");
+                assert!(!value.contains(old_en), "{text:?} uses the old theme name");
+            }
+        }
+        for source in sources {
+            let source = source.to_lowercase();
+            assert!(!source.contains(&old_ru), "GUI source uses the old theme name");
+            assert!(!source.contains(old_en), "GUI source uses the old theme name");
+        }
+    }
 }
