@@ -1291,7 +1291,7 @@ impl GenerationFlow {
                 && self.reducer.stage == Some(Stage::Download))
         {
             if let Some((id, status)) = self.models.current_download(&self.required_models) {
-                let total = crate::models::spec(id).size;
+                let total = self.models.size(id);
                 ui.label(
                     RichText::new(format!(
                         "{}: {}",
