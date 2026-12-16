@@ -3,6 +3,7 @@
 pub use lumislice_core::{Error, Result};
 
 pub mod anycubic;
+pub mod anycubic_binary;
 pub mod cbddlp;
 pub mod ctb;
 pub mod ctb_encrypted;

@@ -1,4 +1,4 @@
-//! Anycubic Photon Workshop archive writer and PW0 layer codec.
+//! Anycubic Photon Workshop archive and binary output, plus the PW0 layer codec.
 //!
 //! PM4U and related current models use a ZIP container with JSON machine
 //! settings, per-layer motion parameters, PNG previews, and nibble RLE images.
@@ -20,8 +20,11 @@ const MAX_GRAY_RUN: usize = 0x0F;
 
 pub fn write(job: &PrintJob, suffix: &str) -> Result<Vec<u8>> {
     if !ARCHIVE_FORMATS.contains(&suffix) {
+        if crate::anycubic_binary::BINARY_FORMATS.contains(&suffix) {
+            return crate::anycubic_binary::write(job, suffix);
+        }
         return Err(Error::Invalid(format!(
-            "Anycubic .{suffix} uses a binary container that is not implemented; supported archive formats: {}",
+            "unsupported Anycubic suffix: {suffix}; supported archive formats: {}",
             ARCHIVE_FORMATS.join(", ")
         )));
     }
@@ -278,6 +281,9 @@ fn preview_png(job: &PrintJob, size: (u32, u32)) -> Result<Vec<u8>> {
 }
 
 pub fn read(data: &[u8]) -> Result<(PrintJob, String)> {
+    if data.starts_with(crate::anycubic_binary::MAGIC) {
+        return crate::anycubic_binary::read_auto(data);
+    }
     let mut archive = ZipArchive::new(Cursor::new(data))
         .map_err(|error| Error::Invalid(format!("invalid Anycubic archive: {error}")))?;
     let settings = read_json_entry(&mut archive, SETTINGS_FILE)?;
@@ -673,9 +679,10 @@ mod tests {
     }
 
     #[test]
-    fn binary_suffixes_return_a_clear_error() {
-        let error = write(&sample_job(), "pm5").unwrap_err();
-        assert!(error.to_string().contains("binary container"));
+    fn binary_suffixes_use_the_binary_container() {
+        let bytes = write(&sample_job(), "pm5").unwrap();
+        assert!(bytes.starts_with(crate::anycubic_binary::MAGIC));
+        assert_eq!(crate::anycubic_binary::file_version(&bytes).unwrap(), 517);
     }
 
     fn read_entry(archive: &mut ZipArchive<Cursor<Vec<u8>>>, name: &str) -> Vec<u8> {
