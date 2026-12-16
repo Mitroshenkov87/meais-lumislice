@@ -78,6 +78,15 @@ mod tests {
     use serde_json::Value;
 
     #[test]
+    fn dependency_lock_excludes_mpl_option_ext() {
+        let lock = include_str!("../../../Cargo.lock");
+        let vendored_manifest = include_str!("../../../vendor/dirs-sys/Cargo.toml");
+        assert!(!lock.contains("name = \"option-ext\""));
+        assert!(!vendored_manifest.contains("option-ext"));
+        assert!(vendored_manifest.contains("license     = \"MIT OR Apache-2.0\""));
+    }
+
+    #[test]
     fn manifest_matches_immutable_runtime_pins() {
         let manifest: Value = serde_json::from_str(TEXT_MODEL_MANIFEST).unwrap();
         assert_eq!(manifest["schema"], 1);

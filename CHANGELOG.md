@@ -59,6 +59,7 @@ All notable changes to Lumislice are recorded here.
 
 ### Photo generation backend
 
+- Remove the MPL-2.0 `option-ext` transitive dependency from all Lux3D builds by vendoring MIT/Apache-2.0 `dirs-sys` 0.5.0, replacing its sole helper call with standard `Option` equality and retaining upstream licence notices.
 - Add optional pinned Lux3D CPU, Vulkan, and CUDA sidecar builds while keeping the ordinary mock/default build CUDA-free.
 - Load raw MIT BiRefNet safetensors for segmentation, threshold difficult masks, enforce TripoSG's two extreme alpha bins, and skip segmentation when input alpha is already valid.
 - Reconstruct from verified local standalone TripoSG GGUF weights with explicit run options, offline operation, backend/device reporting, named indeterminate progress, and cancellation checkpoints.

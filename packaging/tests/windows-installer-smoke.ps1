@@ -74,7 +74,7 @@ function Assert-Sidecars {
             throw "packaged sidecar hash mismatch: $($artifact.path)"
         }
     }
-    foreach ($file in 'manifests\models.json', 'manifests\tools.json', 'manifests\cuda-packs.json', 'licenses\APACHE-2.0.txt', 'licenses\stable-diffusion.cpp-MIT.txt', 'licenses\Candle-MIT.txt') {
+    foreach ($file in 'manifests\models.json', 'manifests\tools.json', 'manifests\cuda-packs.json', 'licenses\APACHE-2.0.txt', 'licenses\stable-diffusion.cpp-MIT.txt', 'licenses\Candle-MIT.txt', 'licenses\dirs-sys-MIT.txt', 'licenses\NOTICES.txt') {
         if (-not (Test-Path -LiteralPath (Join-Path $generation $file) -PathType Leaf)) {
             throw "missing installed generation metadata: $file"
         }
