@@ -2843,6 +2843,7 @@ impl LumisliceApp {
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(crate::branding::display_version()).color(theme::MUTED));
+                    ui.label(RichText::new(self.t(Text::Theme)).color(theme::MUTED));
                 });
             });
         });
@@ -4496,14 +4497,17 @@ impl LumisliceApp {
                 ui.end_row();
                 ui.label(self.t(Text::GrayscaleRange));
                 layout::property_cell(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
                         for (label, value) in [
                             (self.t(Text::GrayMin), &mut settings.grayscale.min),
                             (self.t(Text::GrayMid), &mut settings.grayscale.mid),
                             (self.t(Text::GrayMax), &mut settings.grayscale.max),
                         ] {
-                            ui.label(label);
-                            ui.add(egui::DragValue::new(value).range(0..=255));
+                            ui.add(
+                                egui::DragValue::new(value)
+                                    .prefix(format!("{label} "))
+                                    .range(0..=255),
+                            );
                         }
                     });
                 });
@@ -4781,7 +4785,7 @@ impl LumisliceApp {
         }
         if let Some(report) = &self.geometry.repair_report {
             ui.label(format!(
-                "{}: {} → {} · {}: {} → {}",
+                "{}: {} -> {} · {}: {} -> {}",
                 self.t(Text::Triangles),
                 report.before.triangle_count,
                 report.after.triangle_count,
@@ -5452,7 +5456,7 @@ impl LumisliceApp {
                 };
                 ui.label(
                     RichText::new(format!(
-                        "{} ↔ {} · {}",
+                        "{} / {} · {}",
                         name(pair.first),
                         name(pair.second),
                         self.t(kind)
@@ -7529,6 +7533,8 @@ fn advanced_layer_controls(
                     .speed(0.005)
                     .fixed_decimals(3),
             );
+        });
+        ui.horizontal(|ui| {
             ui.label(Text::AdaptiveMaxHeight.get(language));
             ui.add(
                 egui::DragValue::new(&mut settings.adaptive_layers.max_height_mm)
@@ -7552,7 +7558,7 @@ fn advanced_layer_controls(
     }
     let mut remove = None;
     for (index, entry) in settings.variable_layers.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(Text::FromLayer.get(language));
             ui.add(egui::DragValue::new(&mut entry.from_layer).range(1..=1_000_000));
             ui.add(
@@ -7585,7 +7591,7 @@ fn advanced_layer_controls(
     ui.label(RichText::new(Text::LayerEdits.get(language)).color(theme::TEXT));
     let mut remove = None;
     for (index, edit) in settings.layer_edits.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(Text::LayerNumber.get(language));
             ui.add(egui::DragValue::new(&mut edit.layer).range(1..=1_000_000));
             let mut exposure_enabled = edit.exposure_s.is_some();
@@ -7683,7 +7689,7 @@ fn advanced_layer_controls(
         return;
     };
     let override_ = &mut settings.model_overrides[index];
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let mut height_enabled = override_.layer_height_mm.is_some();
         if ui
             .checkbox(&mut height_enabled, Text::LayerHeight.get(language))
@@ -7711,7 +7717,7 @@ fn advanced_layer_controls(
             }
         }
     });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let mut exposure_enabled = override_.exposure_s.is_some();
         if ui
             .checkbox(&mut exposure_enabled, Text::Exposure.get(language))
@@ -7733,7 +7739,7 @@ fn advanced_layer_controls(
             }
         }
     });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let mut pwm_enabled = override_.light_pwm.is_some();
         if ui
             .checkbox(&mut pwm_enabled, Text::LightPwm.get(language))

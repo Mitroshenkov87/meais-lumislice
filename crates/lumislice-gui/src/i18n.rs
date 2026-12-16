@@ -2264,8 +2264,14 @@ mod tests {
         }
         for source in sources {
             let source = source.to_lowercase();
-            assert!(!source.contains(&old_ru), "GUI source uses the old theme name");
-            assert!(!source.contains(old_en), "GUI source uses the old theme name");
+            assert!(
+                !source.contains(&old_ru),
+                "GUI source uses the old theme name"
+            );
+            assert!(
+                !source.contains(old_en),
+                "GUI source uses the old theme name"
+            );
         }
     }
 }

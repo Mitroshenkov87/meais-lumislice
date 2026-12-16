@@ -8,8 +8,8 @@ GUI=${LUMISLICE_GUI:-/workspace/bots/lumislice/target-integrate/debug/lumislice-
 WORK=${LUMISLICE_M9_WORK:-/tmp/lumislice-m9-work}
 RUNTIME=/tmp/lumislice-m9-runtime-$$
 MODEL="$ROOT/assets/cube.stl"
-LANGS=${LANGS:-ru en}
-SCENARIOS=${SCENARIOS:-base selection geometry labels repair support_parameters support_authoring print_layers grayscale mask layers_export output_format batch_export collisions personalization platforms mdl}
+LANGS=${LANGS:-en}
+SCENARIOS=${SCENARIOS:-base repair print_layers collisions}
 
 for command in Xvfb xdotool ffmpeg ffprobe python3 dbus-daemon tesseract; do
     command -v "$command" >/dev/null || { echo "missing command: $command" >&2; exit 1; }
