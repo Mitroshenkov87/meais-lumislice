@@ -987,6 +987,9 @@ impl LumisliceApp {
         self.mini_view = None;
         self.mini_texture = None;
         self.mini_texture_number = None;
+        if self.workspace_tab == WorkspaceTab::Preview {
+            self.set_workspace_tab(workspace_after_job_invalidation(self.workspace_tab));
+        }
         self.out_of_bounds = self
             .scene
             .out_of_bounds_model_ids(self.machine_profile().build_volume_mm());
@@ -2759,27 +2762,34 @@ impl LumisliceApp {
                     add = true;
                 }
                 ui.separator();
-                if ui
-                    .add_enabled(idle, egui::Button::new(self.t(Text::DuplicatePlatform)))
-                    .clicked()
-                {
-                    duplicate = true;
-                }
-                if ui
-                    .add_enabled(idle, egui::Button::new(self.t(Text::RenamePlatform)))
-                    .clicked()
-                {
-                    rename = true;
-                }
-                if ui
-                    .add_enabled(
-                        idle && self.platforms.len() > 1,
-                        egui::Button::new(self.t(Text::DeletePlatform)),
-                    )
-                    .clicked()
-                {
-                    delete = true;
-                }
+                ui.menu_button(RichText::new("...").size(14.0), |ui| {
+                    if ui
+                        .add_enabled(idle, egui::Button::new(self.t(Text::DuplicatePlatform)))
+                        .clicked()
+                    {
+                        duplicate = true;
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(idle, egui::Button::new(self.t(Text::RenamePlatform)))
+                        .clicked()
+                    {
+                        rename = true;
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(
+                            idle && self.platforms.len() > 1,
+                            egui::Button::new(self.t(Text::DeletePlatform)),
+                        )
+                        .clicked()
+                    {
+                        delete = true;
+                        ui.close();
+                    }
+                })
+                .response
+                .on_hover_text(self.t(Text::Overflow));
             });
         });
         if let Some(id) = switch {
@@ -3280,6 +3290,16 @@ impl LumisliceApp {
         self.printer_simple_controls(ui);
         ui.add_space(4.0);
         self.primary_actions(ui, ctx);
+        layout::section(
+            ui,
+            "prepare-print-settings-section",
+            RichText::new(self.t(Text::PrintSettings))
+                .color(theme::TEXT)
+                .strong(),
+            false,
+            None,
+            |ui| self.print_settings_controls(ui),
+        );
         ui.add_space(4.0);
         let advanced_open = self.panels.advanced_open;
         let response = layout::section(
@@ -3529,43 +3549,33 @@ impl LumisliceApp {
             None,
             |ui| self.estimate_controls(ui),
         );
-        layout::section(
-            ui,
-            "preview-print-settings-section",
-            self.t(Text::PrintSettings),
-            false,
-            None,
-            |ui| self.print_settings_controls(ui),
-        );
-        layout::section(
-            ui,
-            "preview-view-tools-section",
-            self.t(Text::ViewTools),
-            false,
-            None,
-            |ui| self.view_tools_controls(ui, ctx),
-        );
-        layout::section(
-            ui,
-            "preview-viewport-settings-section",
-            self.t(Text::ViewportPersonalization),
-            false,
-            None,
-            |ui| self.viewport_settings_controls(ui),
-        );
     }
 
     fn print_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.printer_simple_controls(ui);
+        if theme::primary_button(
+            ui,
+            self.t(Text::NetworkPrinting),
+            self.busy.is_none(),
+            Some(egui::vec2(ui.available_width(), 30.0)),
+        )
+        .on_hover_text(self.t(Text::NetworkPrintingHint))
+        .clicked()
+        {
+            self.show_network = true;
+        }
+        if !self.network_status.is_empty() {
+            ui.label(RichText::new(&self.network_status).color(theme::MUTED));
+        }
         layout::section(
             ui,
-            "print-output-section",
-            RichText::new(self.t(Text::SliceExport))
+            "print-export-section",
+            RichText::new(self.t(Text::Export))
                 .color(theme::TEXT)
                 .strong(),
             true,
             None,
-            |ui| self.output_controls(ui, ctx),
+            |ui| self.export_controls(ui, ctx),
         );
         layout::section(
             ui,
@@ -3699,14 +3709,6 @@ impl LumisliceApp {
         );
         layout::section(
             ui,
-            "print-settings-section",
-            self.t(Text::PrintSettings),
-            false,
-            None,
-            |ui| self.print_settings_controls(ui),
-        );
-        layout::section(
-            ui,
             "view-tools-section",
             self.t(Text::ViewTools),
             false,
@@ -3729,18 +3731,10 @@ impl LumisliceApp {
             None,
             |ui| self.overhang_controls(ui),
         );
-        layout::section(
-            ui,
-            "slice-export-section",
-            self.t(Text::SliceExport),
-            false,
-            None,
-            |ui| self.output_controls(ui, ctx),
-        );
     }
 
     fn scene_controls(&mut self, ui: &mut egui::Ui) {
-        let button_width = ((ui.available_width() - 6.0) * 0.5).max(100.0);
+        let button_width = ((ui.available_width() - 6.0) * 0.5).max(0.0);
         ui.horizontal(|ui| {
             if theme::secondary_button(
                 ui,
@@ -3821,26 +3815,42 @@ impl LumisliceApp {
             );
         }
         let can_edit = has_active && self.busy.is_none();
+        let action_width = ((ui.available_width() - 6.0) * 0.5).max(0.0);
         ui.horizontal(|ui| {
-            if theme::secondary_button(ui, self.t(Text::Duplicate), can_edit, None)
-                .on_hover_text(self.t(Text::DuplicateHint))
-                .clicked()
+            if theme::secondary_button(
+                ui,
+                self.t(Text::Duplicate),
+                can_edit,
+                Some(egui::vec2(action_width, 26.0)),
+            )
+            .on_hover_text(self.t(Text::DuplicateHint))
+            .clicked()
             {
                 self.duplicate_selected();
             }
-            if theme::secondary_button(ui, self.t(Text::Delete), can_edit, None)
-                .on_hover_text(self.t(Text::DeleteHint))
-                .clicked()
+            if theme::secondary_button(
+                ui,
+                self.t(Text::Delete),
+                can_edit,
+                Some(egui::vec2(action_width, 26.0)),
+            )
+            .on_hover_text(self.t(Text::DeleteHint))
+            .clicked()
             {
                 self.delete_selected();
             }
-            if theme::secondary_button(ui, self.t(Text::BestOrientation), can_edit, None)
-                .on_hover_text(self.t(Text::BestOrientationHint))
-                .clicked()
-            {
-                self.auto_orient_selected();
-            }
         });
+        if theme::secondary_button(
+            ui,
+            self.t(Text::BestOrientation),
+            can_edit,
+            Some(egui::vec2(ui.available_width(), 26.0)),
+        )
+        .on_hover_text(self.t(Text::BestOrientationHint))
+        .clicked()
+        {
+            self.auto_orient_selected();
+        }
         self.orientation_controls(ui);
     }
 
@@ -4337,6 +4347,20 @@ impl LumisliceApp {
         {
             self.save_resin_variant();
         }
+        if theme::secondary_button(
+            ui,
+            self.t(Text::Calibration),
+            self.busy.is_none(),
+            Some(egui::vec2(ui.available_width(), 26.0)),
+        )
+        .on_hover_text(self.t(Text::CalibrationHint))
+        .clicked()
+        {
+            self.show_calibration = true;
+        }
+    }
+
+    fn output_format_controls(&mut self, ui: &mut egui::Ui) {
         let choices = self.output_choices();
         let selected_suffix = self
             .selected_output_format
@@ -4391,20 +4415,6 @@ impl LumisliceApp {
                 .color(theme::ACCENT),
             );
         }
-        ui.horizontal(|ui| {
-            if theme::secondary_button(ui, self.t(Text::Calibration), self.busy.is_none(), None)
-                .on_hover_text(self.t(Text::CalibrationHint))
-                .clicked()
-            {
-                self.show_calibration = true;
-            }
-            if theme::secondary_button(ui, self.t(Text::NetworkPrinting), self.busy.is_none(), None)
-                .on_hover_text(self.t(Text::NetworkPrintingHint))
-                .clicked()
-            {
-                self.show_network = true;
-            }
-        });
     }
 
     fn save_custom_printer(&mut self) {
@@ -6498,6 +6508,11 @@ impl LumisliceApp {
         {
             self.set_workspace_tab(WorkspaceTab::Preview);
         }
+        self.export_controls(ui, ctx);
+    }
+
+    fn export_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.output_format_controls(ui);
         let format = self
             .export_output()
             .unwrap_or_else(|_| engine::OutputFormat::native(self.printer()));
@@ -7376,7 +7391,7 @@ impl LumisliceApp {
     }
 
     fn viewport_toolbar(&mut self, ui: &mut egui::Ui, viewport_rect: egui::Rect) {
-        if self.workspace_tab == WorkspaceTab::Print {
+        if self.workspace_tab != WorkspaceTab::Prepare {
             return;
         }
         let ctx = ui.ctx().clone();
@@ -7396,51 +7411,32 @@ impl LumisliceApp {
                     .inner_margin(egui::Margin::same(4))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-                        if self.workspace_tab == WorkspaceTab::Prepare {
-                            for tool in VIEWPORT_TOOLS {
-                                let enabled = self.view_mode == ViewMode::Model
-                                    && self.command_enabled(tool.command());
-                                let selected = match tool {
-                                    ToolbarTool::Move => {
-                                        self.transform_mode == viewport::GizmoMode::Move
-                                    }
-                                    ToolbarTool::Rotate => {
-                                        self.transform_mode == viewport::GizmoMode::Rotate
-                                    }
-                                    ToolbarTool::Scale => {
-                                        self.transform_mode == viewport::GizmoMode::Scale
-                                    }
-                                    _ => false,
-                                };
-                                let response =
-                                    self.viewport_tool_button(ui, tool, enabled, selected);
-                                if response.clicked() {
-                                    if tool == ToolbarTool::Rotate90 {
-                                        self.rotate_flyout_open = !self.rotate_flyout_open;
-                                    } else {
-                                        self.rotate_flyout_open = false;
-                                        self.execute_command(tool.command(), &ctx);
-                                    }
+                        for tool in VIEWPORT_TOOLS {
+                            let enabled = self.view_mode == ViewMode::Model
+                                && self.command_enabled(tool.command());
+                            let selected = match tool {
+                                ToolbarTool::Move => {
+                                    self.transform_mode == viewport::GizmoMode::Move
                                 }
-                                if tool == ToolbarTool::Scale {
-                                    ui.separator();
+                                ToolbarTool::Rotate => {
+                                    self.transform_mode == viewport::GizmoMode::Rotate
+                                }
+                                ToolbarTool::Scale => {
+                                    self.transform_mode == viewport::GizmoMode::Scale
+                                }
+                                _ => false,
+                            };
+                            let response = self.viewport_tool_button(ui, tool, enabled, selected);
+                            if response.clicked() {
+                                if tool == ToolbarTool::Rotate90 {
+                                    self.rotate_flyout_open = !self.rotate_flyout_open;
+                                } else {
+                                    self.rotate_flyout_open = false;
+                                    self.execute_command(tool.command(), &ctx);
                                 }
                             }
-                            ui.separator();
-                        }
-                        if self.workspace_tab != WorkspaceTab::Print {
-                            for mode in [ViewMode::Model, ViewMode::Layers] {
-                                let enabled = mode == ViewMode::Model || self.job.is_some();
-                                let selected = self.view_mode == mode;
-                                let response = self.view_mode_button(ui, mode, enabled, selected);
-                                if response.clicked()
-                                    && self.view_mode.select(mode, self.job.is_some())
-                                {
-                                    self.set_workspace_tab(match mode {
-                                        ViewMode::Model => WorkspaceTab::Prepare,
-                                        ViewMode::Layers => WorkspaceTab::Preview,
-                                    });
-                                }
+                            if tool == ToolbarTool::Scale {
+                                ui.separator();
                             }
                         }
                     });
@@ -7499,33 +7495,6 @@ impl LumisliceApp {
             theme::DISABLED_TEXT
         };
         icons::paint(ui.painter(), tool, response.rect, color);
-        response
-    }
-
-    fn view_mode_button(
-        &mut self,
-        ui: &mut egui::Ui,
-        mode: ViewMode,
-        enabled: bool,
-        selected: bool,
-    ) -> egui::Response {
-        let size = Some(egui::vec2(30.0, 30.0));
-        let response = if selected {
-            theme::selected_button(ui, "", enabled, size)
-        } else {
-            theme::secondary_button(ui, "", enabled, size)
-        };
-        let (label, hint) = match mode {
-            ViewMode::Model => (Text::ModelView, Text::ViewportHint),
-            ViewMode::Layers => (Text::LayerPreview, Text::LayerPreviewHint),
-        };
-        let response = response.on_hover_text(format!("{}\n{}", self.t(label), self.t(hint)));
-        let color = if enabled {
-            theme::TEXT
-        } else {
-            theme::DISABLED_TEXT
-        };
-        icons::paint_mode(ui.painter(), mode, response.rect, color);
         response
     }
 
@@ -8240,6 +8209,13 @@ fn layer_image_area(viewport: egui::Rect) -> egui::Rect {
             viewport.bottom() - 4.0,
         ),
     )
+}
+
+fn workspace_after_job_invalidation(tab: WorkspaceTab) -> WorkspaceTab {
+    match tab {
+        WorkspaceTab::Preview => WorkspaceTab::Prepare,
+        WorkspaceTab::Prepare | WorkspaceTab::Print => tab,
+    }
 }
 
 fn estimate_rows(
@@ -9140,6 +9116,17 @@ mod tests {
             .collect();
         assert!(!radii.is_empty(), "no geometry at z={z}");
         2.0 * radii.into_iter().fold(0.0_f32, f32::max)
+    }
+
+    #[test]
+    fn invalidating_preview_layers_restores_the_prepare_workspace() {
+        assert_eq!(
+            workspace_after_job_invalidation(WorkspaceTab::Preview),
+            WorkspaceTab::Prepare
+        );
+        for tab in [WorkspaceTab::Prepare, WorkspaceTab::Print] {
+            assert_eq!(workspace_after_job_invalidation(tab), tab);
+        }
     }
 
     #[test]
