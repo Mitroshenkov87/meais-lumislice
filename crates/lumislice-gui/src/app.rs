@@ -13,7 +13,8 @@ use crate::platform::{Platform, PlatformId, PlatformRevision, Platforms, SliceCo
 use crate::print_settings::{LayerEdit, PrintSettings, ProjectPrintProfile, VariableLayerHeight};
 use crate::scene::{ModelId, Scene, SceneModel, SupportOrigin};
 use crate::tools::{
-    tool_is_visible, Command, ToolbarTool, ViewMode, WorkspaceTab, TOOLBAR_GROUPS, VIEWPORT_TOOLS,
+    command_for_key, tool_is_visible, Command, ToolbarTool, ViewMode, WorkspaceTab, TOOLBAR_GROUPS,
+    VIEWPORT_TOOLS,
 };
 use crate::viewport::SupportSelection;
 use crate::{branding, custom_printer, custom_resin, engine, icons, layout, theme, viewport};
@@ -528,7 +529,7 @@ impl LumisliceApp {
             transform_edit_active: false,
             transform_mode: viewport::GizmoMode::default(),
             gizmo_state: viewport::GizmoState::default(),
-            panels: preferences.panels,
+            panels: preferences.panels.clone(),
             arrange_spacing: 2.0,
             arrange_rotation_step: 90,
             wall_thickness: preferences.wall_thickness,
@@ -633,6 +634,7 @@ impl LumisliceApp {
         if app.workspace_tab == WorkspaceTab::Preview {
             app.view_mode = ViewMode::Layers;
         }
+        layout::restore_sections(&cc.egui_ctx, &app.panels.sections);
         if let Some(path) = initial_model {
             app.load_path(path)?;
         }
@@ -684,7 +686,7 @@ impl LumisliceApp {
             language: self.language,
             workspace_tab: self.workspace_tab,
             orientation: self.orientation_settings,
-            panels: self.panels,
+            panels: self.panels.clone(),
             printer_id: Some(self.printer().id.clone()),
             output_format: self.selected_output_format.clone(),
             resin_id: self
@@ -1298,7 +1300,13 @@ impl LumisliceApp {
     fn models_for_slicing(&self) -> Vec<SceneModel> {
         match self.slice_scope {
             SliceScope::Active => self.scene.selected_model().cloned().into_iter().collect(),
-            SliceScope::All => self.scene.models().to_vec(),
+            SliceScope::All => self
+                .scene
+                .models()
+                .iter()
+                .filter(|model| !model.hidden)
+                .cloned()
+                .collect(),
         }
     }
 
@@ -1420,6 +1428,38 @@ impl LumisliceApp {
         }
     }
 
+    fn frame_selection(&mut self) {
+        let mut low = [f32::INFINITY; 3];
+        let mut high = [f32::NEG_INFINITY; 3];
+        for model in self.scene.selected_models() {
+            let (model_low, model_high) = model.world_bounds();
+            for axis in 0..3 {
+                low[axis] = low[axis].min(model_low[axis]);
+                high[axis] = high[axis].max(model_high[axis]);
+            }
+        }
+        if !low.iter().all(|value| value.is_finite()) {
+            return;
+        }
+        let machine = self.machine_profile();
+        let center_target = [
+            machine.display_mm.0 * 0.5,
+            machine.display_mm.1 * 0.5,
+            machine.build_height_mm * 0.35,
+        ];
+        self.orbit.pan =
+            std::array::from_fn(|axis| (low[axis] + high[axis]) * 0.5 - center_target[axis]);
+        let selection_size = (0..3)
+            .map(|axis| high[axis] - low[axis])
+            .fold(1.0_f32, f32::max);
+        let scene_size = machine
+            .display_mm
+            .0
+            .max(machine.display_mm.1)
+            .max(machine.build_height_mm);
+        self.orbit.zoom = (scene_size * 2.1 / (selection_size * 2.5)).clamp(0.35, 4.0);
+    }
+
     fn auto_arrange(&mut self) {
         let plate = self.machine_profile().display_mm;
         match self.scene.auto_arrange_with_options(
@@ -1460,6 +1500,8 @@ impl LumisliceApp {
             Command::Redo => idle && self.scene.can_redo(),
             Command::Duplicate
             | Command::Delete
+            | Command::HideSelected
+            | Command::FrameSelection
             | Command::Move
             | Command::Rotate
             | Command::Scale
@@ -1470,6 +1512,8 @@ impl LumisliceApp {
             | Command::Hollow
             | Command::Supports => idle && has_active,
             Command::ManualSupports => idle && (has_active || self.manual_supports),
+            Command::SelectAll => idle && self.scene.models().iter().any(|model| !model.hidden),
+            Command::UnhideAll => idle && self.scene.has_hidden(),
             Command::AutoArrange => idle && !self.scene.models().is_empty(),
             Command::Slice => {
                 idle && !self.models_for_slicing().is_empty()
@@ -1478,7 +1522,14 @@ impl LumisliceApp {
                     && self.validated_output().is_ok()
             }
             Command::Export => idle && self.job.is_some() && self.export_output().is_ok(),
-            Command::ResetView | Command::Exit => true,
+            Command::ResetView
+            | Command::ViewFront
+            | Command::ViewRight
+            | Command::ViewTop
+            | Command::CyclePanel(_)
+            | Command::OpenPalette
+            | Command::ShowShortcuts
+            | Command::Exit => true,
         }
     }
 
@@ -1499,6 +1550,21 @@ impl LumisliceApp {
             Command::Redo => self.redo(),
             Command::Duplicate => self.duplicate_selected(),
             Command::Delete => self.delete_selected(),
+            Command::SelectAll => {
+                if self.scene.select_all() && self.slice_scope == SliceScope::Active {
+                    self.invalidate_job();
+                }
+            }
+            Command::HideSelected => {
+                if self.scene.hide_selected() {
+                    self.invalidate_job();
+                }
+            }
+            Command::UnhideAll => {
+                if self.scene.unhide_all() {
+                    self.invalidate_job();
+                }
+            }
             Command::Move | Command::Rotate | Command::Scale => {
                 self.transform_mode = match command {
                     Command::Move => viewport::GizmoMode::Move,
@@ -1526,6 +1592,31 @@ impl LumisliceApp {
             Command::Slice => self.start_slicing(ctx),
             Command::Export => self.start_export(ctx),
             Command::ResetView => self.orbit = viewport::Orbit::default(),
+            Command::FrameSelection => self.frame_selection(),
+            Command::ViewFront | Command::ViewRight | Command::ViewTop => {
+                self.orbit.pitch = if command == Command::ViewTop {
+                    1.45
+                } else {
+                    0.12
+                };
+                self.orbit.yaw = if command == Command::ViewRight {
+                    0.0
+                } else {
+                    -std::f32::consts::FRAC_PI_2
+                };
+            }
+            Command::CyclePanel(reverse) => {
+                let tab = self.workspace_tab.cycled(reverse);
+                self.set_workspace_tab(tab);
+            }
+            Command::OpenPalette => {
+                self.show_command_palette = true;
+                self.command_palette_query.clear();
+                ctx.memory_mut(|memory| {
+                    memory.request_focus(egui::Id::unique("command-palette-search"))
+                });
+            }
+            Command::ShowShortcuts => self.show_shortcuts = true,
             Command::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
@@ -1590,76 +1681,21 @@ impl LumisliceApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.input(|input| input.key_pressed(egui::Key::Space) && input.modifiers.ctrl) {
-            self.show_command_palette = true;
-            self.command_palette_query.clear();
-            ctx.memory_mut(|memory| {
-                memory.request_focus(egui::Id::unique("command-palette-search"))
-            });
-            return;
-        }
         let keyboard_free = !ctx.egui_wants_keyboard_input();
-        if keyboard_free
-            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Slash))
-        {
-            self.show_shortcuts = true;
-            return;
-        }
         let command = ctx.input_mut(|input| {
-            let ctrl = egui::Modifiers::CTRL;
-            let none = egui::Modifiers::NONE;
-            let ctrl_shift = egui::Modifiers {
-                ctrl: true,
-                shift: true,
-                ..Default::default()
-            };
-            if input.consume_key(ctrl_shift, egui::Key::Z) || input.consume_key(ctrl, egui::Key::Y)
-            {
-                Some(Command::Redo)
-            } else if input.consume_key(ctrl, egui::Key::Z) {
-                Some(Command::Undo)
-            } else if input.consume_key(ctrl_shift, egui::Key::O) {
-                Some(Command::Open)
-            } else if input.consume_key(ctrl, egui::Key::O) {
-                Some(Command::OpenProject)
-            } else if input.consume_key(ctrl_shift, egui::Key::S) {
-                Some(Command::SaveProjectAs)
-            } else if input.consume_key(ctrl, egui::Key::S) {
-                Some(Command::SaveProject)
-            } else if input.consume_key(ctrl, egui::Key::D) {
-                Some(Command::Duplicate)
-            } else if input.consume_key(ctrl, egui::Key::E) {
-                Some(Command::Export)
-            } else if input.consume_key(ctrl, egui::Key::Enter) {
-                Some(Command::Slice)
-            } else if input.consume_key(ctrl, egui::Key::Q) {
-                Some(Command::Exit)
-            } else if keyboard_free && input.consume_key(none, egui::Key::Delete) {
-                Some(Command::Delete)
-            } else if keyboard_free && input.consume_key(none, egui::Key::Home) {
-                Some(Command::ResetView)
-            } else if keyboard_free && input.consume_key(none, egui::Key::M) {
-                Some(Command::Move)
-            } else if keyboard_free && input.consume_key(none, egui::Key::R) {
-                Some(Command::Rotate)
-            } else if keyboard_free && input.consume_key(none, egui::Key::S) {
-                Some(Command::Scale)
-            } else if keyboard_free
-                && self.workspace_tab != WorkspaceTab::Preview
-                && input.consume_key(none, egui::Key::B)
-            {
-                Some(Command::DropOnPlate)
-            } else if keyboard_free && input.consume_key(none, egui::Key::A) {
-                Some(Command::AutoArrange)
-            } else if keyboard_free && input.consume_key(none, egui::Key::H) {
-                Some(Command::Hollow)
-            } else if keyboard_free && input.consume_key(none, egui::Key::T) {
-                Some(Command::Supports)
-            } else if keyboard_free && input.consume_key(none, egui::Key::P) {
-                Some(Command::ManualSupports)
-            } else {
-                None
-            }
+            let routed = input.events.iter().find_map(|event| match event {
+                egui::Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    ..
+                } => command_for_key(*key, *modifiers, keyboard_free, self.workspace_tab)
+                    .map(|command| (*key, *modifiers, command)),
+                _ => None,
+            });
+            routed.and_then(|(key, modifiers, command)| {
+                input.consume_key(modifiers, key).then_some(command)
+            })
         });
         if let Some(command) = command {
             self.execute_command(command, ctx);
@@ -3051,7 +3087,32 @@ impl LumisliceApp {
                         Command::Delete,
                         Text::Delete,
                         Text::DeleteHint,
-                        "Delete",
+                        "X / Delete",
+                    );
+                    ui.separator();
+                    self.menu_command(
+                        ui,
+                        &ctx,
+                        Command::SelectAll,
+                        Text::SelectAll,
+                        Text::SelectAllHint,
+                        "A",
+                    );
+                    self.menu_command(
+                        ui,
+                        &ctx,
+                        Command::HideSelected,
+                        Text::HideSelected,
+                        Text::HideSelectedHint,
+                        "H",
+                    );
+                    self.menu_command(
+                        ui,
+                        &ctx,
+                        Command::UnhideAll,
+                        Text::UnhideAll,
+                        Text::UnhideAllHint,
+                        "Alt+H",
                     );
                 });
                 ui.menu_button(self.t(Text::View), |ui| {
@@ -3063,6 +3124,29 @@ impl LumisliceApp {
                         Text::ResetViewHint,
                         "Home",
                     );
+                    self.menu_command(
+                        ui,
+                        &ctx,
+                        Command::FrameSelection,
+                        Text::FrameSelection,
+                        Text::FrameSelectionHint,
+                        "F",
+                    );
+                    ui.separator();
+                    for (command, label) in [
+                        (Command::ViewFront, Text::ViewFront),
+                        (Command::ViewRight, Text::ViewRight),
+                        (Command::ViewTop, Text::ViewTop),
+                    ] {
+                        self.menu_command(
+                            ui,
+                            &ctx,
+                            command,
+                            label,
+                            Text::ViewDirectionHint,
+                            command.shortcut(),
+                        );
+                    }
                     ui.separator();
                     let auto_orient = self.t(Text::AutoOrientOnImport);
                     ui.checkbox(&mut self.auto_orient_on_import, auto_orient)
@@ -3125,21 +3209,22 @@ impl LumisliceApp {
                     }
                 });
                 ui.menu_button(self.t(Text::Help), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(self.t(Text::CommandPalette))
-                                .shortcut_text("Ctrl+Space"),
-                        )
-                        .clicked()
-                    {
-                        self.show_command_palette = true;
-                        self.command_palette_query.clear();
-                        ui.close();
-                    }
-                    if ui.button(self.t(Text::ShortcutMap)).clicked() {
-                        self.show_shortcuts = true;
-                        ui.close();
-                    }
+                    self.menu_command(
+                        ui,
+                        &ctx,
+                        Command::OpenPalette,
+                        Text::CommandPalette,
+                        Text::CommandPaletteHint,
+                        "Ctrl+Space",
+                    );
+                    self.menu_command(
+                        ui,
+                        &ctx,
+                        Command::ShowShortcuts,
+                        Text::ShortcutMap,
+                        Text::ShortcutMapHint,
+                        "?",
+                    );
                     ui.separator();
                     if ui
                         .button(self.t(Text::About))
@@ -3326,6 +3411,7 @@ impl LumisliceApp {
 
     fn controls(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        layout::restore_sections(&ctx, &self.panels.sections);
         let mut panel_open = self.panels.right_open;
         let mut toggle_panel = false;
         layout::controls(ui, &mut panel_open, |ui, expanded| {
@@ -3373,9 +3459,16 @@ impl LumisliceApp {
             panel_open = !panel_open;
         }
         self.panels.right_open = panel_open;
+        self.panels.sections = layout::saved_sections(&ctx);
     }
 
     fn prepare_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.label(
+            RichText::new(self.t(Text::PrepareWorkflowHint))
+                .color(theme::MUTED)
+                .small(),
+        );
+        ui.add_space(6.0);
         self.printer_simple_controls(ui);
         ui.add_space(4.0);
         self.primary_actions(ui, ctx);
@@ -3866,18 +3959,23 @@ impl LumisliceApp {
                 .scene
                 .models()
                 .iter()
-                .map(|model| (model.id, model.name.clone()))
+                .map(|model| (model.id, model.name.clone(), model.hidden))
                 .collect();
             egui::ScrollArea::vertical()
                 .id_salt("scene-models")
                 .max_height(110.0)
                 .show(ui, |ui| {
-                    for (id, name) in models {
-                        if ui
-                            .selectable_label(
-                                self.scene.is_selected(id),
-                                RichText::new(name).color(theme::TEXT),
-                            )
+                    for (id, name, hidden) in models {
+                        let color = if hidden { theme::MUTED } else { theme::TEXT };
+                        let mut name = RichText::new(name).color(color);
+                        if hidden {
+                            name = name.italics();
+                        }
+                        let response = ui.add_enabled(
+                            !hidden,
+                            egui::Button::selectable(self.scene.is_selected(id), name),
+                        );
+                        if response
                             .on_hover_text(self.t(Text::ModelListHint))
                             .clicked()
                         {
@@ -8021,25 +8119,29 @@ impl LumisliceApp {
                     })
                     .collect();
                 ui.separator();
-                for command in matching.iter().copied().take(8) {
-                    let axis = match command {
-                        Command::Rotate90(axis) => ["X", "Y", "Z"].get(axis).copied(),
-                        _ => None,
-                    };
-                    let label = axis.map_or_else(
-                        || self.t(command.label()).to_owned(),
-                        |axis| format!("{} {axis} +90°", self.t(command.label())),
-                    );
-                    let response = ui
-                        .add_enabled(
-                            self.command_enabled(command),
-                            egui::Button::new(label).shortcut_text(command.shortcut()),
-                        )
-                        .on_hover_text(self.command_hint(command, command.hint()));
-                    if response.clicked() {
-                        selected = Some(command);
-                    }
-                }
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        for command in matching.iter().copied() {
+                            let axis = match command {
+                                Command::Rotate90(axis) => ["X", "Y", "Z"].get(axis).copied(),
+                                _ => None,
+                            };
+                            let label = axis.map_or_else(
+                                || self.t(command.label()).to_owned(),
+                                |axis| format!("{} {axis} +90°", self.t(command.label())),
+                            );
+                            let response = ui
+                                .add_enabled(
+                                    self.command_enabled(command),
+                                    egui::Button::new(label).shortcut_text(command.shortcut()),
+                                )
+                                .on_hover_text(self.command_hint(command, command.hint()));
+                            if response.clicked() {
+                                selected = Some(command);
+                            }
+                        }
+                    });
                 if matching.is_empty() {
                     ui.label(RichText::new(self.t(Text::NoMatchingCommands)).color(theme::MUTED));
                 }
@@ -8068,7 +8170,9 @@ impl LumisliceApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 80.0))
             .show(ctx, |ui| {
+                ui.set_min_width(420.0);
                 ui.label(format!("{} · Ctrl+Space", self.t(Text::CommandPalette)));
                 ui.separator();
                 egui::ScrollArea::vertical()

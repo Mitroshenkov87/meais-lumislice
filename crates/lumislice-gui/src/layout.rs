@@ -1,13 +1,14 @@
 use crate::theme;
 use eframe::egui;
+use std::collections::BTreeMap;
 
 pub const MENU_HEIGHT: f32 = 40.0;
-pub const TOOLBAR_HEIGHT: f32 = 40.0;
+pub const TOOLBAR_HEIGHT: f32 = 44.0;
 pub const STATUS_HEIGHT: f32 = 24.0;
 pub const MODELS_PANEL_WIDTH: f32 = 240.0;
 pub const RIGHT_PANEL_WIDTH: f32 = 320.0;
 pub const COLLAPSED_PANEL_WIDTH: f32 = 36.0;
-pub const TOOL_BUTTON_SIZE: egui::Vec2 = egui::Vec2::new(30.0, 26.0);
+pub const TOOL_BUTTON_SIZE: egui::Vec2 = egui::Vec2::new(36.0, 32.0);
 pub const TOOLBAR_GROUP_COUNT: usize = 4;
 
 const TOOL_SPACING: f32 = 2.0;
@@ -47,12 +48,13 @@ fn bar_frame(vertical_margin: i8) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(8, vertical_margin))
 }
 
-#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct EditorPanels {
     pub right_open: bool,
     pub advanced_open: bool,
     pub exact_values_open: bool,
+    pub sections: BTreeMap<String, bool>,
 }
 
 impl Default for EditorPanels {
@@ -61,6 +63,7 @@ impl Default for EditorPanels {
             right_open: true,
             advanced_open: false,
             exact_values_open: false,
+            sections: BTreeMap::new(),
         }
     }
 }
@@ -99,6 +102,19 @@ pub fn controls<R>(
     egui::Panel::show_switched(ui, expanded, collapsed, expanded_panel, add_contents)
 }
 
+fn section_state_id() -> egui::Id {
+    egui::Id::unique("editor-section-states")
+}
+
+pub fn restore_sections(ctx: &egui::Context, sections: &BTreeMap<String, bool>) {
+    ctx.data_mut(|data| data.insert_temp(section_state_id(), sections.clone()));
+}
+
+pub fn saved_sections(ctx: &egui::Context) -> BTreeMap<String, bool> {
+    ctx.data(|data| data.get_temp(section_state_id()))
+        .unwrap_or_default()
+}
+
 pub fn section<R>(
     ui: &mut egui::Ui,
     id: &'static str,
@@ -107,14 +123,34 @@ pub fn section<R>(
     open: Option<bool>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::CollapsingResponse<R> {
-    egui::CollapsingHeader::new(title)
+    let persisted_open = open.is_none().then(|| {
+        saved_sections(ui.ctx())
+            .get(id)
+            .copied()
+            .unwrap_or(default_open)
+    });
+    let effective_open = open.or(persisted_open);
+    let response = egui::CollapsingHeader::new(title)
         .id_salt(id)
         .default_open(default_open)
-        .open(open)
+        .open(effective_open)
+        .show_background(true)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             add_contents(ui)
-        })
+        });
+    if let Some(was_open) = persisted_open {
+        if response.header_response.clicked() {
+            ui.ctx().data_mut(|data| {
+                data.get_temp_mut_or_insert_with::<BTreeMap<String, bool>>(
+                    section_state_id(),
+                    BTreeMap::new,
+                )
+                .insert(id.to_owned(), !was_open);
+            });
+        }
+    }
+    response
 }
 
 pub fn property_grid<R>(
@@ -214,6 +250,53 @@ mod tests {
         assert!(panels.advanced_open && panels.exact_values_open);
         panels.toggle_advanced();
         assert!(!panels.advanced_open && !panels.exact_values_open);
+    }
+
+    #[test]
+    fn every_section_state_survives_a_ui_context_round_trip() {
+        let ctx = egui::Context::default();
+        let sections = [
+            ("prepare-print-settings-section".to_owned(), true),
+            ("transform-section".to_owned(), false),
+            ("supports-section".to_owned(), true),
+            ("viewport-settings-section".to_owned(), false),
+        ]
+        .into_iter()
+        .collect();
+        restore_sections(&ctx, &sections);
+        assert_eq!(saved_sections(&ctx), sections);
+    }
+
+    #[test]
+    fn clicking_a_section_updates_its_persisted_state() {
+        let ctx = egui::Context::default();
+        let mut header_rect = egui::Rect::NOTHING;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            header_rect = section(ui, "click-test", "Settings", false, None, |_| {})
+                .header_response
+                .rect;
+        });
+        output.drop_without_applying_deltas();
+        let position = header_rect.center();
+        for pressed in [true, false] {
+            let input = egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                section(ui, "click-test", "Settings", false, None, |_| {});
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(saved_sections(&ctx).get("click-test"), Some(&true));
     }
 
     #[test]

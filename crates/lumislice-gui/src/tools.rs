@@ -1,4 +1,5 @@
 use crate::i18n::Text;
+use eframe::egui;
 
 #[derive(Clone, Copy, Debug, Default, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -18,6 +19,16 @@ impl WorkspaceTab {
             Self::Preview => Text::WorkspacePreview,
             Self::Print => Text::WorkspacePrint,
         }
+    }
+
+    pub fn cycled(self, reverse: bool) -> Self {
+        let index = Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0);
+        let index = if reverse {
+            index.checked_sub(1).unwrap_or(Self::ALL.len() - 1)
+        } else {
+            (index + 1) % Self::ALL.len()
+        };
+        Self::ALL[index]
     }
 }
 
@@ -49,6 +60,9 @@ pub enum Command {
     Redo,
     Duplicate,
     Delete,
+    SelectAll,
+    HideSelected,
+    UnhideAll,
     Move,
     Rotate,
     Scale,
@@ -63,6 +77,13 @@ pub enum Command {
     Slice,
     Export,
     ResetView,
+    FrameSelection,
+    ViewFront,
+    ViewRight,
+    ViewTop,
+    CyclePanel(bool),
+    OpenPalette,
+    ShowShortcuts,
     Exit,
 }
 
@@ -76,6 +97,9 @@ impl Command {
         Self::Redo,
         Self::Duplicate,
         Self::Delete,
+        Self::SelectAll,
+        Self::HideSelected,
+        Self::UnhideAll,
         Self::Move,
         Self::Rotate,
         Self::Scale,
@@ -92,6 +116,13 @@ impl Command {
         Self::Slice,
         Self::Export,
         Self::ResetView,
+        Self::FrameSelection,
+        Self::ViewFront,
+        Self::ViewRight,
+        Self::ViewTop,
+        Self::CyclePanel(false),
+        Self::OpenPalette,
+        Self::ShowShortcuts,
         Self::Exit,
     ];
 
@@ -105,6 +136,9 @@ impl Command {
             Self::Redo => Text::Redo,
             Self::Duplicate => Text::Duplicate,
             Self::Delete => Text::Delete,
+            Self::SelectAll => Text::SelectAll,
+            Self::HideSelected => Text::HideSelected,
+            Self::UnhideAll => Text::UnhideAll,
             Self::Move => Text::Move,
             Self::Rotate => Text::Rotate,
             Self::Scale => Text::Scale,
@@ -119,6 +153,13 @@ impl Command {
             Self::Slice => Text::Slice,
             Self::Export => Text::Export,
             Self::ResetView => Text::ResetView,
+            Self::FrameSelection => Text::FrameSelection,
+            Self::ViewFront => Text::ViewFront,
+            Self::ViewRight => Text::ViewRight,
+            Self::ViewTop => Text::ViewTop,
+            Self::CyclePanel(_) => Text::NextToolPanel,
+            Self::OpenPalette => Text::CommandPalette,
+            Self::ShowShortcuts => Text::ShortcutMap,
             Self::Exit => Text::Exit,
         }
     }
@@ -132,6 +173,9 @@ impl Command {
             Self::Redo => Text::RedoHint,
             Self::Duplicate => Text::DuplicateHint,
             Self::Delete => Text::DeleteHint,
+            Self::SelectAll => Text::SelectAllHint,
+            Self::HideSelected => Text::HideSelectedHint,
+            Self::UnhideAll => Text::UnhideAllHint,
             Self::Move => Text::MoveToolHint,
             Self::Rotate => Text::RotateToolHint,
             Self::Scale => Text::ScaleToolHint,
@@ -146,6 +190,11 @@ impl Command {
             Self::Slice => Text::SliceHint,
             Self::Export => Text::ExportHint,
             Self::ResetView => Text::ResetViewHint,
+            Self::FrameSelection => Text::FrameSelectionHint,
+            Self::ViewFront | Self::ViewRight | Self::ViewTop => Text::ViewDirectionHint,
+            Self::CyclePanel(_) => Text::NextToolPanelHint,
+            Self::OpenPalette => Text::CommandPaletteHint,
+            Self::ShowShortcuts => Text::ShortcutMapHint,
             Self::Exit => Text::Exit,
         }
     }
@@ -159,21 +208,90 @@ impl Command {
             Self::Undo => "Ctrl+Z",
             Self::Redo => "Ctrl+Shift+Z / Ctrl+Y",
             Self::Duplicate => "Ctrl+D",
-            Self::Delete => "Delete",
-            Self::Move => "M",
+            Self::Delete => "X / Delete",
+            Self::SelectAll => "A",
+            Self::HideSelected => "H",
+            Self::UnhideAll => "Alt+H",
+            Self::Move => "G",
             Self::Rotate => "R",
             Self::Scale => "S",
             Self::DropOnPlate => "B",
             Self::AutoOrient | Self::Rotate90(_) | Self::FitToPlate => "",
-            Self::AutoArrange => "A",
-            Self::Hollow => "H",
+            Self::AutoArrange => "Shift+A",
+            Self::Hollow => "Ctrl+H",
             Self::Supports => "T",
             Self::ManualSupports => "P",
             Self::Slice => "Ctrl+Enter",
             Self::Export => "Ctrl+E",
             Self::ResetView => "Home",
+            Self::FrameSelection => "F",
+            Self::ViewFront => "1 / Numpad 1",
+            Self::ViewRight => "3 / Numpad 3",
+            Self::ViewTop => "7 / Numpad 7",
+            Self::CyclePanel(_) => "Tab / Shift+Tab",
+            Self::OpenPalette => "Ctrl+Space",
+            Self::ShowShortcuts => "?",
             Self::Exit => "Ctrl+Q",
         }
+    }
+}
+
+pub fn command_for_key(
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+    keyboard_free: bool,
+    workspace: WorkspaceTab,
+) -> Option<Command> {
+    let shift = egui::Modifiers::SHIFT;
+    let alt = egui::Modifiers::ALT;
+    let ctrl_shift = egui::Modifiers {
+        ctrl: true,
+        shift: true,
+        ..Default::default()
+    };
+    let modified = match (key, modifiers) {
+        (egui::Key::Space, egui::Modifiers::CTRL) => Some(Command::OpenPalette),
+        (egui::Key::Z, m) if m == ctrl_shift => Some(Command::Redo),
+        (egui::Key::Y, egui::Modifiers::CTRL) => Some(Command::Redo),
+        (egui::Key::Z, egui::Modifiers::CTRL) => Some(Command::Undo),
+        (egui::Key::O, m) if m == ctrl_shift => Some(Command::Open),
+        (egui::Key::O, egui::Modifiers::CTRL) => Some(Command::OpenProject),
+        (egui::Key::S, m) if m == ctrl_shift => Some(Command::SaveProjectAs),
+        (egui::Key::S, egui::Modifiers::CTRL) => Some(Command::SaveProject),
+        (egui::Key::D, egui::Modifiers::CTRL) => Some(Command::Duplicate),
+        (egui::Key::E, egui::Modifiers::CTRL) => Some(Command::Export),
+        (egui::Key::Enter, egui::Modifiers::CTRL) => Some(Command::Slice),
+        (egui::Key::Q, egui::Modifiers::CTRL) => Some(Command::Exit),
+        (egui::Key::H, egui::Modifiers::CTRL) => Some(Command::Hollow),
+        _ => None,
+    };
+    if modified.is_some() || !keyboard_free {
+        return modified;
+    }
+    match (key, modifiers) {
+        (egui::Key::Slash, m) if m == shift => Some(Command::ShowShortcuts),
+        (egui::Key::Questionmark, egui::Modifiers::NONE) => Some(Command::ShowShortcuts),
+        (egui::Key::Delete | egui::Key::X, egui::Modifiers::NONE) => Some(Command::Delete),
+        (egui::Key::Home, egui::Modifiers::NONE) => Some(Command::ResetView),
+        (egui::Key::G, egui::Modifiers::NONE) => Some(Command::Move),
+        (egui::Key::R, egui::Modifiers::NONE) => Some(Command::Rotate),
+        (egui::Key::S, egui::Modifiers::NONE) => Some(Command::Scale),
+        (egui::Key::B, egui::Modifiers::NONE) if workspace != WorkspaceTab::Preview => {
+            Some(Command::DropOnPlate)
+        }
+        (egui::Key::A, egui::Modifiers::NONE) => Some(Command::SelectAll),
+        (egui::Key::A, m) if m == shift => Some(Command::AutoArrange),
+        (egui::Key::H, egui::Modifiers::NONE) => Some(Command::HideSelected),
+        (egui::Key::H, m) if m == alt => Some(Command::UnhideAll),
+        (egui::Key::T, egui::Modifiers::NONE) => Some(Command::Supports),
+        (egui::Key::P, egui::Modifiers::NONE) => Some(Command::ManualSupports),
+        (egui::Key::F, egui::Modifiers::NONE) => Some(Command::FrameSelection),
+        (egui::Key::Num1, egui::Modifiers::NONE) => Some(Command::ViewFront),
+        (egui::Key::Num3, egui::Modifiers::NONE) => Some(Command::ViewRight),
+        (egui::Key::Num7, egui::Modifiers::NONE) => Some(Command::ViewTop),
+        (egui::Key::Tab, egui::Modifiers::NONE) => Some(Command::CyclePanel(false)),
+        (egui::Key::Tab, m) if m == shift => Some(Command::CyclePanel(true)),
+        _ => None,
     }
 }
 
@@ -331,5 +449,87 @@ mod tests {
         assert_eq!(mode, ViewMode::Layers);
         assert!(mode.select(ViewMode::Model, true));
         assert_eq!(mode, ViewMode::Model);
+    }
+
+    #[test]
+    fn blender_hotkeys_route_without_legacy_conflicts() {
+        let none = egui::Modifiers::NONE;
+        for (key, modifiers, expected) in [
+            (egui::Key::G, none, Command::Move),
+            (egui::Key::R, none, Command::Rotate),
+            (egui::Key::S, none, Command::Scale),
+            (egui::Key::X, none, Command::Delete),
+            (egui::Key::Delete, none, Command::Delete),
+            (egui::Key::H, none, Command::HideSelected),
+            (egui::Key::H, egui::Modifiers::ALT, Command::UnhideAll),
+            (egui::Key::A, none, Command::SelectAll),
+            (egui::Key::A, egui::Modifiers::SHIFT, Command::AutoArrange),
+            (egui::Key::H, egui::Modifiers::CTRL, Command::Hollow),
+            (egui::Key::F, none, Command::FrameSelection),
+            (egui::Key::Num1, none, Command::ViewFront),
+            (egui::Key::Num3, none, Command::ViewRight),
+            (egui::Key::Num7, none, Command::ViewTop),
+            (egui::Key::Tab, none, Command::CyclePanel(false)),
+            (
+                egui::Key::Tab,
+                egui::Modifiers::SHIFT,
+                Command::CyclePanel(true),
+            ),
+        ] {
+            assert_eq!(
+                command_for_key(key, modifiers, true, WorkspaceTab::Prepare),
+                Some(expected),
+                "{key:?} {modifiers:?}"
+            );
+        }
+        assert_eq!(Command::Move.shortcut(), "G");
+        assert_eq!(Command::FitToPlate.shortcut(), "");
+        assert_eq!(Command::FrameSelection.shortcut(), "F");
+    }
+
+    #[test]
+    fn text_focus_blocks_single_keys_but_keeps_global_shortcuts() {
+        for key in [
+            egui::Key::G,
+            egui::Key::H,
+            egui::Key::A,
+            egui::Key::F,
+            egui::Key::Num1,
+            egui::Key::Tab,
+            egui::Key::X,
+        ] {
+            assert_eq!(
+                command_for_key(key, egui::Modifiers::NONE, false, WorkspaceTab::Prepare),
+                None,
+                "{key:?} must not fire while editing text"
+            );
+        }
+        assert_eq!(
+            command_for_key(
+                egui::Key::S,
+                egui::Modifiers::CTRL,
+                false,
+                WorkspaceTab::Prepare
+            ),
+            Some(Command::SaveProject)
+        );
+        assert_eq!(
+            command_for_key(
+                egui::Key::Space,
+                egui::Modifiers::CTRL,
+                false,
+                WorkspaceTab::Prepare
+            ),
+            Some(Command::OpenPalette)
+        );
+    }
+
+    #[test]
+    fn tab_cycles_tool_panels_in_both_directions() {
+        assert_eq!(WorkspaceTab::Prepare.cycled(false), WorkspaceTab::Preview);
+        assert_eq!(WorkspaceTab::Preview.cycled(false), WorkspaceTab::Print);
+        assert_eq!(WorkspaceTab::Print.cycled(false), WorkspaceTab::Prepare);
+        assert_eq!(WorkspaceTab::Prepare.cycled(true), WorkspaceTab::Print);
+        assert_eq!(WorkspaceTab::Print.cycled(true), WorkspaceTab::Preview);
     }
 }

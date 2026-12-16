@@ -7,7 +7,7 @@ pub fn paint(
     button_rect: egui::Rect,
     color: egui::Color32,
 ) {
-    let rect = egui::Rect::from_center_size(button_rect.center(), egui::vec2(20.0, 20.0));
+    let rect = egui::Rect::from_center_size(button_rect.center(), egui::vec2(22.0, 22.0));
     let stroke = egui::Stroke::new(1.6, color);
     match tool {
         ToolbarTool::Open => {
@@ -252,7 +252,7 @@ pub fn paint_workspace(
     button_rect: egui::Rect,
     color: egui::Color32,
 ) {
-    let rect = egui::Rect::from_center_size(button_rect.center(), egui::vec2(20.0, 20.0));
+    let rect = egui::Rect::from_center_size(button_rect.center(), egui::vec2(22.0, 22.0));
     let stroke = egui::Stroke::new(1.6, color);
     match tab {
         WorkspaceTab::Prepare => {
