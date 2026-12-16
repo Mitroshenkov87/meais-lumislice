@@ -5,6 +5,7 @@ use crate::i18n::{Language, Text};
 use crate::labels::{LabelFace, LabelMode, LabelOptions};
 use crate::layer_preview::LayerSelection;
 use crate::layer_tools::{LayerEditor, LayerTool, LayerView, ReferenceMode};
+use crate::measurement::{MeasurementKind, MeasurementValue};
 use crate::model_export::ModelExportResult;
 use crate::platform::{Platform, PlatformId, PlatformRevision, Platforms, SliceCompletion};
 use crate::print_settings::{LayerEdit, PrintSettings, ProjectPrintProfile, VariableLayerHeight};
@@ -31,6 +32,7 @@ use std::time::{Duration, Instant};
 enum Operation {
     Hollow,
     Analyze,
+    Collision,
     Thickness,
     Prepare,
     DrainManual,
@@ -81,6 +83,10 @@ enum WorkerResult {
     },
     Analyzed {
         report: lumislice_mesh_ops::MeshReport,
+    },
+    CollisionsChecked {
+        report: crate::collision::CollisionReport,
+        revision: u64,
     },
     ThicknessChecked {
         report: lumislice_mesh_ops::ThicknessReport,
@@ -199,6 +205,9 @@ pub struct LumisliceApp {
     thickness_threshold: f32,
     mesh_report: Option<lumislice_mesh_ops::MeshReport>,
     thickness_report: Option<lumislice_mesh_ops::ThicknessReport>,
+    collision_report: Option<crate::collision::CollisionReport>,
+    collision_highlights: Arc<crate::collision::CollisionHighlightMap>,
+    measurement: crate::measurement::Measurement,
     infill_density: f32,
     drain_center: [f32; 3],
     drain_direction: [f32; 3],
@@ -239,6 +248,7 @@ pub struct LumisliceApp {
     highlight_busy: bool,
     highlight_worker_rx: Option<Receiver<HighlightWorkerResult>>,
     orbit: viewport::Orbit,
+    view_settings: viewport::ViewSettings,
     splash_texture: Option<egui::TextureHandle>,
     splash_started: Instant,
     splash_duration: Duration,
@@ -470,6 +480,9 @@ impl LumisliceApp {
             thickness_threshold: 1.0,
             mesh_report: None,
             thickness_report: None,
+            collision_report: None,
+            collision_highlights: Arc::new(crate::collision::CollisionHighlightMap::new()),
+            measurement: crate::measurement::Measurement::default(),
             infill_density: 30.0,
             drain_center: [0.0, 0.0, 0.0],
             drain_direction: [1.0, 0.0, 0.0],
@@ -513,6 +526,7 @@ impl LumisliceApp {
             highlight_busy: false,
             highlight_worker_rx: None,
             orbit: viewport::Orbit::default(),
+            view_settings: preferences.viewport.clone(),
             splash_texture: branding::splash_texture(&cc.egui_ctx),
             splash_started: Instant::now(),
             splash_duration,
@@ -586,6 +600,7 @@ impl LumisliceApp {
             overhangs_enabled: self.overhangs_enabled,
             overhang_angle_degrees: self.overhang_angle_degrees,
             slice_active_only: self.slice_scope == SliceScope::Active,
+            viewport: self.view_settings.clone(),
         }
     }
 
@@ -891,6 +906,9 @@ impl LumisliceApp {
         self.out_of_bounds = self
             .scene
             .out_of_bounds_model_ids(self.machine_profile().build_volume_mm());
+        self.collision_report = None;
+        self.collision_highlights = Arc::new(crate::collision::CollisionHighlightMap::new());
+        self.measurement.clear();
         self.invalidate_highlights();
     }
 
@@ -1359,6 +1377,7 @@ impl LumisliceApp {
             Command::Supports => self.start_support_generation(ctx),
             Command::ManualSupports => {
                 self.manual_supports = !self.manual_supports;
+                self.measurement.set_kind(None);
                 self.selected_support = None;
                 self.two_point_start = None;
                 self.view_mode = ViewMode::Model;
@@ -1752,6 +1771,26 @@ impl LumisliceApp {
         self.worker_rx = Some(receiver);
         self.busy = Some(Operation::Slice);
         self.slice_progress = Some((0, 0));
+        self.status = self.t(Text::Working).to_owned();
+        self.status_is_error = false;
+    }
+
+    fn start_collision_detection(&mut self, ctx: &egui::Context) {
+        if self.busy.is_some() || self.scene.models().len() < 2 {
+            return;
+        }
+        let models = self.scene.models().to_vec();
+        let revision = self.revision;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let report = crate::collision::detect_collisions(&models);
+            let _ = sender.send(WorkerResult::CollisionsChecked { report, revision });
+            ctx.request_repaint();
+        });
+        self.worker_rx = Some(receiver);
+        self.busy = Some(Operation::Collision);
+        self.slice_progress = None;
         self.status = self.t(Text::Working).to_owned();
         self.status_is_error = false;
     }
@@ -2257,6 +2296,21 @@ impl LumisliceApp {
                 self.status = self.t(Text::AnalysisDone).to_owned();
                 self.status_is_error = false;
                 self.mesh_report = Some(report);
+            }
+            WorkerResult::CollisionsChecked { report, revision } => {
+                if revision == self.revision {
+                    self.status = format!(
+                        "{}: {}",
+                        self.t(Text::CollisionDetectionDone),
+                        report.pairs.len()
+                    );
+                    self.status_is_error = false;
+                    self.collision_highlights = Arc::new(report.highlights.clone());
+                    self.collision_report = Some(report);
+                } else {
+                    self.status = self.t(Text::Ready).to_owned();
+                    self.status_is_error = false;
+                }
             }
             WorkerResult::ThicknessChecked { report } => {
                 self.status = format!(
@@ -3103,6 +3157,22 @@ impl LumisliceApp {
             false,
             None,
             |ui| self.print_settings_controls(ui),
+        );
+        layout::section(
+            ui,
+            "view-tools-section",
+            self.t(Text::ViewTools),
+            false,
+            None,
+            |ui| self.view_tools_controls(ui, ctx),
+        );
+        layout::section(
+            ui,
+            "viewport-settings-section",
+            self.t(Text::ViewportPersonalization),
+            false,
+            None,
+            |ui| self.viewport_settings_controls(ui),
         );
         layout::section(
             ui,
@@ -5332,6 +5402,246 @@ impl LumisliceApp {
         }
     }
 
+    fn view_tools_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if theme::secondary_button(
+            ui,
+            self.t(Text::DetectCollisions),
+            self.busy.is_none() && self.scene.models().len() >= 2,
+            Some(egui::vec2(ui.available_width(), 26.0)),
+        )
+        .on_hover_text(self.t(Text::DetectCollisionsHint))
+        .clicked()
+        {
+            self.start_collision_detection(ctx);
+        }
+        if let Some(report) = &self.collision_report {
+            ui.label(format!(
+                "{}: {}",
+                self.t(Text::CollisionPairs),
+                report.pairs.len()
+            ));
+            if report.pairs.is_empty() {
+                ui.label(RichText::new(self.t(Text::NoCollisions)).color(theme::MUTED));
+            }
+            for pair in report.pairs.iter().take(30) {
+                let name = |id| {
+                    self.scene
+                        .model(id)
+                        .map_or_else(|| "—".into(), |model| model.name.clone())
+                };
+                let kind = match pair.kind {
+                    crate::collision::CollisionKind::Surface => Text::SurfaceIntersection,
+                    crate::collision::CollisionKind::Containment => Text::Containment,
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "{} ↔ {} · {}",
+                        name(pair.first),
+                        name(pair.second),
+                        self.t(kind)
+                    ))
+                    .color(theme::TEXT),
+                );
+                if pair.kind == crate::collision::CollisionKind::Surface {
+                    ui.label(
+                        RichText::new(format!(
+                            "{}: {}",
+                            self.t(Text::IntersectingTrianglePairs),
+                            pair.triangle_pairs
+                        ))
+                        .color(theme::MUTED)
+                        .small(),
+                    );
+                } else if let Some(contained) = pair.contained {
+                    ui.label(
+                        RichText::new(format!(
+                            "{}: {}",
+                            self.t(Text::ContainedModel),
+                            name(contained)
+                        ))
+                        .color(theme::MUTED)
+                        .small(),
+                    );
+                }
+            }
+        }
+        ui.separator();
+        let previous_kind = self.measurement.kind();
+        let mut kind = previous_kind;
+        layout::property_grid(ui, "measurement-grid", |ui| {
+            ui.label(self.t(Text::Measurement));
+            layout::property_cell(ui, |ui| {
+                egui::ComboBox::from_id_salt("measurement-kind")
+                    .selected_text(measurement_kind_text(kind, self.language))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut kind, None, self.t(Text::MeasurementOff));
+                        for value in MeasurementKind::ALL {
+                            ui.selectable_value(
+                                &mut kind,
+                                Some(value),
+                                measurement_kind_text(Some(value), self.language),
+                            );
+                        }
+                    });
+            });
+            ui.end_row();
+        });
+        if kind != previous_kind {
+            self.measurement.set_kind(kind);
+            if kind.is_some() {
+                self.manual_supports = false;
+                self.selected_support = None;
+            }
+        }
+        if let Some(kind) = self.measurement.kind() {
+            ui.label(
+                RichText::new(match kind {
+                    MeasurementKind::PointPoint => self.t(Text::PointPointHint),
+                    MeasurementKind::PointPlane => self.t(Text::PointPlaneHint),
+                    MeasurementKind::PlanePlane => self.t(Text::PlanePlaneHint),
+                })
+                .color(theme::MUTED)
+                .small(),
+            );
+            ui.label(format!(
+                "{}: {}/2",
+                self.t(Text::PickedPoints),
+                self.measurement.samples().len()
+            ));
+            if let Some(result) = self.measurement.result() {
+                match result.value {
+                    MeasurementValue::PointPoint { distance_mm, delta } => {
+                        ui.label(format!("{}: {distance_mm:.3} mm", self.t(Text::Distance)));
+                        ui.label(
+                            RichText::new(format!(
+                                "ΔX {:.3} · ΔY {:.3} · ΔZ {:.3} mm",
+                                delta[0], delta[1], delta[2]
+                            ))
+                            .color(theme::MUTED),
+                        );
+                    }
+                    MeasurementValue::PointPlane {
+                        distance_mm,
+                        projected,
+                    } => {
+                        ui.label(format!("{}: {distance_mm:.3} mm", self.t(Text::Distance)));
+                        ui.label(
+                            RichText::new(format!(
+                                "{}: [{:.3}, {:.3}, {:.3}]",
+                                self.t(Text::ProjectedPoint),
+                                projected[0],
+                                projected[1],
+                                projected[2]
+                            ))
+                            .color(theme::MUTED),
+                        );
+                    }
+                    MeasurementValue::PlanePlane {
+                        angle_degrees,
+                        distance_mm,
+                    } => {
+                        ui.label(format!("{}: {angle_degrees:.2}°", self.t(Text::PlaneAngle)));
+                        if let Some(distance) = distance_mm {
+                            ui.label(format!("{}: {distance:.3} mm", self.t(Text::Distance)));
+                        } else {
+                            ui.label(
+                                RichText::new(self.t(Text::PlanesNotParallel)).color(theme::MUTED),
+                            );
+                        }
+                    }
+                }
+            }
+            if theme::secondary_button(
+                ui,
+                self.t(Text::ClearMeasurement),
+                !self.measurement.samples().is_empty(),
+                Some(egui::vec2(ui.available_width(), 24.0)),
+            )
+            .clicked()
+            {
+                self.measurement.clear();
+            }
+        }
+    }
+
+    fn viewport_settings_controls(&mut self, ui: &mut egui::Ui) {
+        layout::property_grid(ui, "viewport-colors-grid", |ui| {
+            viewport_color_row(
+                ui,
+                self.t(Text::BackgroundColor),
+                &mut self.view_settings.background_color,
+            );
+            viewport_color_row(
+                ui,
+                self.t(Text::PlatformColor),
+                &mut self.view_settings.platform_color,
+            );
+            viewport_color_row(
+                ui,
+                self.t(Text::GridColor),
+                &mut self.view_settings.grid_color,
+            );
+            viewport_color_row(
+                ui,
+                self.t(Text::ModelColor),
+                &mut self.view_settings.model_color,
+            );
+        });
+        layout::property_grid(ui, "viewport-lighting-grid", |ui| {
+            ui.label(self.t(Text::ShowGrid));
+            layout::property_cell(ui, |ui| {
+                ui.checkbox(&mut self.view_settings.show_grid, "");
+            });
+            ui.end_row();
+            ui.label(self.t(Text::GridSpacing));
+            layout::property_cell(ui, |ui| {
+                ui.add_enabled(
+                    self.view_settings.show_grid,
+                    egui::DragValue::new(&mut self.view_settings.grid_spacing_mm)
+                        .range(0.5..=100.0)
+                        .speed(0.5)
+                        .fixed_decimals(1),
+                );
+            });
+            ui.end_row();
+            ui.label(self.t(Text::LightingDirection));
+            layout::property_cell(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (axis, value) in self.view_settings.light_direction.iter_mut().enumerate() {
+                        ui.label(["X", "Y", "Z"][axis]);
+                        ui.add(
+                            egui::DragValue::new(value)
+                                .range(-1.0..=1.0)
+                                .speed(0.05)
+                                .fixed_decimals(2),
+                        );
+                    }
+                });
+            });
+            ui.end_row();
+            ui.label(self.t(Text::LightingIntensity));
+            layout::property_cell(ui, |ui| {
+                ui.add(
+                    egui::Slider::new(&mut self.view_settings.light_intensity, 0.05..=2.0)
+                        .fixed_decimals(2),
+                );
+            });
+            ui.end_row();
+        });
+        self.view_settings = self.view_settings.clone().sanitized();
+        if theme::secondary_button(
+            ui,
+            self.t(Text::ResetViewportSettings),
+            true,
+            Some(egui::vec2(ui.available_width(), 24.0)),
+        )
+        .on_hover_text(self.t(Text::ResetViewportSettingsHint))
+        .clicked()
+        {
+            self.view_settings = viewport::ViewSettings::default();
+        }
+    }
+
     fn overhang_controls(&mut self, ui: &mut egui::Ui) {
         let show_overhangs = self.t(Text::ShowOverhangs);
         if ui
@@ -6671,6 +6981,24 @@ impl LumisliceApp {
     }
 }
 
+fn measurement_kind_text(kind: Option<MeasurementKind>, language: Language) -> &'static str {
+    let text = match kind {
+        None => Text::MeasurementOff,
+        Some(MeasurementKind::PointPoint) => Text::PointPoint,
+        Some(MeasurementKind::PointPlane) => Text::PointPlane,
+        Some(MeasurementKind::PlanePlane) => Text::PlanePlane,
+    };
+    text.get(language)
+}
+
+fn viewport_color_row(ui: &mut egui::Ui, label: &str, color: &mut [u8; 3]) {
+    ui.label(label);
+    layout::property_cell(ui, |ui| {
+        ui.color_edit_button_srgb(color);
+    });
+    ui.end_row();
+}
+
 impl eframe::App for LumisliceApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_worker();
@@ -6692,6 +7020,7 @@ impl eframe::App for LumisliceApp {
             ui.horizontal(|ui| {
                 let hint = match self.view_mode {
                     ViewMode::Model if self.manual_supports => Text::ManualViewportHint,
+                    ViewMode::Model if self.measurement.active() => Text::MeasurementViewportHint,
                     ViewMode::Model => Text::ViewportHint,
                     ViewMode::Layers => Text::LayerEditHint,
                 };
@@ -6753,6 +7082,11 @@ impl eframe::App for LumisliceApp {
                         self.manual_supports,
                         self.support_authoring,
                         self.selected_support,
+                        viewport::ViewportOptions {
+                            collision_highlights: &self.collision_highlights,
+                            measurement: &self.measurement,
+                            settings: &self.view_settings,
+                        },
                     );
                     if self.busy.is_some() {
                         event.transform = None;
@@ -6764,6 +7098,9 @@ impl eframe::App for LumisliceApp {
                     }
                     if let Some(selection) = event.support_selected {
                         self.selected_support = Some(selection);
+                    }
+                    if let Some(hit) = event.measurement_hit {
+                        self.measurement.push(hit);
                     }
                     if let Some(selection) = event.selected {
                         if selection.keep_selection {

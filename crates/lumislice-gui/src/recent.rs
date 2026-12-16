@@ -59,6 +59,7 @@ pub struct Preferences {
     pub overhangs_enabled: bool,
     pub overhang_angle_degrees: f32,
     pub slice_active_only: bool,
+    pub viewport: crate::viewport::ViewSettings,
 }
 
 impl Default for Preferences {
@@ -79,6 +80,7 @@ impl Default for Preferences {
             overhangs_enabled: true,
             overhang_angle_degrees: 45.0,
             slice_active_only: false,
+            viewport: crate::viewport::ViewSettings::default(),
         }
     }
 }
@@ -125,6 +127,7 @@ pub fn load_preferences(config_dir: &Path) -> Preferences {
     if preferences.support_parameters.validate().is_err() {
         preferences.support_parameters = lumislice_supports::SupportProfile::default();
     }
+    preferences.viewport = preferences.viewport.sanitized();
     preferences
 }
 
@@ -279,6 +282,16 @@ mod tests {
             overhangs_enabled: false,
             overhang_angle_degrees: 55.0,
             slice_active_only: true,
+            viewport: crate::viewport::ViewSettings {
+                background_color: [1, 2, 3],
+                platform_color: [4, 5, 6],
+                grid_color: [7, 8, 9],
+                model_color: [10, 11, 12],
+                show_grid: false,
+                grid_spacing_mm: 17.5,
+                light_direction: [0.2, -0.4, 0.8],
+                light_intensity: 1.35,
+            },
         };
         save_preferences(&dir, &preferences).unwrap();
         assert_eq!(load_preferences(&dir), preferences);
@@ -289,6 +302,39 @@ mod tests {
         assert!(restored.panels.advanced_open);
         assert_eq!(restored.print_settings.unwrap().exposure_s, 4.25);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn viewport_preferences_round_trip_reset_and_sanitize() {
+        let dir = tempfile::tempdir().unwrap();
+        let defaults = crate::viewport::ViewSettings::default();
+        assert_eq!(load_preferences(dir.path()).viewport, defaults);
+        let mut preferences = Preferences::default();
+        preferences.viewport = crate::viewport::ViewSettings {
+            background_color: [9, 8, 7],
+            platform_color: [6, 5, 4],
+            grid_color: [3, 2, 1],
+            model_color: [20, 40, 60],
+            show_grid: false,
+            grid_spacing_mm: 12.5,
+            light_direction: [0.0, 3.0, 4.0],
+            light_intensity: 1.4,
+        };
+        save_preferences(dir.path(), &preferences).unwrap();
+        assert_eq!(load_preferences(dir.path()).viewport, preferences.viewport);
+
+        preferences.viewport.grid_spacing_mm = f32::NAN;
+        preferences.viewport.light_direction = [0.0; 3];
+        preferences.viewport.light_intensity = 100.0;
+        save_preferences(dir.path(), &preferences).unwrap();
+        let restored = load_preferences(dir.path()).viewport;
+        assert_eq!(restored.grid_spacing_mm, 10.0);
+        assert_eq!(restored.light_direction, defaults.light_direction);
+        assert_eq!(restored.light_intensity, 2.0);
+
+        preferences.viewport = defaults.clone();
+        save_preferences(dir.path(), &preferences).unwrap();
+        assert_eq!(load_preferences(dir.path()).viewport, defaults);
     }
 
     #[test]

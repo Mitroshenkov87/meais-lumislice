@@ -1,4 +1,6 @@
 use crate::analysis::{FaceHighlight, HighlightMap};
+use crate::collision::CollisionHighlightMap;
+use crate::measurement::{Measurement, MeasurementValue, SurfaceSample};
 use crate::scene::{ModelId, Scene, SceneModel, SceneSupport, SupportId, SupportOrigin, Transform};
 use crate::theme;
 use eframe::egui::{self, PaintCallbackInfo};
@@ -26,6 +28,60 @@ impl Default for Orbit {
             pan: [0.0; 3],
         }
     }
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(default)]
+pub struct ViewSettings {
+    pub background_color: [u8; 3],
+    pub platform_color: [u8; 3],
+    pub grid_color: [u8; 3],
+    pub model_color: [u8; 3],
+    pub show_grid: bool,
+    pub grid_spacing_mm: f32,
+    pub light_direction: [f32; 3],
+    pub light_intensity: f32,
+}
+
+impl Default for ViewSettings {
+    fn default() -> Self {
+        Self {
+            background_color: [0x1A, 0x0F, 0x22],
+            platform_color: [0x1A, 0x09, 0x21],
+            grid_color: [0x4D, 0x21, 0x57],
+            model_color: [0x7A, 0x45, 0xA8],
+            show_grid: true,
+            grid_spacing_mm: 10.0,
+            light_direction: [0.35, 0.55, 0.9],
+            light_intensity: 1.0,
+        }
+    }
+}
+
+impl ViewSettings {
+    pub fn sanitized(mut self) -> Self {
+        if !self.grid_spacing_mm.is_finite() {
+            self.grid_spacing_mm = 10.0;
+        }
+        self.grid_spacing_mm = self.grid_spacing_mm.clamp(0.5, 100.0);
+        if !self.light_intensity.is_finite() {
+            self.light_intensity = 1.0;
+        }
+        self.light_intensity = self.light_intensity.clamp(0.05, 2.0);
+        if !self.light_direction.iter().all(|value| value.is_finite())
+            || dot(self.light_direction, self.light_direction) <= 1.0e-12
+        {
+            self.light_direction = Self::default().light_direction;
+        }
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ViewportOptions<'a> {
+    pub collision_highlights: &'a Arc<CollisionHighlightMap>,
+    pub measurement: &'a Measurement,
+    pub settings: &'a ViewSettings,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,6 +138,7 @@ pub struct ViewportEvent {
     pub support_removed: Option<SupportSelection>,
     pub support_moved: Option<SupportSurfaceEdit>,
     pub support_selected: Option<SupportSelection>,
+    pub measurement_hit: Option<SurfaceSample>,
 }
 
 impl Default for ViewportEvent {
@@ -96,6 +153,7 @@ impl Default for ViewportEvent {
             support_removed: None,
             support_moved: None,
             support_selected: None,
+            measurement_hit: None,
         }
     }
 }
@@ -149,6 +207,7 @@ struct ViewportResources {
     pipeline: wgpu::RenderPipeline,
     camera_bind_group: wgpu::BindGroup,
     camera_buffer: wgpu::Buffer,
+    lighting_buffer: wgpu::Buffer,
 }
 
 struct FrameGeometry {
@@ -167,16 +226,28 @@ pub fn initialize(cc: &eframe::CreationContext<'_>) {
     });
     let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Lumislice camera layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: NonZeroU64::new(64),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(64),
+                },
+                count: None,
             },
-            count: None,
-        }],
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(16),
+                },
+                count: None,
+            },
+        ],
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Lumislice viewport layout"),
@@ -225,13 +296,24 @@ pub fn initialize(cc: &eframe::CreationContext<'_>) {
         contents: bytemuck::cast_slice(&[0.0_f32; 16]),
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     });
+    let lighting_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Lumislice lighting"),
+        contents: bytemuck::cast_slice(&[0.0_f32; 4]),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
     let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Lumislice camera bind group"),
         layout: &camera_layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: camera_buffer.as_entire_binding(),
-        }],
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: lighting_buffer.as_entire_binding(),
+            },
+        ],
     });
     render_state
         .renderer
@@ -241,6 +323,7 @@ pub fn initialize(cc: &eframe::CreationContext<'_>) {
             pipeline,
             camera_bind_group,
             camera_buffer,
+            lighting_buffer,
         });
 }
 
@@ -274,8 +357,10 @@ pub fn show(
     manual_supports: bool,
     authoring_mode: SupportAuthoringMode,
     selected_support: Option<SupportSelection>,
+    options: ViewportOptions<'_>,
 ) -> ViewportEvent {
     let geometry = ViewGeometry::from(machine);
+    let measuring = options.measurement.active();
     let available = ui.available_size().max(egui::vec2(240.0, 240.0));
     let (rect, response) = ui.allocate_exact_size(available, egui::Sense::click_and_drag());
     let aspect = rect.width() / rect.height().max(1.0);
@@ -320,7 +405,12 @@ pub fn show(
         let over_selected = pointer
             .and_then(|position| pick_model(scene.models(), &camera, rect, position))
             .is_some_and(|id| scene.is_selected(id));
-        if !manual_supports && modifiers.ctrl && over_selected && scroll.abs() > f32::EPSILON {
+        if !manual_supports
+            && !measuring
+            && modifiers.ctrl
+            && over_selected
+            && scroll.abs() > f32::EPSILON
+        {
             if let Some(model) = scene.selected_model() {
                 let mut transform = model.transform;
                 transform.scale_percent =
@@ -346,8 +436,12 @@ pub fn show(
         .hover_pos()
         .and_then(|position| pick_model(scene.models(), &camera, rect, position))
         .is_some_and(|id| scene.is_selected(id));
-    let show_gizmo =
-        should_show_gizmo(manual_supports, pointer_over_selected, state.drag.is_some());
+    let show_gizmo = should_show_gizmo(
+        manual_supports,
+        measuring,
+        pointer_over_selected,
+        state.drag.is_some(),
+    );
     let gizmo = show_gizmo
         .then(|| GizmoGeometry::new(scene, &camera, rect, mode, modifiers.shift))
         .flatten();
@@ -436,6 +530,16 @@ pub fn show(
                 }
             }
         }
+    } else if measuring {
+        if response.clicked() {
+            event.measurement_hit = response
+                .interact_pointer_pos()
+                .and_then(|position| pick_surface(scene.models(), &camera, rect, position))
+                .map(|hit| SurfaceSample {
+                    position: hit.position,
+                    normal: hit.normal,
+                });
+        }
     } else {
         if response.drag_started_by(egui::PointerButton::Primary) {
             if let Some(position) = response.interact_pointer_pos() {
@@ -477,7 +581,8 @@ pub fn show(
         }
     }
 
-    ui.painter().rect_filled(rect, 10.0, theme::VIEWPORT);
+    ui.painter()
+        .rect_filled(rect, 10.0, color32(options.settings.background_color));
     ui.painter().add(egui_wgpu::Callback::new_paint_callback(
         rect,
         ViewportCallback {
@@ -489,6 +594,8 @@ pub fn show(
             build_height_mm: geometry.build_height_mm,
             out_of_bounds: out_of_bounds.to_vec(),
             highlights: Arc::clone(highlights),
+            collision_highlights: Arc::clone(options.collision_highlights),
+            settings: options.settings.clone(),
             orbit: *orbit,
             aspect,
             // Support columns are shown whenever they exist; the editable markers
@@ -507,6 +614,7 @@ pub fn show(
             event.support_selected.or(selected_support),
         );
     }
+    paint_measurement(ui.painter(), &camera, rect, options.measurement);
     event
 }
 
@@ -519,6 +627,8 @@ struct ViewportCallback {
     build_height_mm: f32,
     out_of_bounds: Vec<ModelId>,
     highlights: Arc<HighlightMap>,
+    collision_highlights: Arc<CollisionHighlightMap>,
+    settings: ViewSettings,
     orbit: Orbit,
     aspect: f32,
     show_supports: bool,
@@ -547,6 +657,11 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 0,
                 bytemuck::cast_slice(&camera.view_projection),
             );
+            queue.write_buffer(
+                &viewport.lighting_buffer,
+                0,
+                bytemuck::cast_slice(&lighting_uniform(&self.settings)),
+            );
         }
         let vertices = build_vertices(
             self.plate,
@@ -556,6 +671,8 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             self.active,
             &self.out_of_bounds,
             &self.highlights,
+            &self.collision_highlights,
+            &self.settings,
             &camera,
             self.show_supports,
             self.selected_support,
@@ -754,6 +871,7 @@ fn paint_support_markers(
 struct SurfaceHit {
     model_id: ModelId,
     position: [f32; 3],
+    normal: [f32; 3],
 }
 
 fn pick_surface(
@@ -774,6 +892,10 @@ fn pick_surface(
                         SurfaceHit {
                             model_id: model.id,
                             position: add(camera.eye, scale(direction, distance)),
+                            normal: normalize(cross(
+                                sub(triangle[1], triangle[0]),
+                                sub(triangle[2], triangle[0]),
+                            )),
                         },
                     )
                 })
@@ -926,8 +1048,13 @@ impl GizmoGeometry {
     }
 }
 
-fn should_show_gizmo(manual_supports: bool, pointer_over_selected: bool, dragging: bool) -> bool {
-    !manual_supports && (pointer_over_selected || dragging)
+fn should_show_gizmo(
+    manual_supports: bool,
+    measuring: bool,
+    pointer_over_selected: bool,
+    dragging: bool,
+) -> bool {
+    !manual_supports && !measuring && (pointer_over_selected || dragging)
 }
 
 fn paint_gizmo(painter: &egui::Painter, gizmo: &GizmoGeometry, mode: GizmoMode, shift: bool) {
@@ -1240,39 +1367,130 @@ fn ray_aabb(origin: [f32; 3], direction: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -
     (far >= 0.0).then_some(near.max(0.0))
 }
 
-fn push_build_volume(vertices: &mut Vec<Vertex>, plate: [f32; 2], height: f32) {
+fn color32(color: [u8; 3]) -> egui::Color32 {
+    egui::Color32::from_rgb(color[0], color[1], color[2])
+}
+
+fn linear_color(color: [u8; 3]) -> [f32; 4] {
+    [
+        f32::from(color[0]) / 255.0,
+        f32::from(color[1]) / 255.0,
+        f32::from(color[2]) / 255.0,
+        1.0,
+    ]
+}
+
+fn lighten(color: [f32; 4]) -> [f32; 4] {
+    [
+        color[0] + (1.0 - color[0]) * 0.35,
+        color[1] + (1.0 - color[1]) * 0.35,
+        color[2] + (1.0 - color[2]) * 0.35,
+        color[3],
+    ]
+}
+
+fn lighting_uniform(settings: &ViewSettings) -> [f32; 4] {
+    let settings = settings.clone().sanitized();
+    let direction = normalize(settings.light_direction);
+    [
+        direction[0],
+        direction[1],
+        direction[2],
+        settings.light_intensity,
+    ]
+}
+
+fn paint_measurement(
+    painter: &egui::Painter,
+    camera: &Camera,
+    rect: egui::Rect,
+    measurement: &Measurement,
+) {
+    for sample in measurement.samples() {
+        if let Some(position) = camera.project(rect, sample.position) {
+            painter.circle_filled(position, 4.0, theme::GOLD);
+            painter.circle_stroke(position, 7.0, egui::Stroke::new(1.0, theme::TEXT));
+        }
+    }
+    let Some(result) = measurement.result() else {
+        return;
+    };
+    let label = match result.value {
+        MeasurementValue::PointPoint { distance_mm, .. }
+        | MeasurementValue::PointPlane { distance_mm, .. } => format!("{distance_mm:.3} mm"),
+        MeasurementValue::PlanePlane {
+            angle_degrees,
+            distance_mm,
+        } => distance_mm.map_or_else(
+            || format!("{angle_degrees:.2}°"),
+            |distance| format!("{angle_degrees:.2}° · {distance:.3} mm"),
+        ),
+    };
+    let label_position = result
+        .ruler
+        .and_then(|(start, end)| {
+            let start = camera.project(rect, start)?;
+            let end = camera.project(rect, end)?;
+            painter.line_segment([start, end], egui::Stroke::new(2.0, theme::GOLD));
+            Some((start + end.to_vec2()) * 0.5)
+        })
+        .or_else(|| {
+            measurement
+                .samples()
+                .last()
+                .and_then(|sample| camera.project(rect, sample.position))
+        });
+    if let Some(position) = label_position {
+        painter.text(
+            position + egui::vec2(0.0, -10.0),
+            egui::Align2::CENTER_BOTTOM,
+            label,
+            egui::FontId::proportional(12.0),
+            theme::GOLD,
+        );
+    }
+}
+
+fn push_build_volume(
+    vertices: &mut Vec<Vertex>,
+    plate: [f32; 2],
+    height: f32,
+    settings: &ViewSettings,
+) {
     push_quad(
         vertices,
         [0.0, 0.0, -0.08],
         [plate[0], 0.0, -0.08],
         [plate[0], plate[1], -0.08],
         [0.0, plate[1], -0.08],
-        [0.10, 0.035, 0.13, 1.0],
+        linear_color(settings.platform_color),
     );
     let line_width = plate[0].max(plate[1]) / 900.0;
-    let grid_color = [0.30, 0.13, 0.34, 1.0];
-    for index in 1..=(plate[0] / 10.0).ceil() as u32 {
-        let x = index as f32 * 10.0;
-        if x < plate[0] {
-            push_world_line(
-                vertices,
-                [x, 0.0, -0.03],
-                [x, plate[1], -0.03],
-                line_width,
-                grid_color,
-            );
+    let grid_color = linear_color(settings.grid_color);
+    if settings.show_grid {
+        for index in 1..=(plate[0] / settings.grid_spacing_mm).ceil() as u32 {
+            let x = index as f32 * settings.grid_spacing_mm;
+            if x < plate[0] {
+                push_world_line(
+                    vertices,
+                    [x, 0.0, -0.03],
+                    [x, plate[1], -0.03],
+                    line_width,
+                    grid_color,
+                );
+            }
         }
-    }
-    for index in 1..=(plate[1] / 10.0).ceil() as u32 {
-        let y = index as f32 * 10.0;
-        if y < plate[1] {
-            push_world_line(
-                vertices,
-                [0.0, y, -0.02],
-                [plate[0], y, -0.02],
-                line_width,
-                grid_color,
-            );
+        for index in 1..=(plate[1] / settings.grid_spacing_mm).ceil() as u32 {
+            let y = index as f32 * settings.grid_spacing_mm;
+            if y < plate[1] {
+                push_world_line(
+                    vertices,
+                    [0.0, y, -0.02],
+                    [plate[0], y, -0.02],
+                    line_width,
+                    grid_color,
+                );
+            }
         }
     }
     let bottom = [
@@ -1371,29 +1589,39 @@ fn build_vertices(
     active: Option<ModelId>,
     out_of_bounds: &[ModelId],
     highlights: &HighlightMap,
+    collision_highlights: &CollisionHighlightMap,
+    settings: &ViewSettings,
     camera: &Camera,
     show_supports: bool,
     selected_support: Option<SupportSelection>,
     support_profile: SupportProfile,
 ) -> Vec<Vertex> {
     let mut vertices = Vec::new();
-    push_build_volume(&mut vertices, plate, build_height_mm);
+    push_build_volume(&mut vertices, plate, build_height_mm, settings);
     let mut triangles = Vec::new();
     for model in models {
         let outside = out_of_bounds.contains(&model.id);
+        let model_color = linear_color(settings.model_color);
         let base_color = if outside {
             [0.95, 0.08, 0.12, 1.0]
         } else if active == Some(model.id) {
-            [0.78, 0.61, 0.88, 1.0]
+            lighten(model_color)
         } else if selected.contains(&model.id) {
             [0.64, 0.42, 0.82, 1.0]
         } else {
-            [0.48, 0.27, 0.66, 1.0]
+            model_color
         };
         let world_mesh = model.world_mesh();
         for (index, triangle) in world_mesh.tris.iter().enumerate() {
+            let colliding = collision_highlights
+                .get(&model.id)
+                .and_then(|faces| faces.get(index))
+                .copied()
+                .unwrap_or(false);
             let color = if outside {
                 base_color
+            } else if colliding {
+                [1.0, 0.12, 0.48, 1.0]
             } else {
                 match highlights
                     .get(&model.id)
@@ -1829,10 +2057,179 @@ mod tests {
 
     #[test]
     fn gizmo_is_hidden_until_model_hover_or_drag() {
-        assert!(!should_show_gizmo(false, false, false));
-        assert!(should_show_gizmo(false, true, false));
-        assert!(should_show_gizmo(false, false, true));
-        assert!(!should_show_gizmo(true, true, true));
+        assert!(!should_show_gizmo(false, false, false, false));
+        assert!(should_show_gizmo(false, false, true, false));
+        assert!(should_show_gizmo(false, false, false, true));
+        assert!(!should_show_gizmo(true, false, true, true));
+        assert!(!should_show_gizmo(false, true, true, true));
+    }
+
+    #[test]
+    fn projection_picking_and_plane_coordinates_round_trip() {
+        let camera = Camera::new([100.0, 80.0], 100.0, &[], Orbit::default(), 800.0 / 600.0);
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(800.0, 600.0));
+        let world = [48.0, 37.0, 12.0];
+        let screen = camera.project(rect, world).unwrap();
+        let direction = camera.ray(rect, screen, 800.0 / 600.0);
+        let distance = dot(sub(world, camera.eye), direction);
+        let reconstructed = add(camera.eye, scale(direction, distance));
+        for axis in 0..3 {
+            assert!((reconstructed[axis] - world[axis]).abs() < 0.001);
+        }
+        let plane_hit = ray_plane(&camera, rect, screen, camera.forward, world).unwrap();
+        for axis in 0..3 {
+            assert!((plane_hit[axis] - world[axis]).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn surface_picking_returns_world_position_and_face_normal() {
+        let mesh = Arc::new(lumislice_slice::Mesh {
+            tris: vec![[[40.0, 40.0, 0.0], [60.0, 40.0, 0.0], [50.0, 60.0, 0.0]]],
+        });
+        let model = SceneModel {
+            id: 7,
+            name: "Triangle".into(),
+            source: None,
+            label_base_mesh: Arc::clone(&mesh),
+            mesh,
+            labels: Vec::new(),
+            transform: Transform {
+                position: [50.0, 50.0, 0.0],
+                ..Transform::default()
+            },
+            supports: Vec::new(),
+        };
+        let models = [model];
+        let camera = Camera::new([100.0, 80.0], 100.0, &models, Orbit::default(), 4.0 / 3.0);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let centroid = [50.0, 140.0 / 3.0, 0.0];
+        let screen = camera.project(rect, centroid).unwrap();
+        let hit = pick_surface(&models, &camera, rect, screen).unwrap();
+        assert_eq!(hit.model_id, 7);
+        for axis in 0..3 {
+            assert!((hit.position[axis] - centroid[axis]).abs() < 0.001);
+            assert!((hit.normal[axis] - [0.0, 0.0, 1.0][axis]).abs() < 0.0001);
+        }
+    }
+
+    #[test]
+    fn build_volume_vertices_follow_grid_color_spacing_and_visibility() {
+        let mut settings = ViewSettings::default();
+        settings.grid_color = [12, 34, 56];
+        settings.grid_spacing_mm = 10.0;
+        let mut visible = Vec::new();
+        push_build_volume(&mut visible, [40.0, 30.0], 50.0, &settings);
+        let grid_color = linear_color(settings.grid_color);
+        let grid_vertices = visible
+            .iter()
+            .filter(|vertex| vertex.color == grid_color)
+            .count();
+        assert!(grid_vertices > 0);
+        assert!(visible[..6]
+            .iter()
+            .all(|vertex| vertex.color == linear_color(settings.platform_color)));
+
+        settings.show_grid = false;
+        let mut hidden = Vec::new();
+        push_build_volume(&mut hidden, [40.0, 30.0], 50.0, &settings);
+        assert!(!hidden.iter().any(|vertex| vertex.color == grid_color));
+        assert!(hidden.len() < visible.len());
+
+        settings.show_grid = true;
+        settings.grid_spacing_mm = 20.0;
+        let mut wider = Vec::new();
+        push_build_volume(&mut wider, [40.0, 30.0], 50.0, &settings);
+        let wider_grid_vertices = wider
+            .iter()
+            .filter(|vertex| vertex.color == grid_color)
+            .count();
+        assert!(wider_grid_vertices < grid_vertices);
+    }
+
+    #[test]
+    fn model_vertices_use_custom_color_and_collision_highlight() {
+        let mesh = Arc::new(lumislice_slice::Mesh {
+            tris: vec![[[40.0, 40.0, 0.0], [60.0, 40.0, 0.0], [50.0, 60.0, 10.0]]],
+        });
+        let model = SceneModel {
+            id: 3,
+            name: "Triangle".into(),
+            source: None,
+            label_base_mesh: Arc::clone(&mesh),
+            mesh,
+            labels: Vec::new(),
+            transform: Transform::default(),
+            supports: Vec::new(),
+        };
+        let models = [model];
+        let camera = Camera::new([100.0, 80.0], 100.0, &models, Orbit::default(), 1.0);
+        let settings = ViewSettings {
+            model_color: [10, 20, 30],
+            ..ViewSettings::default()
+        };
+        let collisions = CollisionHighlightMap::new();
+        let vertices = build_vertices(
+            [100.0, 80.0],
+            100.0,
+            &models,
+            &[],
+            None,
+            &[],
+            &HighlightMap::new(),
+            &collisions,
+            &settings,
+            &camera,
+            false,
+            None,
+            SupportProfile::default(),
+        );
+        assert_eq!(vertices.last().unwrap().color, linear_color([10, 20, 30]));
+
+        let collisions = CollisionHighlightMap::from([(3, vec![true])]);
+        let vertices = build_vertices(
+            [100.0, 80.0],
+            100.0,
+            &models,
+            &[],
+            None,
+            &[],
+            &HighlightMap::new(),
+            &collisions,
+            &settings,
+            &camera,
+            false,
+            None,
+            SupportProfile::default(),
+        );
+        assert_eq!(vertices.last().unwrap().color, [1.0, 0.12, 0.48, 1.0]);
+    }
+
+    #[test]
+    fn lighting_uniform_is_normalized_and_invalid_settings_are_sanitized() {
+        let settings = ViewSettings {
+            light_direction: [0.0, 3.0, 4.0],
+            light_intensity: 0.75,
+            ..ViewSettings::default()
+        };
+        let uniform = lighting_uniform(&settings);
+        assert!((uniform[1] - 0.6).abs() < 0.0001);
+        assert!((uniform[2] - 0.8).abs() < 0.0001);
+        assert_eq!(uniform[3], 0.75);
+
+        let invalid = ViewSettings {
+            grid_spacing_mm: f32::NAN,
+            light_direction: [0.0; 3],
+            light_intensity: f32::INFINITY,
+            ..ViewSettings::default()
+        }
+        .sanitized();
+        assert_eq!(invalid.grid_spacing_mm, 10.0);
+        assert_eq!(
+            invalid.light_direction,
+            ViewSettings::default().light_direction
+        );
+        assert_eq!(invalid.light_intensity, 1.0);
     }
 
     #[test]

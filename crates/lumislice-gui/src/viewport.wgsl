@@ -5,6 +5,14 @@ struct Camera {
 @group(0) @binding(0)
 var<uniform> camera: Camera;
 
+struct Lighting {
+    direction: vec3<f32>,
+    intensity: f32,
+};
+
+@group(0) @binding(1)
+var<uniform> lighting: Lighting;
+
 struct VertexInput {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -28,8 +36,7 @@ fn vs_main(input: VertexInput) -> VertexOutput {
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    let light_direction = normalize(vec3<f32>(0.35, 0.55, 0.9));
-    let diffuse = abs(dot(normalize(input.normal), light_direction));
-    let light = 0.38 + 0.62 * diffuse;
+    let diffuse = abs(dot(normalize(input.normal), normalize(lighting.direction)));
+    let light = (0.38 + 0.62 * diffuse) * lighting.intensity;
     return vec4<f32>(input.color.rgb * light, input.color.a);
 }
