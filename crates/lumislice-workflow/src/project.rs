@@ -1035,7 +1035,10 @@ mod tests {
         assert_eq!(restored.supports, scene.model(id).unwrap().supports);
         assert_eq!(restored.source, Some(PathBuf::from("cube.stl")));
         assert_eq!(restored.hollowing_recipe, Some(recipe));
-        assert_eq!(restored.support_regions, scene.model(id).unwrap().support_regions);
+        assert_eq!(
+            restored.support_regions,
+            scene.model(id).unwrap().support_regions
+        );
         assert_eq!(restored.support_regions[0].id, region_id);
         assert_eq!(
             restored.preparation_base_mesh.tris,

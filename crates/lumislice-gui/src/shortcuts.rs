@@ -359,15 +359,16 @@ impl Default for ShortcutBindings {
 impl ShortcutBindings {
     pub fn sanitized(mut self) -> Self {
         let defaults = Self::default();
-        self.bindings.retain(|id, _| {
-            Command::INVENTORY
-                .iter()
-                .any(|command| command.id() == id)
-        });
+        self.bindings
+            .retain(|id, _| Command::INVENTORY.iter().any(|command| command.id() == id));
         for command in Command::INVENTORY {
-            self.bindings
-                .entry(command.id().into())
-                .or_insert_with(|| defaults.bindings_for(*command).to_vec());
+            if self.bindings.contains_key(command.id()) {
+                continue;
+            }
+            let default = defaults.bindings_for(*command);
+            if !default.is_empty() {
+                self.bindings.insert(command.id().into(), default.to_vec());
+            }
         }
         self
     }
@@ -435,9 +436,7 @@ impl ShortcutBindings {
     }
 
     fn bindings_for(&self, command: Command) -> &[KeyBinding] {
-        self.bindings
-            .get(command.id())
-            .map_or(&[], Vec::as_slice)
+        self.bindings.get(command.id()).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -534,11 +533,21 @@ mod tests {
         assert_eq!(bindings.shortcut(Command::Move), "G");
         assert_eq!(bindings.shortcut(Command::Redo), "Ctrl+Shift+Z / Ctrl+Y");
         assert_eq!(
-            bindings.command_for_key(egui::Key::G, egui::Modifiers::NONE, true, WorkspaceTab::Prepare),
+            bindings.command_for_key(
+                egui::Key::G,
+                egui::Modifiers::NONE,
+                true,
+                WorkspaceTab::Prepare
+            ),
             Some(Command::Move)
         );
         assert_eq!(
-            bindings.command_for_key(egui::Key::B, egui::Modifiers::NONE, true, WorkspaceTab::Preview),
+            bindings.command_for_key(
+                egui::Key::B,
+                egui::Modifiers::NONE,
+                true,
+                WorkspaceTab::Preview
+            ),
             None
         );
     }
@@ -555,7 +564,12 @@ mod tests {
         bindings.rebind(Command::Move, custom).unwrap();
         assert_eq!(bindings.shortcut(Command::Move), "Ctrl+Shift+U");
         assert_eq!(
-            bindings.command_for_key(egui::Key::G, egui::Modifiers::NONE, true, WorkspaceTab::Prepare),
+            bindings.command_for_key(
+                egui::Key::G,
+                egui::Modifiers::NONE,
+                true,
+                WorkspaceTab::Prepare
+            ),
             None
         );
         bindings.reset();
@@ -569,11 +583,21 @@ mod tests {
             .rebind(Command::Move, binding(ShortcutKey::M, CTRL))
             .unwrap();
         assert_eq!(
-            bindings.command_for_key(egui::Key::M, egui::Modifiers::CTRL, false, WorkspaceTab::Prepare),
+            bindings.command_for_key(
+                egui::Key::M,
+                egui::Modifiers::CTRL,
+                false,
+                WorkspaceTab::Prepare
+            ),
             Some(Command::Move)
         );
         assert_eq!(
-            bindings.command_for_key(egui::Key::R, egui::Modifiers::NONE, false, WorkspaceTab::Prepare),
+            bindings.command_for_key(
+                egui::Key::R,
+                egui::Modifiers::NONE,
+                false,
+                WorkspaceTab::Prepare
+            ),
             None
         );
     }
@@ -582,8 +606,12 @@ mod tests {
     fn persisted_bindings_are_merged_with_new_defaults_and_clear_is_preserved() {
         let mut bindings = ShortcutBindings::default();
         bindings.clear(Command::FitToPlate);
-        bindings.rebind(Command::Move, binding(ShortcutKey::M, NONE)).unwrap();
-        bindings.bindings.insert("obsolete".into(), vec![binding(ShortcutKey::Q, NONE)]);
+        bindings
+            .rebind(Command::Move, binding(ShortcutKey::M, NONE))
+            .unwrap();
+        bindings
+            .bindings
+            .insert("obsolete".into(), vec![binding(ShortcutKey::Q, NONE)]);
         let encoded = toml::to_string(&bindings).unwrap();
         let restored: ShortcutBindings = toml::from_str(&encoded).unwrap();
         assert!(restored.bindings.contains_key("obsolete"));

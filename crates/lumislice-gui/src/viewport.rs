@@ -662,7 +662,8 @@ pub fn show(
         }
         if response.clicked() {
             let position = response.interact_pointer_pos();
-            event.drain_selected = position.and_then(|position| pick_drain(&drain_markers, position));
+            event.drain_selected =
+                position.and_then(|position| pick_drain(&drain_markers, position));
             if event.drain_selected.is_none() {
                 event.selected = position
                     .and_then(|position| pick_model(scene.models(), &camera, rect, position))

@@ -1819,7 +1819,8 @@ mod tests {
             std::process::id()
         ));
         settings.anti_alias_level = 1;
-        let unsupported_job = slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
+        let unsupported_job =
+            slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
         let error = export_native(&unsupported_job, &cbddlp_printer, &cbddlp_path).unwrap_err();
         assert!(error.contains("does not support grayscale"), "{error}");
         assert!(!cbddlp_path.exists());

@@ -732,11 +732,7 @@ impl Scene {
         self.update_hollowing_recipe(id, recipe)
     }
 
-    pub fn delete_recipe_drain(
-        &mut self,
-        id: ModelId,
-        drain_index: usize,
-    ) -> Result<bool, String> {
+    pub fn delete_recipe_drain(&mut self, id: ModelId, drain_index: usize) -> Result<bool, String> {
         let mut recipe = self
             .model(id)
             .and_then(|model| model.hollowing_recipe.clone())
@@ -1280,9 +1276,7 @@ impl Scene {
                 .ok_or("Unknown support region ID")?;
             let mut updated = region.clone();
             if erase {
-                updated
-                    .triangles
-                    .retain(|index| !triangles.contains(index));
+                updated.triangles.retain(|index| !triangles.contains(index));
             } else {
                 updated.triangles.extend_from_slice(triangles);
             }
@@ -1291,9 +1285,10 @@ impl Scene {
             updated.validate(triangle_count)?;
             *existing = updated;
             if !erase {
-                for other in regions.iter_mut().filter(|other| {
-                    other.id != region.id && other.kind != region.kind
-                }) {
+                for other in regions
+                    .iter_mut()
+                    .filter(|other| other.id != region.id && other.kind != region.kind)
+                {
                     other.triangles.retain(|index| !triangles.contains(index));
                 }
             }
@@ -3042,24 +3037,77 @@ mod tests {
             length_mm: 6.0,
         };
         assert_eq!(scene.add_recipe_drain(id, drain).unwrap(), 0);
-        assert_eq!(scene.model(id).unwrap().hollowing_recipe.as_ref().unwrap().drains.len(), 1);
+        assert_eq!(
+            scene
+                .model(id)
+                .unwrap()
+                .hollowing_recipe
+                .as_ref()
+                .unwrap()
+                .drains
+                .len(),
+            1
+        );
 
         let mut moved = drain;
         moved.center_mm[1] = 7.0;
         assert!(scene.update_recipe_drain(id, 0, moved).unwrap());
-        assert_eq!(scene.model(id).unwrap().hollowing_recipe.as_ref().unwrap().drains[0], moved);
+        assert_eq!(
+            scene
+                .model(id)
+                .unwrap()
+                .hollowing_recipe
+                .as_ref()
+                .unwrap()
+                .drains[0],
+            moved
+        );
         assert!(scene.undo());
-        assert_eq!(scene.model(id).unwrap().hollowing_recipe.as_ref().unwrap().drains[0], drain);
+        assert_eq!(
+            scene
+                .model(id)
+                .unwrap()
+                .hollowing_recipe
+                .as_ref()
+                .unwrap()
+                .drains[0],
+            drain
+        );
         assert!(scene.redo());
 
         let mut invalid = moved;
         invalid.direction_xyz = [0.0; 3];
         assert!(scene.update_recipe_drain(id, 0, invalid).is_err());
-        assert_eq!(scene.model(id).unwrap().hollowing_recipe.as_ref().unwrap().drains[0], moved);
+        assert_eq!(
+            scene
+                .model(id)
+                .unwrap()
+                .hollowing_recipe
+                .as_ref()
+                .unwrap()
+                .drains[0],
+            moved
+        );
         assert!(scene.delete_recipe_drain(id, 0).unwrap());
-        assert!(scene.model(id).unwrap().hollowing_recipe.as_ref().unwrap().drains.is_empty());
+        assert!(scene
+            .model(id)
+            .unwrap()
+            .hollowing_recipe
+            .as_ref()
+            .unwrap()
+            .drains
+            .is_empty());
         assert!(scene.undo());
-        assert_eq!(scene.model(id).unwrap().hollowing_recipe.as_ref().unwrap().drains[0], moved);
+        assert_eq!(
+            scene
+                .model(id)
+                .unwrap()
+                .hollowing_recipe
+                .as_ref()
+                .unwrap()
+                .drains[0],
+            moved
+        );
         assert!(!scene.update_recipe_drain(id, 9, moved).unwrap());
     }
 
@@ -3075,13 +3123,21 @@ mod tests {
             profile: SupportProfile::load(SupportLevel::Heavy).unwrap(),
             triangles: Vec::new(),
         };
-        let region_id = scene.paint_support_region(id, region, &[0, 2, 2], false).unwrap();
+        let region_id = scene
+            .paint_support_region(id, region, &[0, 2, 2], false)
+            .unwrap();
         assert_eq!(scene.model(id).unwrap().support_regions[0].id, region_id);
-        assert_eq!(scene.model(id).unwrap().support_regions[0].triangles, vec![0, 2]);
+        assert_eq!(
+            scene.model(id).unwrap().support_regions[0].triangles,
+            vec![0, 2]
+        );
         assert!(scene.undo());
         assert!(scene.model(id).unwrap().support_regions.is_empty());
         assert!(scene.redo());
-        assert_eq!(scene.model(id).unwrap().support_regions[0].triangles, vec![0, 2]);
+        assert_eq!(
+            scene.model(id).unwrap().support_regions[0].triangles,
+            vec![0, 2]
+        );
 
         let mut updated = scene.model(id).unwrap().support_regions[0].clone();
         updated.name = "Renamed".into();
@@ -3089,7 +3145,10 @@ mod tests {
         assert!(scene.update_support_region(id, updated.clone()).unwrap());
         assert_eq!(scene.model(id).unwrap().support_regions[0], updated);
         let region_id = scene.paint_support_region(id, updated, &[0], true).unwrap();
-        assert_eq!(scene.model(id).unwrap().support_regions[0].triangles, vec![2]);
+        assert_eq!(
+            scene.model(id).unwrap().support_regions[0].triangles,
+            vec![2]
+        );
         assert_eq!(region_id, 1);
         assert!(scene.delete_support_region(id, region_id).unwrap());
         assert!(scene.model(id).unwrap().support_regions.is_empty());

@@ -121,7 +121,9 @@ impl SupportPresetStore {
         if document.presets.len() > MAX_USER_PRESETS
             || self.presets.len().saturating_add(document.presets.len()) > MAX_USER_PRESETS
         {
-            return Err(format!("At most {MAX_USER_PRESETS} user support presets are allowed"));
+            return Err(format!(
+                "At most {MAX_USER_PRESETS} user support presets are allowed"
+            ));
         }
         let mut staged = self.clone();
         for preset in document.presets {
@@ -209,6 +211,9 @@ mod tests {
         store = store.sanitized();
         assert_eq!(store.user_presets().len(), 1);
         let encoded = toml::to_string(&store).unwrap();
-        assert_eq!(toml::from_str::<SupportPresetStore>(&encoded).unwrap(), store);
+        assert_eq!(
+            toml::from_str::<SupportPresetStore>(&encoded).unwrap(),
+            store
+        );
     }
 }

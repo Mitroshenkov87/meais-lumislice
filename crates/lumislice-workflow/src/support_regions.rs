@@ -39,9 +39,11 @@ impl SupportRegion {
         }
         self.profile.validate().map_err(|error| error.to_string())?;
         let mut unique = HashSet::new();
-        if self.triangles.iter().any(|index| {
-            *index as usize >= triangle_count || !unique.insert(*index)
-        }) {
+        if self
+            .triangles
+            .iter()
+            .any(|index| *index as usize >= triangle_count || !unique.insert(*index))
+        {
             return Err("Support region triangles must be unique and inside the mesh".into());
         }
         Ok(())
@@ -55,11 +57,10 @@ pub struct RegionalContact {
 }
 
 pub fn triangles_in_brush(mesh: &Mesh, center: Vec3, radius_mm: f32) -> Result<Vec<u32>, String> {
-    if !center.iter().all(|value| value.is_finite())
-        || !radius_mm.is_finite()
-        || radius_mm <= 0.0
-    {
-        return Err("Support brush center and radius must be finite; radius must be positive".into());
+    if !center.iter().all(|value| value.is_finite()) || !radius_mm.is_finite() || radius_mm <= 0.0 {
+        return Err(
+            "Support brush center and radius must be finite; radius must be positive".into(),
+        );
     }
     let radius_squared = radius_mm * radius_mm;
     Ok(mesh
@@ -118,7 +119,10 @@ pub fn automatic_supports_with_regions(
         if region.triangles.is_empty() {
             continue;
         }
-        region.profile.validate().map_err(|error| error.to_string())?;
+        region
+            .profile
+            .validate()
+            .map_err(|error| error.to_string())?;
         let regional_mesh = Mesh {
             tris: region
                 .triangles
@@ -149,9 +153,7 @@ pub fn automatic_supports_with_regions(
 }
 
 fn distance_squared(left: Vec3, right: Vec3) -> f32 {
-    (0..3)
-        .map(|axis| (left[axis] - right[axis]).powi(2))
-        .sum()
+    (0..3).map(|axis| (left[axis] - right[axis]).powi(2)).sum()
 }
 
 fn point_triangle_distance(point: Vec3, triangle: &[[f32; 3]; 3]) -> f32 {
@@ -249,7 +251,10 @@ mod tests {
                 [[20.0, 0.0, 0.0], [23.0, 0.0, 0.0], [20.0, 3.0, 0.0]],
             ],
         };
-        assert_eq!(triangles_in_brush(&mesh, [1.0, 1.0, 0.0], 1.0).unwrap(), vec![0]);
+        assert_eq!(
+            triangles_in_brush(&mesh, [1.0, 1.0, 0.0], 1.0).unwrap(),
+            vec![0]
+        );
         assert!(triangles_in_brush(&mesh, [0.0; 3], 0.0).is_err());
     }
 
@@ -273,7 +278,9 @@ mod tests {
     fn point_triangle_distance_includes_faces_edges_and_vertices() {
         let triangle = [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
         assert!((point_triangle_distance([0.5, 0.5, 2.0], &triangle) - 2.0).abs() < 0.0001);
-        assert!((point_triangle_distance([2.0, 2.0, 0.0], &triangle) - 2.0_f32.sqrt()).abs() < 0.0001);
+        assert!(
+            (point_triangle_distance([2.0, 2.0, 0.0], &triangle) - 2.0_f32.sqrt()).abs() < 0.0001
+        );
         assert_eq!(point_triangle_distance([0.0, 0.0, 0.0], &triangle), 0.0);
     }
 }

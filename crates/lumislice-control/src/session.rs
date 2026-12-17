@@ -667,13 +667,14 @@ impl HeadlessSession {
                 Box::new(move |cancel, progress| {
                     progress.report(0, Some(1));
                     progress.check(&cancel)?;
-                    let contacts = lumislice_workflow::support_regions::automatic_supports_with_regions(
-                        &mesh,
-                        &regions,
-                        profile,
-                        &machine,
-                        layer_height,
-                    )?;
+                    let contacts =
+                        lumislice_workflow::support_regions::automatic_supports_with_regions(
+                            &mesh,
+                            &regions,
+                            profile,
+                            &machine,
+                            layer_height,
+                        )?;
                     progress.check(&cancel)?;
                     let count = contacts.len();
                     progress.report(1, Some(1));
@@ -684,7 +685,9 @@ impl HeadlessSession {
                             session.scene.set_support_profile(profile);
                             session
                                 .scene
-                                .regenerate_auto_supports_with_regions_from_world(model_id, contacts, level);
+                                .regenerate_auto_supports_with_regions_from_world(
+                                    model_id, contacts, level,
+                                );
                             Ok(())
                         })),
                         cleanup: None,
@@ -3543,7 +3546,10 @@ mod tests {
             "region-delete",
         );
         execute(&mut session, "project.undo", json!({}), "region-undo");
-        assert_eq!(session.scene.model(model_id).unwrap().support_regions.len(), 1);
+        assert_eq!(
+            session.scene.model(model_id).unwrap().support_regions.len(),
+            1
+        );
     }
 
     #[test]
@@ -3554,8 +3560,11 @@ mod tests {
         let mut recipe = project::HollowingRecipe::default();
         recipe.settings.drain = false;
         recipe.settings.infill_density_percent = 0.0;
-        let mesh = engine::evaluate_hollowing_recipe(&model.preparation_base_mesh, &recipe).unwrap();
-        assert!(session.scene.apply_hollowing(model_id, Arc::new(mesh), recipe));
+        let mesh =
+            engine::evaluate_hollowing_recipe(&model.preparation_base_mesh, &recipe).unwrap();
+        assert!(session
+            .scene
+            .apply_hollowing(model_id, Arc::new(mesh), recipe));
         let drain = json!({
             "model_id": model_id,
             "center_mm": [low[0] + 1.0, (low[1] + high[1]) * 0.5, (low[2] + high[2]) * 0.5],
@@ -3592,9 +3601,28 @@ mod tests {
             json!({"model_id": model_id, "drain_index": 0}),
             "recipe-drain-delete",
         );
-        assert!(session.scene.model(model_id).unwrap().hollowing_recipe.as_ref().unwrap().drains.is_empty());
+        assert!(session
+            .scene
+            .model(model_id)
+            .unwrap()
+            .hollowing_recipe
+            .as_ref()
+            .unwrap()
+            .drains
+            .is_empty());
         execute(&mut session, "project.undo", json!({}), "recipe-drain-undo");
-        assert_eq!(session.scene.model(model_id).unwrap().hollowing_recipe.as_ref().unwrap().drains.len(), 1);
+        assert_eq!(
+            session
+                .scene
+                .model(model_id)
+                .unwrap()
+                .hollowing_recipe
+                .as_ref()
+                .unwrap()
+                .drains
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -3611,7 +3639,14 @@ mod tests {
             json!({"settings": settings}),
             "gamma-update",
         );
-        assert!((updated.result["settings"]["grayscale"]["gamma"].as_f64().unwrap() - 1.8).abs() < 0.0001);
+        assert!(
+            (updated.result["settings"]["grayscale"]["gamma"]
+                .as_f64()
+                .unwrap()
+                - 1.8)
+                .abs()
+                < 0.0001
+        );
         settings.grayscale.gamma = 0.0;
         let error = session
             .execute(
@@ -3622,8 +3657,20 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(error.code, "operation_failed");
-        let current = execute(&mut session, "settings.get", json!({}), "gamma-get-after-error");
-        assert!((current.result["settings"]["grayscale"]["gamma"].as_f64().unwrap() - 1.8).abs() < 0.0001);
+        let current = execute(
+            &mut session,
+            "settings.get",
+            json!({}),
+            "gamma-get-after-error",
+        );
+        assert!(
+            (current.result["settings"]["grayscale"]["gamma"]
+                .as_f64()
+                .unwrap()
+                - 1.8)
+                .abs()
+                < 0.0001
+        );
     }
 
     #[test]

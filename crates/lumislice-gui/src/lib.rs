@@ -15,8 +15,8 @@ pub mod measurement;
 pub mod mini_view;
 pub mod models;
 pub mod recent;
-pub mod sidecar;
 pub mod shortcuts;
+pub mod sidecar;
 pub mod startup;
 pub mod support_presets;
 #[allow(dead_code)]

@@ -2444,6 +2444,47 @@ mod tests {
     }
 
     #[test]
+    fn inline_localized_messages_have_complete_russian_and_english_strings() {
+        fn literal(input: &str) -> Option<(String, &str)> {
+            if !input.starts_with('"') {
+                return None;
+            }
+            let mut escaped = false;
+            for (index, character) in input.char_indices().skip(1) {
+                if escaped {
+                    escaped = false;
+                } else if character == '\\' {
+                    escaped = true;
+                } else if character == '"' {
+                    let encoded = &input[..=index];
+                    let decoded = serde_json::from_str(encoded).ok()?;
+                    return Some((decoded, &input[index + 1..]));
+                }
+            }
+            None
+        }
+
+        let source = include_str!("app.rs");
+        let mut checked = 0;
+        for (index, _) in source.match_indices("localized(") {
+            let arguments = &source[index + "localized(".len()..];
+            let Some(comma) = arguments.find(',') else {
+                continue;
+            };
+            let arguments = arguments[comma + 1..].trim_start();
+            let Some((english, rest)) = literal(arguments) else {
+                continue;
+            };
+            let rest = rest.trim_start().strip_prefix(',').unwrap().trim_start();
+            let (russian, _) = literal(rest).expect("localized call needs a Russian literal");
+            assert!(!english.trim().is_empty());
+            assert!(!russian.trim().is_empty());
+            checked += 1;
+        }
+        assert!(checked > 20, "inline localization calls were not inspected");
+    }
+
+    #[test]
     fn russian_strings_do_not_use_rejected_terminology() {
         let rejected = [
             "выдолб",

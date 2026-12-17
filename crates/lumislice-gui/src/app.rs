@@ -13,8 +13,7 @@ use crate::platform::{Platform, PlatformId, PlatformRevision, Platforms, SliceCo
 use crate::print_settings::{LayerEdit, PrintSettings, ProjectPrintProfile, VariableLayerHeight};
 use crate::scene::{ModelId, Scene, SceneModel, SupportOrigin};
 use crate::tools::{
-    tool_is_visible, Command, ToolbarTool, ViewMode, WorkspaceTab, TOOLBAR_GROUPS,
-    VIEWPORT_TOOLS,
+    tool_is_visible, Command, ToolbarTool, ViewMode, WorkspaceTab, TOOLBAR_GROUPS, VIEWPORT_TOOLS,
 };
 use crate::viewport::SupportSelection;
 use crate::{branding, custom_printer, custom_resin, engine, icons, layout, theme, viewport};
@@ -486,9 +485,10 @@ impl LumisliceApp {
         let native_output_format = engine::OutputFormat::native(&printers[selected_printer]);
         let agent_ipc = match agent_ipc {
             Some((endpoint, read_only)) => Some((endpoint, read_only)),
-            None if preferences.agent_ipc_enabled => {
-                Some((preferences.agent_endpoint.clone(), preferences.agent_read_only))
-            }
+            None if preferences.agent_ipc_enabled => Some((
+                preferences.agent_endpoint.clone(),
+                preferences.agent_read_only,
+            )),
             None => None,
         };
         let agent_ipc = agent_ipc
@@ -497,14 +497,24 @@ impl LumisliceApp {
             })
             .transpose()?;
         let agent_ipc_enabled = agent_ipc.is_some();
-        let agent_read_only = agent_ipc
-            .as_ref()
-            .map_or(preferences.agent_read_only, crate::agent_ipc::AgentIpc::read_only);
+        let agent_read_only = agent_ipc.as_ref().map_or(
+            preferences.agent_read_only,
+            crate::agent_ipc::AgentIpc::read_only,
+        );
         let agent_endpoint_input = agent_ipc
             .as_ref()
             .map(|ipc| ipc.endpoint().display().to_string())
-            .or_else(|| preferences.agent_endpoint.as_ref().map(|path| path.display().to_string()))
-            .unwrap_or_else(|| lumislice_control::default_gui_endpoint().display().to_string());
+            .or_else(|| {
+                preferences
+                    .agent_endpoint
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+            })
+            .unwrap_or_else(|| {
+                lumislice_control::default_gui_endpoint()
+                    .display()
+                    .to_string()
+            });
         let mut initial_platform = Platform::new(
             1,
             "Platform 1".into(),
@@ -1873,8 +1883,10 @@ impl LumisliceApp {
             }),
             _ => None,
         };
-        if matches!(operation, Operation::DrainEdit(_) | Operation::DrainDelete(_))
-            && hollowing_recipe.is_none()
+        if matches!(
+            operation,
+            Operation::DrainEdit(_) | Operation::DrainDelete(_)
+        ) && hollowing_recipe.is_none()
         {
             self.set_error("The model has no hollowing recipe".into());
             return;
@@ -2073,9 +2085,8 @@ impl LumisliceApp {
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = run_support_generation(
-                id, mesh, regions, level, profile, machine, layer_height,
-            );
+            let result =
+                run_support_generation(id, mesh, regions, level, profile, machine, layer_height);
             let _ = sender.send(result);
             ctx.request_repaint();
         });
@@ -6104,10 +6115,11 @@ impl LumisliceApp {
                     .map(|recipe| recipe.drains.clone())
                     .unwrap_or_default();
                 for (index, drain) in drains.iter().enumerate() {
-                    let selected = self.selected_drain == Some(viewport::DrainSelection {
-                        model_id,
-                        drain_index: index,
-                    });
+                    let selected = self.selected_drain
+                        == Some(viewport::DrainSelection {
+                            model_id,
+                            drain_index: index,
+                        });
                     let label = format!(
                         "{} {} · {:.1} mm",
                         self.t(Text::Drain),
@@ -6150,14 +6162,14 @@ impl LumisliceApp {
                         .clicked()
                     {
                         if let Some(selection) = self.selected_drain {
-                            self.start_mesh_operation(Operation::DrainEdit(selection.drain_index), ctx);
+                            self.start_mesh_operation(
+                                Operation::DrainEdit(selection.drain_index),
+                                ctx,
+                            );
                         }
                     }
                     if ui
-                        .add_enabled(
-                            self.busy.is_none(),
-                            egui::Button::new(self.t(Text::Delete)),
-                        )
+                        .add_enabled(self.busy.is_none(), egui::Button::new(self.t(Text::Delete)))
                         .clicked()
                     {
                         if let Some(selection) = self.selected_drain {
@@ -6368,15 +6380,23 @@ impl LumisliceApp {
         let existing = self.selected_support_region.and_then(|region_id| {
             self.scene
                 .model(model_id)
-                .and_then(|model| model.support_regions.iter().find(|region| region.id == region_id))
+                .and_then(|model| {
+                    model
+                        .support_regions
+                        .iter()
+                        .find(|region| region.id == region_id)
+                })
                 .cloned()
         });
         if erase && existing.is_none() {
-            self.set_error(localized(
-                self.language,
-                "Select a region before erasing",
-                "Выберите область перед удалением штрихов",
-            ).into());
+            self.set_error(
+                localized(
+                    self.language,
+                    "Select a region before erasing",
+                    "Выберите область перед удалением штрихов",
+                )
+                .into(),
+            );
             return;
         }
         let Some(model) = self.scene.model(model_id) else {
@@ -6414,8 +6434,12 @@ impl LumisliceApp {
             let creating = region.id == 0;
             region.kind = match first.action {
                 viewport::RegionPaintAction::Enforce if creating => self.support_region_kind,
-                viewport::RegionPaintAction::Enforce => crate::support_regions::SupportRegionKind::Enforcer,
-                viewport::RegionPaintAction::Block => crate::support_regions::SupportRegionKind::Blocker,
+                viewport::RegionPaintAction::Enforce => {
+                    crate::support_regions::SupportRegionKind::Enforcer
+                }
+                viewport::RegionPaintAction::Block => {
+                    crate::support_regions::SupportRegionKind::Blocker
+                }
                 viewport::RegionPaintAction::Erase => region.kind,
             };
             region.preset_name = self.support_region_preset.clone();
@@ -6446,7 +6470,11 @@ impl LumisliceApp {
 
     fn support_preset_controls(&mut self, ui: &mut egui::Ui) {
         let names = self.support_presets.names();
-        ui.label(localized(self.language, "Named preset", "Именованный пресет"));
+        ui.label(localized(
+            self.language,
+            "Named preset",
+            "Именованный пресет",
+        ));
         let mut selection = self.support_preset_selection.clone();
         egui::ComboBox::from_id_salt("named-support-preset")
             .selected_text(&selection)
@@ -6467,7 +6495,11 @@ impl LumisliceApp {
         ui.label(localized(self.language, "Preset name", "Имя пресета"));
         ui.text_edit_singleline(&mut self.support_preset_name);
         if ui
-            .button(localized(self.language, "Save current as preset", "Сохранить текущие как пресет"))
+            .button(localized(
+                self.language,
+                "Save current as preset",
+                "Сохранить текущие как пресет",
+            ))
             .clicked()
         {
             match self
@@ -6476,7 +6508,12 @@ impl LumisliceApp {
             {
                 Ok(()) => {
                     self.support_preset_selection = self.support_preset_name.trim().to_owned();
-                    self.status = localized(self.language, "Support preset saved", "Пресет поддержек сохранён").into();
+                    self.status = localized(
+                        self.language,
+                        "Support preset saved",
+                        "Пресет поддержек сохранён",
+                    )
+                    .into();
                     self.status_is_error = false;
                 }
                 Err(error) => self.set_error(error),
@@ -6500,7 +6537,9 @@ impl LumisliceApp {
                     .support_presets
                     .rename(&selected, &self.support_preset_name)
                 {
-                    Ok(()) => self.support_preset_selection = self.support_preset_name.trim().to_owned(),
+                    Ok(()) => {
+                        self.support_preset_selection = self.support_preset_name.trim().to_owned()
+                    }
                     Err(error) => self.set_error(error),
                 }
             }
@@ -6519,10 +6558,16 @@ impl LumisliceApp {
             }
         });
         ui.horizontal(|ui| {
-            if ui.button(localized(self.language, "Import JSON", "Импорт JSON")).clicked() {
+            if ui
+                .button(localized(self.language, "Import JSON", "Импорт JSON"))
+                .clicked()
+            {
                 self.import_support_presets();
             }
-            if ui.button(localized(self.language, "Export JSON", "Экспорт JSON")).clicked() {
+            if ui
+                .button(localized(self.language, "Export JSON", "Экспорт JSON"))
+                .clicked()
+            {
                 self.export_support_presets();
             }
         });
@@ -6540,7 +6585,14 @@ impl LumisliceApp {
             .and_then(|text| self.support_presets.import_json(&text));
         match result {
             Ok(count) => {
-                self.status = format!("{count} · {}", localized(self.language, "Support presets imported", "Пресеты поддержек импортированы"));
+                self.status = format!(
+                    "{count} · {}",
+                    localized(
+                        self.language,
+                        "Support presets imported",
+                        "Пресеты поддержек импортированы"
+                    )
+                );
                 self.status_is_error = false;
             }
             Err(error) => self.set_error(error),
@@ -6555,13 +6607,17 @@ impl LumisliceApp {
         else {
             return;
         };
-        match self
-            .support_presets
-            .export_json()
-            .and_then(|text| lumislice_mdl::util::atomic_write(&path, text.as_bytes()).map_err(|error| error.to_string()))
-        {
+        match self.support_presets.export_json().and_then(|text| {
+            lumislice_mdl::util::atomic_write(&path, text.as_bytes())
+                .map_err(|error| error.to_string())
+        }) {
             Ok(()) => {
-                self.status = localized(self.language, "Support presets exported", "Пресеты поддержек экспортированы").into();
+                self.status = localized(
+                    self.language,
+                    "Support presets exported",
+                    "Пресеты поддержек экспортированы",
+                )
+                .into();
                 self.status_is_error = false;
             }
             Err(error) => self.set_error(error),
@@ -6570,11 +6626,14 @@ impl LumisliceApp {
 
     fn support_region_controls(&mut self, ui: &mut egui::Ui) {
         ui.separator();
-        ui.label(RichText::new(localized(
-            self.language,
-            "Enforcer / blocker regions",
-            "Области принудительных поддержек / запрета",
-        )).strong());
+        ui.label(
+            RichText::new(localized(
+                self.language,
+                "Enforcer / blocker regions",
+                "Области принудительных поддержек / запрета",
+            ))
+            .strong(),
+        );
         if ui
             .checkbox(
                 &mut self.support_region_painting,
@@ -6600,7 +6659,11 @@ impl LumisliceApp {
             .small(),
         );
         layout::property_grid(ui, "support-region-brush", |ui| {
-            ui.label(localized(self.language, "Brush radius, mm", "Радиус кисти, мм"));
+            ui.label(localized(
+                self.language,
+                "Brush radius, mm",
+                "Радиус кисти, мм",
+            ));
             layout::property_value(
                 ui,
                 egui::DragValue::new(&mut self.support_region_radius)
@@ -6610,13 +6673,23 @@ impl LumisliceApp {
             ui.end_row();
         });
         ui.horizontal(|ui| {
-            if ui.button(localized(self.language, "New enforcer", "Новая принудительная")).clicked() {
+            if ui
+                .button(localized(
+                    self.language,
+                    "New enforcer",
+                    "Новая принудительная",
+                ))
+                .clicked()
+            {
                 self.selected_support_region = None;
                 self.support_region_kind = crate::support_regions::SupportRegionKind::Enforcer;
                 self.support_region_name = "Enforcer".into();
                 self.support_region_painting = true;
             }
-            if ui.button(localized(self.language, "New blocker", "Новая запретная")).clicked() {
+            if ui
+                .button(localized(self.language, "New blocker", "Новая запретная"))
+                .clicked()
+            {
                 self.selected_support_region = None;
                 self.support_region_kind = crate::support_regions::SupportRegionKind::Blocker;
                 self.support_region_name = "Blocker".into();
@@ -6635,8 +6708,10 @@ impl LumisliceApp {
                 region.id,
                 region.name,
                 match region.kind {
-                    crate::support_regions::SupportRegionKind::Enforcer => localized(self.language, "Enforcer", "Принудительная"),
-                    crate::support_regions::SupportRegionKind::Blocker => localized(self.language, "Blocker", "Запретная"),
+                    crate::support_regions::SupportRegionKind::Enforcer =>
+                        localized(self.language, "Enforcer", "Принудительная"),
+                    crate::support_regions::SupportRegionKind::Blocker =>
+                        localized(self.language, "Blocker", "Запретная"),
                 },
                 region.triangles.len()
             );
@@ -6662,15 +6737,22 @@ impl LumisliceApp {
         let region_id = region.id;
         let mut changed = false;
         ui.label(localized(self.language, "Region name", "Имя области"));
-        if ui.text_edit_singleline(&mut self.support_region_name).changed() {
+        if ui
+            .text_edit_singleline(&mut self.support_region_name)
+            .changed()
+        {
             region.name = self.support_region_name.clone();
             changed = true;
         }
         let mut kind = region.kind;
         egui::ComboBox::from_id_salt("support-region-kind")
             .selected_text(match kind {
-                crate::support_regions::SupportRegionKind::Enforcer => localized(self.language, "Enforcer", "Принудительная"),
-                crate::support_regions::SupportRegionKind::Blocker => localized(self.language, "Blocker", "Запретная"),
+                crate::support_regions::SupportRegionKind::Enforcer => {
+                    localized(self.language, "Enforcer", "Принудительная")
+                }
+                crate::support_regions::SupportRegionKind::Blocker => {
+                    localized(self.language, "Blocker", "Запретная")
+                }
             })
             .show_ui(ui, |ui| {
                 ui.selectable_value(
@@ -6712,20 +6794,23 @@ impl LumisliceApp {
             &mut region.profile,
         );
         if changed {
-            match self.scene.update_support_region(
-                self.scene.selected().unwrap_or(0),
-                region,
-            ) {
+            match self
+                .scene
+                .update_support_region(self.scene.selected().unwrap_or(0), region)
+            {
                 Ok(true) => self.invalidate_job(),
                 Ok(false) => {}
                 Err(error) => self.set_error(error),
             }
         }
-        if ui.button(localized(self.language, "Delete region", "Удалить область")).clicked() {
-            match self.scene.delete_support_region(
-                self.scene.selected().unwrap_or(0),
-                region_id,
-            ) {
+        if ui
+            .button(localized(self.language, "Delete region", "Удалить область"))
+            .clicked()
+        {
+            match self
+                .scene
+                .delete_support_region(self.scene.selected().unwrap_or(0), region_id)
+            {
                 Ok(true) => {
                     self.selected_support_region = None;
                     self.invalidate_job();
@@ -7931,7 +8016,10 @@ impl LumisliceApp {
             ));
             ui.label(format!("{}: {from}–{to}", self.t(Text::LayerStrokeRange)));
             ui.horizontal(|ui| {
-                if ui.button(localized(self.language, "Replace layers", "Заменить слои")).clicked() {
+                if ui
+                    .button(localized(self.language, "Replace layers", "Заменить слои"))
+                    .clicked()
+                {
                     decision = Some(true);
                 }
                 if ui.button(self.t(Text::Cancel)).clicked() {
@@ -7942,9 +8030,10 @@ impl LumisliceApp {
         let Some(approved) = decision else {
             return;
         };
-        let pending = self.pending_layer_png_import.take().and_then(|pending| {
-            pending.approved(approved)
-        });
+        let pending = self
+            .pending_layer_png_import
+            .take()
+            .and_then(|pending| pending.approved(approved));
         let Some(pending) = pending else {
             return;
         };
@@ -8901,9 +8990,7 @@ impl LumisliceApp {
                     );
                 }
                 if let Some(error) = &self.shortcut_error {
-                    ui.label(
-                        RichText::new(error).color(egui::Color32::from_rgb(255, 135, 125)),
-                    );
+                    ui.label(RichText::new(error).color(egui::Color32::from_rgb(255, 135, 125)));
                 }
                 if ui
                     .button(localized(
@@ -8928,22 +9015,14 @@ impl LumisliceApp {
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         if ui
-                                            .button(localized(
-                                                self.language,
-                                                "Rebind",
-                                                "Изменить",
-                                            ))
+                                            .button(localized(self.language, "Rebind", "Изменить"))
                                             .clicked()
                                         {
                                             self.shortcut_capture = Some(*command);
                                             self.shortcut_error = None;
                                         }
                                         if ui
-                                            .button(localized(
-                                                self.language,
-                                                "Clear",
-                                                "Очистить",
-                                            ))
+                                            .button(localized(self.language, "Clear", "Очистить"))
                                             .clicked()
                                         {
                                             self.shortcuts.clear(*command);
@@ -9067,7 +9146,11 @@ impl eframe::App for LumisliceApp {
                         } else {
                             Text::AgentInactive
                         }))
-                        .color(if active { theme::ACCENT } else { theme::MUTED }),
+                        .color(if active {
+                            theme::ACCENT
+                        } else {
+                            theme::MUTED
+                        }),
                     );
                     if active && ui.button(self.t(Text::DisconnectAgent)).clicked() {
                         ipc.disconnect();
@@ -9191,7 +9274,11 @@ impl eframe::App for LumisliceApp {
                                         local[1] - local_tip[1],
                                         local[2] - local_tip[2],
                                     ];
-                                    let length = direction.iter().map(|value| value * value).sum::<f32>().sqrt();
+                                    let length = direction
+                                        .iter()
+                                        .map(|value| value * value)
+                                        .sum::<f32>()
+                                        .sqrt();
                                     if length > f32::EPSILON {
                                         direction = direction.map(|value| value / length);
                                     }
@@ -10186,12 +10273,12 @@ fn run_support_generation(
         &machine,
         layer_height,
     )
-        .map(|contacts| WorkerResult::SupportsGenerated {
-            id,
-            contacts,
-            level,
-        })
-        .unwrap_or_else(|error| WorkerResult::Failed { error })
+    .map(|contacts| WorkerResult::SupportsGenerated {
+        id,
+        contacts,
+        level,
+    })
+    .unwrap_or_else(|error| WorkerResult::Failed { error })
 }
 
 fn command_button(
@@ -10259,7 +10346,9 @@ mod tests {
                 id,
                 contacts,
                 level,
-            } => assert!(scene.regenerate_auto_supports_with_regions_from_world(id, contacts, level)),
+            } => {
+                assert!(scene.regenerate_auto_supports_with_regions_from_world(id, contacts, level))
+            }
             WorkerResult::Failed { error } => panic!("support generation failed: {error}"),
             _ => panic!("unexpected worker result"),
         }
@@ -10429,7 +10518,9 @@ mod tests {
         match enforced {
             WorkerResult::SupportsGenerated { contacts, .. } => {
                 assert!(!contacts.is_empty());
-                assert!(contacts.iter().all(|contact| contact.parameters == Some(heavy)));
+                assert!(contacts
+                    .iter()
+                    .all(|contact| contact.parameters == Some(heavy)));
             }
             WorkerResult::Failed { error } => panic!("support generation failed: {error}"),
             _ => panic!("unexpected worker result"),

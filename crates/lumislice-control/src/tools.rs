@@ -370,7 +370,13 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         "Add recipe drain",
         "Add a directed drain and reevaluate the non-destructive hollowing recipe.",
         json!({"model_id": integer(), "center_mm": vector3(), "direction_xyz": vector3(), "diameter_mm": number(), "length_mm": number()}),
-        vec!["model_id", "center_mm", "direction_xyz", "diameter_mm", "length_mm"],
+        vec![
+            "model_id",
+            "center_mm",
+            "direction_xyz",
+            "diameter_mm",
+            "length_mm",
+        ],
         false,
         false,
     );
@@ -379,7 +385,14 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         "Update recipe drain",
         "Replace one directed drain and reevaluate the non-destructive hollowing recipe.",
         json!({"model_id": integer(), "drain_index": integer(), "center_mm": vector3(), "direction_xyz": vector3(), "diameter_mm": number(), "length_mm": number()}),
-        vec!["model_id", "drain_index", "center_mm", "direction_xyz", "diameter_mm", "length_mm"],
+        vec![
+            "model_id",
+            "drain_index",
+            "center_mm",
+            "direction_xyz",
+            "diameter_mm",
+            "length_mm",
+        ],
         false,
         false,
     );

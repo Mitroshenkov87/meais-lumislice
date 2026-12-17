@@ -35,13 +35,16 @@ impl LumisliceApp {
                 let summary = format!(
                     "{} · model_id={} · request_id={}",
                     request.envelope.command,
-                    request.envelope.arguments.get("model_id").and_then(Value::as_u64).unwrap_or(0),
+                    request
+                        .envelope
+                        .arguments
+                        .get("model_id")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0),
                     request.envelope.request_id
                 );
-                self.pending_agent_confirmation = Some(PendingAgentConfirmation {
-                    request,
-                    summary,
-                });
+                self.pending_agent_confirmation =
+                    Some(PendingAgentConfirmation { request, summary });
                 continue;
             }
             if request.envelope.command == "gui.screenshot" {
@@ -617,10 +620,7 @@ impl LumisliceApp {
                     .is_some_and(crate::agent_ipc::AgentIpc::read_only);
             self.execute_agent(pending.request.envelope, read_only, ctx)
         } else {
-            Err(self.agent_error(
-                "confirmation_denied",
-                "The user denied the agent action",
-            ))
+            Err(self.agent_error("confirmation_denied", "The user denied the agent action"))
         };
         let _ = pending
             .request
@@ -997,7 +997,12 @@ mod tests {
 
     #[test]
     fn read_only_sessions_keep_inspection_and_reject_mutations() {
-        for command in ["session.info", "model.list", "gui.get_state", "gui.screenshot"] {
+        for command in [
+            "session.info",
+            "model.list",
+            "gui.get_state",
+            "gui.screenshot",
+        ] {
             assert!(agent_read_only(command), "{command}");
         }
         for command in ["model.delete", "supports.clear", "model.transform"] {
