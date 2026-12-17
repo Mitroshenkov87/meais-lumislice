@@ -87,7 +87,7 @@ pub enum SectionAxis {
     Z,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ClippingPlane {
     pub enabled: bool,
     pub axis: SectionAxis,
@@ -124,6 +124,35 @@ impl ClippingPlane {
         let mut normal = [0.0; 3];
         normal[axis] = if self.flipped { -1.0 } else { 1.0 };
         (normal, normal[axis] * self.position_mm)
+    }
+
+    pub fn signature(&self) -> [u32; 4] {
+        let (normal, offset) = self.normal_offset();
+        [
+            normal[0].to_bits(),
+            normal[1].to_bits(),
+            normal[2].to_bits(),
+            offset.to_bits(),
+        ]
+    }
+
+    pub fn caps(&self) -> &HashMap<ModelId, Vec<[[f32; 3]; 3]>> {
+        &self.caps
+    }
+
+    pub fn clear_caps(&mut self) {
+        self.caps.clear();
+        self.cache_keys.clear();
+    }
+
+    pub fn install_caps(
+        &mut self,
+        signature: [u32; 4],
+        caps: HashMap<ModelId, Vec<[[f32; 3]; 3]>>,
+    ) {
+        if self.signature() == signature {
+            self.caps = caps;
+        }
     }
 
     pub fn uniform(&self) -> [f32; 8] {

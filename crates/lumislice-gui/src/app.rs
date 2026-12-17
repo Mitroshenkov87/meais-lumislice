@@ -89,6 +89,10 @@ enum WorkerResult {
     CutPreview {
         edits: Vec<crate::scene::WorldGeometryEdit>,
     },
+    SectionCaps {
+        key: ([u32; 4], u64, bool),
+        caps: HashMap<ModelId, Vec<[[f32; 3]; 3]>>,
+    },
     ShellsExtracted {
         id: ModelId,
         shells: Vec<lumislice_mesh_ops::MeshShell>,
@@ -335,6 +339,9 @@ pub struct LumisliceApp {
     orbit: viewport::Orbit,
     view_settings: viewport::ViewSettings,
     section: viewport::ClippingPlane,
+    section_worker_rx: Option<Receiver<WorkerResult>>,
+    section_pending: Option<([u32; 4], u64, bool)>,
+    section_computed: Option<([u32; 4], u64, bool)>,
     splash_texture: Option<egui::TextureHandle>,
     splash_started: Instant,
     splash_duration: Duration,
@@ -695,6 +702,9 @@ impl LumisliceApp {
             orbit: viewport::Orbit::default(),
             view_settings: preferences.viewport.clone(),
             section: viewport::ClippingPlane::default(),
+            section_worker_rx: None,
+            section_pending: None,
+            section_computed: None,
             splash_texture: branding::splash_texture(&cc.egui_ctx),
             splash_started: Instant::now(),
             splash_duration,
@@ -3135,7 +3145,9 @@ impl LumisliceApp {
                 self.fail_agent_slice(&error);
                 self.set_error(error);
             }
-            WorkerResult::SliceProgress { .. } => unreachable!(),
+            WorkerResult::SliceProgress { .. } | WorkerResult::SectionCaps { .. } => {
+                unreachable!()
+            }
         }
     }
 
@@ -7698,6 +7710,53 @@ impl LumisliceApp {
         }
     }
 
+    fn update_section_caps(&mut self, models: &[SceneModel], preview: bool, ctx: &egui::Context) {
+        if !self.section.enabled || !self.section.capped {
+            self.section.clear_caps();
+            self.section_computed = None;
+            return;
+        }
+        let key = (self.section.signature(), self.revision, preview);
+        if self.section_computed == Some(key) {
+            return;
+        }
+        self.section.clear_caps();
+        if self.section_pending == Some(key) || self.section_worker_rx.is_some() {
+            return;
+        }
+        let mut worker_section = self.section.clone();
+        let models = models.to_vec();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let caps = worker_section.caps_for_models(&models).clone();
+            let _ = sender.send(WorkerResult::SectionCaps { key, caps });
+            ctx.request_repaint();
+        });
+        self.section_worker_rx = Some(receiver);
+        self.section_pending = Some(key);
+    }
+
+    fn poll_section_worker(&mut self) {
+        let Some(receiver) = self.section_worker_rx.as_ref() else {
+            return;
+        };
+        let result = receiver.try_recv();
+        let Ok(WorkerResult::SectionCaps { key, caps }) = result else {
+            if matches!(result, Err(TryRecvError::Disconnected)) {
+                self.section_worker_rx = None;
+                self.section_pending = None;
+            }
+            return;
+        };
+        if self.section_pending == Some(key) {
+            self.section.install_caps(key.0, caps);
+            self.section_computed = Some(key);
+        }
+        self.section_worker_rx = None;
+        self.section_pending = None;
+    }
+
     fn section_controls(&mut self, ui: &mut egui::Ui) {
         ui.label(
             RichText::new(self.t(Text::SectionHint))
@@ -9644,6 +9703,7 @@ fn viewport_color_row(ui: &mut egui::Ui, label: &str, color: &mut [u8; 3]) {
 impl eframe::App for LumisliceApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_worker();
+        self.poll_section_worker();
         self.poll_agent_ipc(ui.ctx());
         self.poll_overhang_worker();
         self.poll_generation();
@@ -9735,14 +9795,19 @@ impl eframe::App for LumisliceApp {
             let viewport_rect = match self.view_mode {
                 ViewMode::Model => {
                     let machine = self.machine_profile();
+                    let previewing = self.cut_preview.is_some();
+                    let section_models = self
+                        .cut_preview
+                        .as_ref()
+                        .map_or(&self.scene, |preview| &preview.scene)
+                        .models()
+                        .to_vec();
+                    self.update_section_caps(&section_models, previewing, ui.ctx());
+                    let section_caps = self.section.caps().clone();
                     let viewport_scene = self
                         .cut_preview
                         .as_ref()
                         .map_or(&self.scene, |preview| &preview.scene);
-                    let section_caps = self
-                        .section
-                        .caps_for_models(viewport_scene.models())
-                        .clone();
                     let mut event = viewport::show(
                         ui,
                         viewport_scene,
