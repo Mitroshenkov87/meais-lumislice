@@ -94,6 +94,7 @@ Root: HKA; Subkey: "Software\Classes\Lumislice.Project"; ValueType: string; Valu
 Root: HKA; Subkey: "Software\Classes\Lumislice.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#AppExeName},0"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\Lumislice.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#AppExeName}"" ""%1"""; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}\SupportedTypes"; ValueType: string; ValueName: ".lmsproj"; ValueData: ""; Flags: uninsdeletekey; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExeName}"; Flags: uninsdeletekey dontcreatekey; Tasks: assoc
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent

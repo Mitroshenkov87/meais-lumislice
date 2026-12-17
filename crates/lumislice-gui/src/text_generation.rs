@@ -328,19 +328,23 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+    fn absolute_path(path: impl AsRef<std::path::Path>) -> PathBuf {
+        std::env::temp_dir().join(path)
+    }
+
     fn job() -> TextJob {
         TextJob {
             job_id: "gui-m5".into(),
-            directory: std::env::temp_dir().join("lumislice-gui-m5-test"),
+            directory: absolute_path("lumislice-gui-m5-test"),
             prompt: "a small dragon".into(),
             seed: 42,
             sd_models: SdModels {
-                diffusion_model: PathBuf::from("/tmp/z"),
-                llm: PathBuf::from("/tmp/qwen"),
-                vae: PathBuf::from("/tmp/vae"),
+                diffusion_model: absolute_path("z"),
+                llm: absolute_path("qwen"),
+                vae: absolute_path("vae"),
             },
-            birefnet: PathBuf::from("/tmp/birefnet"),
-            triposg: PathBuf::from("/tmp/triposg"),
+            birefnet: absolute_path("birefnet"),
+            triposg: absolute_path("triposg"),
             revisions: TextRevisions {
                 sd_cpp: SD_CPP_COMMIT.into(),
                 ..TextRevisions::default()

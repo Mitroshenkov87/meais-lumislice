@@ -173,6 +173,7 @@ jobs:
           test -x "$RUNNER_TEMP/vulkansdk/$version/x86_64/bin/glslc"
           echo "GLSLC=$RUNNER_TEMP/vulkansdk/$version/x86_64/bin/glslc" >> "$GITHUB_ENV"
           echo "VULKAN_SDK=$RUNNER_TEMP/vulkansdk/$version" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/vulkansdk/$version/x86_64/bin" >> "$GITHUB_PATH"
 
       - name: Build release binaries
         run: |
@@ -183,6 +184,7 @@ jobs:
         run: |
           git clone https://github.com/leejet/stable-diffusion.cpp "$RUNNER_TEMP/stable-diffusion.cpp"
           git -C "$RUNNER_TEMP/stable-diffusion.cpp" checkout --detach bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3
+          git -C "$RUNNER_TEMP/stable-diffusion.cpp" submodule update --init --recursive
           test "$(git -C "$RUNNER_TEMP/stable-diffusion.cpp" rev-parse HEAD)" = bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3
           cmake -S "$RUNNER_TEMP/stable-diffusion.cpp" -B "$RUNNER_TEMP/sd-build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DSD_VULKAN=ON -DSD_CUDA=OFF

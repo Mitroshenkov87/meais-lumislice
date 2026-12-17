@@ -797,21 +797,28 @@ impl JobEventReducer {
 mod tests {
     use super::*;
 
+    fn absolute_path(path: impl AsRef<Path>) -> String {
+        std::env::temp_dir()
+            .join(path)
+            .to_string_lossy()
+            .into_owned()
+    }
+
     fn run() -> RunRequest {
         RunRequest {
             protocol: 1,
             job_id: "local-42".into(),
             op: Operation::Reconstruct,
             input: Input {
-                image: "/tmp/source.png".into(),
+                image: absolute_path("source.png"),
             },
             models: Models {
-                triposg: Some("/tmp/model.gguf".into()),
+                triposg: Some(absolute_path("model.gguf")),
                 ..Models::default()
             },
             params: Params::default(),
             output: Output {
-                mesh: Some("/tmp/model.stl.partial".into()),
+                mesh: Some(absolute_path("model.stl.partial")),
                 ..Output::default()
             },
         }
@@ -828,15 +835,15 @@ mod tests {
         let mut segment = run();
         segment.op = Operation::Segment;
         segment.models = Models {
-            birefnet: Some("/tmp/birefnet.safetensors".into()),
+            birefnet: Some(absolute_path("birefnet.safetensors")),
             ..Models::default()
         };
         segment.output = Output {
-            image: Some("/tmp/matte.png.partial".into()),
+            image: Some(absolute_path("matte.png.partial")),
             ..Output::default()
         };
         segment.validate().unwrap();
-        segment.output.mesh = Some("/tmp/unexpected.stl.partial".into());
+        segment.output.mesh = Some(absolute_path("unexpected.stl.partial"));
         assert_eq!(
             segment.validate().unwrap_err().code,
             ErrorCode::InvalidRequest
@@ -857,12 +864,12 @@ mod tests {
     #[test]
     fn rejects_traversal_partial_artifacts_and_bad_hashes() {
         let mut request = run();
-        request.input.image = "/tmp/../secret.png".into();
+        request.input.image = absolute_path("../secret.png");
         assert!(request.validate().is_err());
 
         let artifact = Artifact {
             kind: ArtifactKind::Stl,
-            path: "/tmp/model.stl.partial".into(),
+            path: absolute_path("model.stl.partial"),
             bytes: 1,
             sha256: "A".repeat(64),
         };
@@ -918,7 +925,7 @@ mod tests {
             seq: 5,
             artifacts: vec![Artifact {
                 kind: ArtifactKind::Stl,
-                path: "/tmp/model.stl".into(),
+                path: absolute_path("model.stl"),
                 bytes: 1,
                 sha256: "a".repeat(64),
             }],

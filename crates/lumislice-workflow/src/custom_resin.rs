@@ -221,6 +221,7 @@ mod tests {
         assert_eq!(profiles.len(), 1);
         assert_eq!(profiles[0].settings.exposure_s, 4.0);
         profiles[0].settings.exposure_s = f32::NAN;
-        assert!(save(Path::new("/tmp/lumislice-invalid-resin.toml"), &profiles).is_err());
+        let path = std::env::temp_dir().join("lumislice-invalid-resin.toml");
+        assert!(save(&path, &profiles).is_err());
     }
 }

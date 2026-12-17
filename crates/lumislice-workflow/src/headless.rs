@@ -1267,7 +1267,7 @@ mod tests {
         let mut printer = small_printer();
         printer.file_format = "cxline".into();
         let config = Config {
-            models: vec![PathBuf::from("/tmp/lumislice-file-that-does-not-exist.stl")],
+            models: vec![std::env::temp_dir().join("lumislice-file-that-does-not-exist.stl")],
             inspect: None,
             printer: "small".into(),
             lay_flat: false,
@@ -1302,7 +1302,7 @@ mod tests {
             ),
         ] {
             let config = Config {
-                models: vec![PathBuf::from("/tmp/lumislice-file-that-does-not-exist.stl")],
+                models: vec![std::env::temp_dir().join("lumislice-file-that-does-not-exist.stl")],
                 printer: printer_id.into(),
                 slice: true,
                 export: Some(output_path("unused")),

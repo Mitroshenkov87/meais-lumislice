@@ -663,12 +663,8 @@ mod tests {
         let source = DynamicImage::ImageRgba8(RgbaImage::from_fn(10, 10, |x, _| {
             image::Rgba([0, 0, 0, if x == 0 { 0 } else { 255 }])
         }));
-        let outcome = backend
-            .segment(
-                &source,
-                Path::new("/tmp/lumislice-definitely-missing-weights"),
-            )
-            .unwrap();
+        let missing_weights = std::env::temp_dir().join("lumislice-definitely-missing-weights");
+        let outcome = backend.segment(&source, &missing_weights).unwrap();
         assert!(outcome.used_existing_alpha());
     }
 
@@ -682,13 +678,10 @@ mod tests {
         DynamicImage::ImageRgba8(RgbaImage::from_pixel(4, 4, image::Rgba([1, 2, 3, 255])))
             .save(&path)
             .unwrap();
+        let missing_weights =
+            std::env::temp_dir().join("lumislice-definitely-missing-triposg.gguf");
         let error = backend
-            .reconstruct(
-                &path,
-                Path::new("/tmp/lumislice-definitely-missing-triposg.gguf"),
-                &Params::default(),
-                |_| Ok(()),
-            )
+            .reconstruct(&path, &missing_weights, &Params::default(), |_| Ok(()))
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidImage);
         assert_eq!(error.stage, "decode");
