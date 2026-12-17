@@ -60,3 +60,10 @@ manual_is_multiple_of = "allow"
 manual_repeat_n = "allow"
 needless_range_loop = "allow"
 unnecessary_map_or = "allow"
+
+# Smaller debug builds: keep line tables for backtraces, drop full variable debug info.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
