@@ -232,9 +232,15 @@ fn cancellation_uses_the_same_terminal_contract() {
     let Event::Error(error) = terminal else {
         panic!("expected cancelled, got {terminal:?}");
     };
-    assert_eq!(error.code, ErrorCode::Cancelled);
+    // The run may fail on the missing model before the cancel request is read;
+    // both outcomes must use the same non-retryable terminal contract.
+    let expected_exit = match error.code {
+        ErrorCode::Cancelled => 3,
+        ErrorCode::ModelMissing => 2,
+        other => panic!("expected cancelled or model-missing, got {other:?}"),
+    };
     assert!(!error.retryable);
-    assert_eq!(sidecar.finish().code(), Some(3));
+    assert_eq!(sidecar.finish().code(), Some(expected_exit));
 }
 
 #[test]

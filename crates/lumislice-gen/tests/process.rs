@@ -137,7 +137,10 @@ fn fixture_config(mode: &str) -> SidecarConfig {
                 .file_name()
                 .to_string_lossy()
                 .starts_with("fixture_sidecar-")
-                && entry.path().extension().is_none()
+                && match entry.path().extension() {
+                    None => true,
+                    Some(extension) => cfg!(windows) && extension == "exe",
+                }
         })
         .map(|entry| entry.path())
         .collect();
