@@ -927,7 +927,7 @@ fn spec(
     long_running: bool,
 ) -> ToolSpec {
     properties["expected_revision"] = json!({"type": "integer", "minimum": 0});
-    if properties.get("overwrite").is_some() {
+    if properties.get("overwrite").is_some() || !read_only {
         properties["confirmation_token"] = string();
     }
     if long_running {

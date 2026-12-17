@@ -3,9 +3,248 @@ use base64::Engine;
 use lumislice_control::{ControlError, ControlResult, IpcResponse, PROTOCOL_VERSION, STATE_URI};
 use serde_json::{json, Value};
 
+const AGENT_CONFIRMATION_TTL: Duration = Duration::from_secs(60);
+const MAX_AGENT_CONFIRMATIONS: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AgentApprovalStatus {
+    Pending,
+    Approved,
+    Denied,
+}
+
+pub(super) struct AgentApproval {
+    pub id: String,
+    pub command: String,
+    pub status: AgentApprovalStatus,
+    arguments: Value,
+    fingerprint: String,
+    token: String,
+    revision: u64,
+    expires: Instant,
+}
+
+pub(super) struct AgentApprovalQueue {
+    entries: VecDeque<AgentApproval>,
+    used_tokens: HashSet<String>,
+    next_id: u64,
+}
+
+impl AgentApprovalQueue {
+    pub fn new() -> Self {
+        Self {
+            entries: VecDeque::new(),
+            used_tokens: HashSet::new(),
+            next_id: 1,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.used_tokens.clear();
+    }
+
+    pub fn pending(&self) -> impl Iterator<Item = &AgentApproval> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.status == AgentApprovalStatus::Pending)
+    }
+
+    pub fn decide(&mut self, confirmation_id: &str, approved: bool) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == confirmation_id)
+        {
+            entry.status = if approved {
+                AgentApprovalStatus::Approved
+            } else {
+                AgentApprovalStatus::Denied
+            };
+        }
+    }
+
+    fn authorize(
+        &mut self,
+        command: &str,
+        arguments: &mut Value,
+        revision: u64,
+    ) -> Result<(), ControlError> {
+        self.prune();
+        let object = arguments.as_object_mut().ok_or_else(|| {
+            ControlError::new(revision, "invalid_arguments", "Arguments must be an object")
+        })?;
+        let token = object
+            .remove("confirmation_token")
+            .map(|value| {
+                value.as_str().map(str::to_owned).ok_or_else(|| {
+                    ControlError::new(
+                        revision,
+                        "invalid_arguments",
+                        "confirmation_token must be a string",
+                    )
+                })
+            })
+            .transpose()?;
+        let fingerprint = confirmation_fingerprint(command, arguments);
+        if let Some(token) = token {
+            let Some(index) = self.entries.iter().position(|entry| entry.token == token) else {
+                let code = if self.used_tokens.contains(&token) {
+                    "confirmation_reused"
+                } else {
+                    "confirmation_mismatch"
+                };
+                return Err(ControlError::new(
+                    revision,
+                    code,
+                    "GUI confirmation token is unknown, expired, or already used",
+                ));
+            };
+            let entry = &self.entries[index];
+            if entry.status == AgentApprovalStatus::Denied {
+                return Err(ControlError::new(
+                    revision,
+                    "confirmation_denied",
+                    "The GUI user denied this operation",
+                ));
+            }
+            if entry.status != AgentApprovalStatus::Approved {
+                return Err(gui_confirmation_challenge(entry, revision));
+            }
+            if entry.revision != revision {
+                self.entries.remove(index);
+                return Err(ControlError::new(
+                    revision,
+                    "revision_conflict",
+                    "The GUI changed after this operation was approved; request fresh approval",
+                ));
+            }
+            if entry.fingerprint != fingerprint {
+                return Err(ControlError::new(
+                    revision,
+                    "confirmation_mismatch",
+                    "GUI confirmation is bound to a different operation or arguments",
+                ));
+            }
+            self.entries.remove(index);
+            self.used_tokens.insert(token);
+            if self.used_tokens.len() > 1024 {
+                self.used_tokens.clear();
+            }
+            return Ok(());
+        }
+
+        let index = self
+            .entries
+            .iter()
+            .position(|entry| {
+                entry.fingerprint == fingerprint
+                    && entry.revision == revision
+                    && entry.status != AgentApprovalStatus::Denied
+            })
+            .unwrap_or_else(|| {
+                let id = format!("gui-confirmation-{}", self.next_id);
+                self.next_id = self.next_id.saturating_add(1);
+                let unique = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                let token = format!("{id}-{}-{unique}", std::process::id());
+                self.entries.push_back(AgentApproval {
+                    id,
+                    command: command.into(),
+                    status: AgentApprovalStatus::Pending,
+                    arguments: arguments.clone(),
+                    fingerprint,
+                    token,
+                    revision,
+                    expires: Instant::now() + AGENT_CONFIRMATION_TTL,
+                });
+                while self.entries.len() > MAX_AGENT_CONFIRMATIONS {
+                    self.entries.pop_front();
+                }
+                self.entries.len() - 1
+            });
+        Err(gui_confirmation_challenge(&self.entries[index], revision))
+    }
+
+    fn resolve(
+        &mut self,
+        confirmation_id: &str,
+        approved: bool,
+        revision: u64,
+    ) -> Result<Value, ControlError> {
+        self.prune();
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == confirmation_id)
+            .ok_or_else(|| {
+                ControlError::new(
+                    revision,
+                    "unknown_confirmation",
+                    "Unknown or expired GUI confirmation_id",
+                )
+            })?;
+        if !approved {
+            entry.status = AgentApprovalStatus::Denied;
+            return Ok(json!({"approved": false}));
+        }
+        match entry.status {
+            AgentApprovalStatus::Pending => Err(ControlError::new(
+                revision,
+                "gui_approval_pending",
+                "Approve or deny this operation in the running MEAIS Lumislice GUI",
+            )),
+            AgentApprovalStatus::Denied => Err(ControlError::new(
+                revision,
+                "confirmation_denied",
+                "The GUI user denied this operation",
+            )),
+            AgentApprovalStatus::Approved => Ok(json!({
+                "approved": true,
+                "confirmation_token": entry.token,
+                "expires_in_ms": entry.expires.saturating_duration_since(Instant::now()).as_millis(),
+            })),
+        }
+    }
+
+    fn prune(&mut self) {
+        let now = Instant::now();
+        self.entries.retain(|entry| entry.expires > now);
+    }
+}
+
+fn confirmation_fingerprint(command: &str, arguments: &Value) -> String {
+    format!(
+        "{command}:{}",
+        serde_json::to_string(arguments).unwrap_or_default()
+    )
+}
+
+fn gui_confirmation_challenge(entry: &AgentApproval, revision: u64) -> ControlError {
+    let mut error = ControlError::new(
+        revision,
+        "confirmation_required",
+        format!(
+            "Approve {} in the running MEAIS Lumislice GUI",
+            entry.command
+        ),
+    );
+    error.details = Some(json!({
+        "confirmation_id": entry.id,
+        "expires_in_ms": entry.expires.saturating_duration_since(Instant::now()).as_millis(),
+        "action": entry.command,
+        "target": {"command": entry.command, "arguments": entry.arguments},
+        "approval_method": "gui",
+    }));
+    error
+}
+
 impl LumisliceApp {
     pub(super) fn poll_agent_ipc(&mut self, ctx: &egui::Context) {
         if self.agent_ipc.as_ref().is_some_and(|ipc| !ipc.is_active()) {
+            self.agent_approvals.clear();
             let running: Vec<String> = self
                 .agent_operations
                 .iter()
@@ -37,7 +276,7 @@ impl LumisliceApp {
 
     fn execute_agent(
         &mut self,
-        envelope: lumislice_control::CommandEnvelope,
+        mut envelope: lumislice_control::CommandEnvelope,
         read_only: bool,
         ctx: &egui::Context,
     ) -> Result<ControlResult, ControlError> {
@@ -49,6 +288,21 @@ impl LumisliceApp {
         }
         if envelope.protocol_version != PROTOCOL_VERSION {
             return Err(self.agent_error("protocol_version", "Unsupported control protocol"));
+        }
+        if envelope.command == "confirmation.resolve" {
+            if read_only {
+                return Err(self.agent_error("read_only", "This GUI connection is read-only"));
+            }
+            let confirmation_id = required_string(&envelope.arguments, "confirmation_id")?;
+            let approved = envelope
+                .arguments
+                .get("approved")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            return self
+                .agent_approvals
+                .resolve(confirmation_id, approved, self.revision)
+                .map(|result| agent_success(self.revision, result));
         }
         let fingerprint = format!("{}:{}", envelope.command, envelope.arguments);
         if let Some((cached, result)) = self.agent_requests.get(&envelope.request_id) {
@@ -63,10 +317,10 @@ impl LumisliceApp {
         if read_only && !agent_read_only(&envelope.command) {
             return Err(self.agent_error("read_only", "This GUI connection is read-only"));
         }
-        if let Some(tool) = lumislice_control::gui_tool_specs()
+        let tool = lumislice_control::gui_tool_specs()
             .into_iter()
-            .find(|tool| tool.name == envelope.command)
-        {
+            .find(|tool| tool.name == envelope.command);
+        if let Some(tool) = &tool {
             if let Some(arguments) = envelope.arguments.as_object() {
                 if arguments.keys().any(|key| {
                     key != "expected_revision" && tool.input_schema["properties"].get(key).is_none()
@@ -80,6 +334,16 @@ impl LumisliceApp {
             .is_some_and(|expected| expected != self.revision)
         {
             return Err(self.agent_error("revision_conflict", "The GUI revision changed"));
+        }
+        if tool
+            .as_ref()
+            .is_some_and(|tool| tool.annotations["destructiveHint"] == true)
+        {
+            self.agent_approvals.authorize(
+                &envelope.command,
+                &mut envelope.arguments,
+                self.revision,
+            )?;
         }
         let result = self.dispatch_agent(&envelope.command, envelope.arguments, ctx);
         if let Ok(result) = &result {
@@ -107,6 +371,8 @@ impl LumisliceApp {
                     "protocol_version": PROTOCOL_VERSION,
                     "session_id": self.agent_ipc.as_ref().map(|ipc| ipc.session_id()),
                     "read_only": self.agent_ipc.as_ref().is_some_and(|ipc| ipc.read_only()),
+                    "approval_method": "gui",
+                    "pending_approvals": self.agent_approvals.pending().count(),
                     "operations": lumislice_control::gui_tool_specs().into_iter().map(|tool| tool.name).collect::<Vec<_>>(),
                     "enabled_formats": crate::output::declared_output_formats(&self.output_formats, self.printer()).into_iter().map(|choice| choice.suffix).collect::<Vec<_>>(),
                 }),
@@ -435,6 +701,41 @@ impl LumisliceApp {
                 "unknown_tool",
                 format!("GUI command is not available: {command}"),
             )),
+        }
+    }
+
+    pub(super) fn agent_approval_dialog(&mut self, ctx: &egui::Context) {
+        self.agent_approvals.prune();
+        let pending: Vec<(String, String)> = self
+            .agent_approvals
+            .pending()
+            .map(|entry| (entry.id.clone(), entry.command.clone()))
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        let mut decision = None;
+        egui::Window::new("Agent approval required")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label("A connected AI agent requests these changes.");
+                ui.label("After approval, the agent must retry the operation with its token.");
+                for (id, command) in pending {
+                    ui.horizontal(|ui| {
+                        ui.label(command);
+                        if ui.button("Approve").clicked() {
+                            decision = Some((id.clone(), true));
+                        }
+                        if ui.button("Deny").clicked() {
+                            decision = Some((id, false));
+                        }
+                    });
+                }
+            });
+        if let Some((id, approved)) = decision {
+            self.agent_approvals.decide(&id, approved);
         }
     }
 
@@ -784,4 +1085,106 @@ fn encode_screenshot(image: &egui::ColorImage, revision: u64) -> Result<Value, C
         "revision": revision,
         "scope": "application_window",
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn challenge(queue: &mut AgentApprovalQueue, arguments: &mut Value) -> String {
+        let error = queue
+            .authorize("model.transform", arguments, 7)
+            .unwrap_err();
+        assert_eq!(error.code, "confirmation_required");
+        assert_eq!(error.details.unwrap()["approval_method"], "gui");
+        queue.pending().next().unwrap().id.clone()
+    }
+
+    #[test]
+    fn gui_approval_is_required_and_token_is_single_use() {
+        let mut queue = AgentApprovalQueue::new();
+        let mut arguments = json!({"model_id": 1, "position_mm": [1.0, 2.0, 3.0]});
+        let id = challenge(&mut queue, &mut arguments);
+        assert_eq!(
+            queue.resolve(&id, true, 7).unwrap_err().code,
+            "gui_approval_pending"
+        );
+
+        queue.decide(&id, true);
+        let token = queue.resolve(&id, true, 7).unwrap()["confirmation_token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        arguments["confirmation_token"] = json!(token);
+        queue
+            .authorize("model.transform", &mut arguments, 7)
+            .unwrap();
+        assert!(arguments.get("confirmation_token").is_none());
+        assert_eq!(queue.pending().count(), 0);
+
+        arguments["confirmation_token"] = json!(token);
+        assert_eq!(
+            queue
+                .authorize("model.transform", &mut arguments, 7)
+                .unwrap_err()
+                .code,
+            "confirmation_reused"
+        );
+    }
+
+    #[test]
+    fn gui_approval_binds_arguments_revision_and_denial() {
+        let mut queue = AgentApprovalQueue::new();
+        let original = json!({"model_id": 1});
+        let mut arguments = original.clone();
+        let id = challenge(&mut queue, &mut arguments);
+        queue.decide(&id, true);
+        let token = queue.resolve(&id, true, 7).unwrap()["confirmation_token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let mut changed = json!({"model_id": 2, "confirmation_token": token});
+        assert_eq!(
+            queue
+                .authorize("model.transform", &mut changed, 7)
+                .unwrap_err()
+                .code,
+            "confirmation_mismatch"
+        );
+        let mut stale = original.clone();
+        stale["confirmation_token"] = json!(token);
+        assert_eq!(
+            queue
+                .authorize("model.transform", &mut stale, 8)
+                .unwrap_err()
+                .code,
+            "revision_conflict"
+        );
+
+        let mut denied_arguments = original;
+        let denied_id = challenge(&mut queue, &mut denied_arguments);
+        queue.decide(&denied_id, false);
+        assert_eq!(
+            queue.resolve(&denied_id, true, 7).unwrap_err().code,
+            "confirmation_denied"
+        );
+    }
+
+    #[test]
+    fn read_only_dispatch_matches_tool_annotations() {
+        for tool in lumislice_control::gui_tool_specs() {
+            assert_eq!(
+                agent_read_only(tool.name),
+                tool.annotations["readOnlyHint"] == true,
+                "read-only mismatch: {}",
+                tool.name
+            );
+            if tool.annotations["destructiveHint"] == true {
+                assert!(tool.input_schema["properties"]
+                    .get("confirmation_token")
+                    .is_some());
+            }
+        }
+    }
 }

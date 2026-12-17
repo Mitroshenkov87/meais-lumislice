@@ -101,7 +101,20 @@ fn real_mcp_client_slices_exports_saves_and_reopens_a_project() {
     let initialized = request(&mut input, &mut output, 1, "initialize", json!({}));
     assert_eq!(initialized["serverInfo"]["name"], "MEAIS Lumislice");
     let tools = request(&mut input, &mut output, 2, "tools/list", json!({}));
-    assert!(tools["tools"].as_array().unwrap().len() >= 39);
+    let expected_tools: Vec<_> = lumislice_control::tool_specs()
+        .into_iter()
+        .filter(|tool| !tool.name.starts_with("gui."))
+        .collect();
+    assert_eq!(
+        tools["tools"],
+        serde_json::to_value(expected_tools).unwrap(),
+        "MCP discovery must expose every headless registry operation and schema"
+    );
+    let resources = request(&mut input, &mut output, 20_000, "resources/list", json!({}));
+    assert_eq!(
+        resources["resources"][0]["uri"],
+        lumislice_control::STATE_URI
+    );
 
     let imported = call(
         &mut input,

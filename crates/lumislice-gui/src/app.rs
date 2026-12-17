@@ -315,6 +315,7 @@ pub struct LumisliceApp {
     agent_event_sequence: u64,
     agent_operations: HashMap<String, AgentOperation>,
     agent_requests: HashMap<String, (String, lumislice_control::ControlResult)>,
+    agent_approvals: agent::AgentApprovalQueue,
     agent_slice_operation: Option<String>,
     agent_next_operation: u64,
 }
@@ -626,6 +627,7 @@ impl LumisliceApp {
             agent_event_sequence: 0,
             agent_operations: HashMap::new(),
             agent_requests: HashMap::new(),
+            agent_approvals: agent::AgentApprovalQueue::new(),
             agent_slice_operation: None,
             agent_next_operation: 1,
         };
@@ -8504,6 +8506,7 @@ impl eframe::App for LumisliceApp {
         self.generation.show(ui.ctx(), self.language);
         self.command_palette(ui.ctx());
         self.shortcut_map(ui.ctx());
+        self.agent_approval_dialog(ui.ctx());
         self.about(ui);
         self.persist_preferences();
     }

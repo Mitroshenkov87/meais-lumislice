@@ -615,4 +615,46 @@ mod tests {
         assert_eq!(result.revision, 3);
         dispatcher.join().unwrap();
     }
+
+    #[test]
+    fn confirmation_resolution_uses_the_gui_dispatch_queue() {
+        let directory = tempfile::tempdir().unwrap();
+        let endpoint = directory.path().join("agent.sock");
+        let server =
+            AgentIpc::spawn(Some(endpoint.clone()), false, &egui::Context::default()).unwrap();
+        let dispatcher = std::thread::spawn(move || {
+            for _ in 0..100 {
+                if let Some(request) = server.try_recv() {
+                    assert_eq!(request.envelope.command, "confirmation.resolve");
+                    assert_eq!(
+                        request.envelope.arguments,
+                        json!({"confirmation_id": "gui-confirmation-1", "approved": true})
+                    );
+                    request
+                        .response
+                        .send(IpcResponse {
+                            result: Some(ControlResult {
+                                ok: true,
+                                revision: 4,
+                                operation_id: None,
+                                result: json!({"approved": true, "confirmation_token": "token"}),
+                                state_uri: STATE_URI.into(),
+                            }),
+                            error: None,
+                        })
+                        .unwrap();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            panic!("confirmation request was not delivered")
+        });
+        let client = GuiSession::connect(&endpoint, false).unwrap();
+        let mut backend = lumislice_control::ControlBackend::Gui(client);
+        let result = backend
+            .resolve_confirmation("gui-confirmation-1", true)
+            .unwrap();
+        assert_eq!(result["confirmation_token"], "token");
+        dispatcher.join().unwrap();
+    }
 }

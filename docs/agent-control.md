@@ -19,6 +19,27 @@ lumislice mcp --backend gui --endpoint /path/to/lumislice-gui.sock
 lumislice mcp --backend gui --read-only
 ```
 
+Example MCP client configuration for a headless server (adjust the executable and project paths):
+
+```json
+{
+  "mcpServers": {
+    "lumislice": {
+      "command": "/usr/local/bin/lumislice",
+      "args": [
+        "mcp",
+        "--backend",
+        "headless",
+        "--project",
+        "/path/to/scene.lmsproj"
+      ]
+    }
+  }
+}
+```
+
+For live GUI control, replace the `args` array with `["mcp", "--backend", "gui", "--endpoint", "/path/to/lumislice-gui.sock"]`. Omit `--project` and `--endpoint` to use an empty headless session or the default GUI endpoint respectively.
+
 Start the GUI with local control enabled:
 
 ```sh
@@ -129,6 +150,8 @@ Existing project/output files require `overwrite: true` and a fresh confirmation
 
 The response contains a short-lived, single-use `confirmation_token`. Retry the original operation with that token. Expired, reused, mismatched, denied, and changed-target confirmations fail without the requested side effect. This method is not a model-callable tool.
 
+An attached GUI mediates every operation annotated as destructive. The first call returns `confirmation_required` with `approval_method: "gui"` and places the operation in the GUI's bounded **Agent approval required** queue; no mutation runs at this stage. The GUI user must approve or deny it within 60 seconds. After approval, call `lumislice/confirm` to obtain the token, then retry the original operation with that token. Calling it while the queue entry is still pending returns `gui_approval_pending`. The token is bound to the command, exact arguments, GUI revision, and GUI session, and is consumed on use. Disconnecting clears pending approvals. Read-only connections cannot request approval or dispatch mutations.
+
 `printer.send` always requires confirmation. The challenge is bound to printer ID, canonical address/port, file name, byte count, and SHA-256. The file is hashed before connection; a hash mismatch sends nothing. Upload does not grant permission to start or control physical printing.
 
 The bounded audit log records request ID, operation, safe target ID/path, revision, and outcome. Generation prompts, secrets, printer payloads, and image bytes are excluded. `audit.read` retrieves it. MCP requests are limited to 1 MiB and 120 requests per second.
@@ -138,14 +161,14 @@ The bounded audit log records request ID, operation, safe target ID/path, revisi
 Every registered MCP tool has an equivalent CLI invocation:
 
 ```sh
-lumislice control <operation> '<JSON arguments>' [--backend headless|gui] [--project path] [--endpoint path] [--read-only] [--wait-ms n] [--approve]
+lumislice control <operation> '<JSON arguments>' [--backend headless|gui] [--project path] [--endpoint path] [--read-only] [--wait-ms n] [--approve] [--json]
 ```
 
 Examples:
 
 ```sh
-lumislice control session.info
-lumislice control printer.list '{"vendor":"Elegoo"}'
+lumislice control session.info --json
+lumislice control printer.list '{"vendor":"Elegoo"}' --json
 lumislice control model.import '{"path":"assets/cube.stl","lay_flat":true}'
 lumislice control job.slice '{}'
 lumislice control project.save_as '{"path":"scene.lmsproj"}'
@@ -157,7 +180,9 @@ lumislice control gui.set_tab '{"tab":"preview"}' --backend gui
 lumislice control gui.screenshot --backend gui --endpoint /tmp/lumislice-agent.sock
 ```
 
-CLI and MCP calls share `ControlBackend`, tool specifications, result envelopes, and error DTOs. Headless CLI calls open an optional project; GUI CLI calls attach to the same endpoint and advertised/read-only operation set as MCP. CLI automatically waits for worker completion. `--approve` is the user's explicit approval for a returned challenge; it adds the resulting token and the required overwrite/discard/confirm flag. Parity tests compare every registry operation with CLI discovery, verify that attached-GUI discovery includes every `gui.*` tool with identical serialized schemas, and check mappings for legacy slicing, printer listing, MCP hosting, and generic control.
+CLI and MCP calls share `ControlBackend`, tool specifications, result envelopes, and error DTOs. Headless CLI calls open an optional project; GUI CLI calls attach to the same endpoint and advertised/read-only operation set as MCP. CLI automatically waits for worker completion. `--json` emits one compact result object on stdout; failures exit nonzero and emit a JSON error object on stderr. `--approve` is the user's explicit approval for a returned headless challenge; it adds the resulting token and the required overwrite/discard/confirm flag. For an attached GUI, approve the queued operation in the GUI and then rerun the same command with `--approve`; the CLI cannot click or bypass the GUI approval.
+
+Parity tests compare every registry operation with CLI discovery and actual MCP discovery, verify that attached-GUI discovery includes every `gui.*` tool with identical serialized schemas, and check mappings for legacy slicing, printer listing, MCP hosting, and generic control.
 
 ## Verification
 
@@ -168,6 +193,8 @@ The automated suites cover:
 - Real MCP import/transform/support/slice/estimate/export/save/reopen.
 - Layer pixel edits, issue analysis, PNG round-trips, and job revisions.
 - Single-use overwrite confirmation and unchanged output before approval.
+- GUI approval pending/approved/denied states, argument/revision binding, single-use tokens, and confirmation forwarding.
+- Machine-readable CLI success/error output and exact MCP registry/resource discovery.
 - Mock generation progress, cancellation, retry, validated insertion, and undo/redo.
 - Same-user GUI handshake and command forwarding.
 - Signed-catalog listing, confirmation binding, real verified model download/view installation, and shared references.

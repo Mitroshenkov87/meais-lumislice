@@ -111,11 +111,14 @@ impl ControlBackend {
     ) -> Result<Value, ControlError> {
         match self {
             Self::Headless(session) => session.resolve_confirmation(confirmation_id, approved),
-            Self::Gui(_) => Err(ControlError::new(
-                0,
-                "unsupported",
-                "GUI confirmations are mediated by the application",
-            )),
+            Self::Gui(session) => session
+                .execute(
+                    "confirmation.resolve",
+                    json!({"confirmation_id": confirmation_id, "approved": approved}),
+                    None,
+                    format!("confirm-{confirmation_id}"),
+                )
+                .map(|result| result.result),
         }
     }
 }
