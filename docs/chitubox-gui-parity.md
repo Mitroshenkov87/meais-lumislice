@@ -17,7 +17,7 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Move, rotate and scale interactively | Viewport toolbar and gizmos | Axis/ring handles and mouse scaling operate on the selected model. |
 | [x] | Move, rotate and scale numerically | **Дополнительно → Преобразования модели → Точные значения** | Position, XYZ rotation and XYZ scale fields, resets and 90° rotation actions. |
 | [x] | Mirror a model on X, Y or Z | **Дополнительно → Преобразования модели → Точные значения → Зеркально отразить** | Undoable X/Y/Z reflection; numeric negative scale is supported and support points follow the model. |
-| [x] | Automatic orientation | **Models → Автоориентация** and **Вид → Автоориентация при открытии** | Support-constrained orientation with plate fitting; import preference is persistent. |
+| [x] | Automatic orientation | **Models → Автоориентация** and **Вид → Автоориентация при открытии** | Support-constrained and Support-aware objectives with plate fitting, protected-face input, Advanced weights, and background progress; import preference is persistent. |
 | [x] | Manual orientation and lay-flat placement | Rotation gizmo, exact rotation fields, 90° actions, **Положить на плиту**, and **Выбрать грань основания / Select base face** | Viewport face picking rotates the selected outward face downward, places that face at Z = 0, preserves the scene position, and creates one undoable transform. |
 | [x] | Fit a model to the build plate | Transform toolbar / **Вписать в платформу** | Uniform scaling, centering and Z drop. |
 | [x] | Out-of-bounds feedback | 3D viewport and Slice action | Out-of-bounds models are highlighted and slicing is blocked until corrected. |

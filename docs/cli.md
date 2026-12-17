@@ -66,6 +66,14 @@ cargo run --release -p lumislice-cli -- model.stl supported.ctb --supports mediu
 
 `light` and `heavy` select the corresponding profile dimensions.
 
+Auto-orient before support generation with `--orientation-objective <objective>`. Objectives are `balanced` (default), `support_area`, `minimum_height`, `minimum_cross_section`, `protected_face`, `weighted`, and `support_aware` (`support-aware` is also accepted). For example:
+
+```sh
+cargo run -p lumislice-cli -- model.stl supported.ctb --orientation-objective support_aware --supports medium
+```
+
+Support-aware search estimates contacts, coarse support-column volume, visible/protected contacts, peel cross-section, and height for the best 16 candidates from the existing heuristic. The output reports the chosen rotation and support estimate. The same objective is available through `model.auto_orient` with `objective: "support_aware"`, optional `protected_face_normal`, and support/height/section weights.
+
 ## Encrypted CTB
 
 Use `--format ctb-encrypted` to write a self-contained encrypted CTB v5 file that
