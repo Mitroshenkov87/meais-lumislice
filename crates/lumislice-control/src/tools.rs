@@ -668,7 +668,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         "job.slice",
         "Slice project",
         "Slice the active model or all models with current settings.",
-        json!({"scope": json!({"type": "string", "enum": ["active", "all"]})}),
+        json!({"scope": json!({"type": "string", "enum": ["active", "all"]}), "slicer": json!({"type": "string", "enum": ["auto", "cpu", "gpu"]})}),
         vec![],
         false,
         true,

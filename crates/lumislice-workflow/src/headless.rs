@@ -23,6 +23,7 @@ pub struct SettingsOverrides {
     pub light_off_delay_s: Option<f32>,
     pub anti_alias_level: Option<u32>,
     pub blur_level: Option<u32>,
+    pub slicer_backend: Option<lumislice_slice::SlicerBackend>,
     pub xy_compensation_mm: Option<f32>,
     pub morphology: Option<MorphologyOperation>,
     pub morphology_radius_px: Option<u32>,
@@ -63,6 +64,7 @@ impl SettingsOverrides {
             light_off_delay_s,
             anti_alias_level,
             blur_level,
+            slicer_backend,
             xy_compensation_mm,
             morphology,
             morphology_radius_px,
@@ -154,6 +156,9 @@ pub struct Report {
     pub layers: usize,
     /// Rotation about X and Y chosen by `--auto-orient` (last model).
     pub orientation_deg: Option<[f32; 2]>,
+    pub slicer_backend: Option<lumislice_slice::SlicerBackend>,
+    pub gpu_adapter: Option<String>,
+    pub gpu_fallback: Option<String>,
     pub output: Option<(PathBuf, usize)>,
 }
 
@@ -185,6 +190,7 @@ pub fn is_headless(args: &[OsString]) -> bool {
         "--light-off-delay",
         "--anti-alias-level",
         "--blur-level",
+        "--slicer",
         "--xy-compensation",
         "--morphology",
         "--morphology-radius",
@@ -378,6 +384,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
             }
             "--anti-alias-level" => settings.anti_alias_level = Some(parse_number(name, &value)?),
             "--blur-level" => settings.blur_level = Some(parse_number(name, &value)?),
+            "--slicer" => settings.slicer_backend = Some(parse_number(name, &value)?),
             "--xy-compensation" => settings.xy_compensation_mm = Some(parse_number(name, &value)?),
             "--morphology" => {
                 settings.morphology = Some(parse_morphology(name, &value)?);
@@ -579,6 +586,9 @@ pub fn run(config: &Config) -> Result<Report, String> {
             support_points: 0,
             layers: inspected.job.layers.len(),
             orientation_deg: None,
+            slicer_backend: None,
+            gpu_adapter: None,
+            gpu_fallback: None,
             output: None,
         });
     }
@@ -688,8 +698,8 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
         let layer_height = config
             .layer_height_mm
             .unwrap_or_else(|| startup_layer_height(&printer));
-        let profile = lumislice_supports::SupportProfile::load(level)
-            .map_err(|error| error.to_string())?;
+        let profile =
+            lumislice_supports::SupportProfile::load(level).map_err(|error| error.to_string())?;
         let contacts = engine::automatic_supports_with_profile_and_machine(
             &model.world_mesh(),
             profile,
@@ -784,7 +794,7 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
     } else {
         scene.models().to_vec()
     };
-    let job = engine::slice_models_with_options_and_progress(
+    let outcome = engine::slice_models_outcome_with_options_and_progress(
         &models,
         &printer.machine_profile(),
         &settings,
@@ -795,6 +805,7 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
         },
         |_, _| {},
     )?;
+    let job = outcome.job;
     let output = match &config.export {
         Some(path) => {
             let format = config
@@ -831,6 +842,9 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
             .sum(),
         layers: job.layers.len(),
         orientation_deg: orientation.map(|orientation| orientation.rotation_deg),
+        slicer_backend: Some(outcome.backend),
+        gpu_adapter: outcome.gpu_adapter,
+        gpu_fallback: outcome.gpu_fallback,
         output,
     })
 }
@@ -850,6 +864,15 @@ pub fn print_report(report: &Report) {
     }
     println!("Support points: {}", report.support_points);
     println!("Layers: {}", report.layers);
+    if let Some(backend) = report.slicer_backend {
+        println!("Slicer backend: {backend}");
+    }
+    if let Some(adapter) = &report.gpu_adapter {
+        println!("GPU adapter: {adapter}");
+    }
+    if let Some(reason) = &report.gpu_fallback {
+        println!("GPU fallback: {reason}");
+    }
     if let Some((path, bytes)) = &report.output {
         println!("Output size: {bytes} bytes");
         println!("Output: {}", path.display());
@@ -890,6 +913,34 @@ mod tests {
 
     fn cube() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/cube.stl")
+    }
+
+    #[test]
+    fn parses_slicer_backend() {
+        let config = parse_args(args(&[
+            "--open",
+            "model.stl",
+            "--printer",
+            "elegoo-mars-3-pro",
+            "--slice",
+            "--slicer",
+            "cpu",
+        ]))
+        .unwrap();
+        assert_eq!(
+            config.settings.slicer_backend,
+            Some(lumislice_slice::SlicerBackend::Cpu)
+        );
+        assert!(parse_args(args(&[
+            "--open",
+            "model.stl",
+            "--printer",
+            "elegoo-mars-3-pro",
+            "--slice",
+            "--slicer",
+            "invalid",
+        ]))
+        .is_err());
     }
 
     #[test]

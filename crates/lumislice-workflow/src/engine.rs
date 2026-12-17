@@ -1,7 +1,7 @@
 use crate::scene::{ModelId, Scene, SceneModel};
 use lumislice_core::{Layer, MachineProfile, PrintJob, Printer};
 use lumislice_fileformats::{ctb_encrypted, output};
-use lumislice_slice::{rasterize, slice_at_z, Mesh};
+use lumislice_slice::{gpu::GpuSlicer, rasterize, slice_at_z, Mesh, SlicerBackend};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -184,10 +184,21 @@ impl Default for SliceOptions {
 }
 
 #[derive(Clone, Debug)]
+pub struct SliceOutcome {
+    pub job: PrintJob,
+    pub backend: SlicerBackend,
+    pub gpu_adapter: Option<String>,
+    pub gpu_fallback: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct ParameterJob {
     pub name: String,
     pub model_ids: Vec<crate::scene::ModelId>,
     pub job: Arc<PrintJob>,
+    pub slicer_backend: Option<SlicerBackend>,
+    pub gpu_adapter: Option<String>,
+    pub gpu_fallback: Option<String>,
 }
 
 pub fn slice_parameter_jobs_with_options_and_progress(
@@ -198,12 +209,16 @@ pub fn slice_parameter_jobs_with_options_and_progress(
     mut progress: impl FnMut(u32, u32),
 ) -> Result<Vec<ParameterJob>, String> {
     if settings.model_overrides.is_empty() {
-        let job =
-            slice_models_with_options_and_progress(models, machine, settings, options, progress)?;
+        let outcome = slice_models_outcome_with_options_and_progress(
+            models, machine, settings, options, progress,
+        )?;
         return Ok(vec![ParameterJob {
             name: "All models".into(),
             model_ids: models.iter().map(|model| model.id).collect(),
-            job: Arc::new(job),
+            job: Arc::new(outcome.job),
+            slicer_backend: Some(outcome.backend),
+            gpu_adapter: outcome.gpu_adapter,
+            gpu_fallback: outcome.gpu_fallback,
         }]);
     }
     let mut jobs = Vec::new();
@@ -220,7 +235,7 @@ pub fn slice_parameter_jobs_with_options_and_progress(
     if !unoverridden.is_empty() {
         let mut base = settings.clone();
         base.model_overrides.clear();
-        let job = slice_models_with_options_and_progress(
+        let outcome = slice_models_outcome_with_options_and_progress(
             &unoverridden,
             machine,
             &base,
@@ -230,7 +245,10 @@ pub fn slice_parameter_jobs_with_options_and_progress(
         jobs.push(ParameterJob {
             name: "Default parameters".into(),
             model_ids: unoverridden.iter().map(|model| model.id).collect(),
-            job: Arc::new(job),
+            job: Arc::new(outcome.job),
+            slicer_backend: Some(outcome.backend),
+            gpu_adapter: outcome.gpu_adapter,
+            gpu_fallback: outcome.gpu_fallback,
         });
     }
     for override_ in settings
@@ -253,7 +271,7 @@ pub fn slice_parameter_jobs_with_options_and_progress(
         if let Some(pwm) = override_.light_pwm {
             overridden.light_pwm = pwm;
         }
-        let job = slice_models_with_options_and_progress(
+        let outcome = slice_models_outcome_with_options_and_progress(
             std::slice::from_ref(model),
             machine,
             &overridden,
@@ -263,7 +281,10 @@ pub fn slice_parameter_jobs_with_options_and_progress(
         jobs.push(ParameterJob {
             name: model.name.clone(),
             model_ids: vec![model.id],
-            job: Arc::new(job),
+            job: Arc::new(outcome.job),
+            slicer_backend: Some(outcome.backend),
+            gpu_adapter: outcome.gpu_adapter,
+            gpu_fallback: outcome.gpu_fallback,
         });
     }
     Ok(jobs)
@@ -329,6 +350,102 @@ pub fn slice_models_with_options_and_progress(
     machine: &MachineProfile,
     settings: &crate::print_settings::PrintSettings,
     options: SliceOptions,
+    progress: impl FnMut(u32, u32),
+) -> Result<PrintJob, String> {
+    slice_models_outcome_with_options_and_progress(models, machine, settings, options, progress)
+        .map(|outcome| outcome.job)
+}
+
+pub fn slice_models_outcome_with_options_and_progress(
+    models: &[SceneModel],
+    machine: &MachineProfile,
+    settings: &crate::print_settings::PrintSettings,
+    options: SliceOptions,
+    mut progress: impl FnMut(u32, u32),
+) -> Result<SliceOutcome, String> {
+    match settings.slicer_backend {
+        SlicerBackend::Cpu => slice_models_once(models, machine, settings, options, None, progress)
+            .map(|job| SliceOutcome {
+                job,
+                backend: SlicerBackend::Cpu,
+                gpu_adapter: None,
+                gpu_fallback: None,
+            }),
+        SlicerBackend::Gpu => {
+            let gpu = GpuSlicer::new().map_err(|error| {
+                format!("GPU slicing was requested but is unavailable: {error}")
+            })?;
+            let adapter = gpu_adapter_name(&gpu);
+            slice_models_once(models, machine, settings, options, Some(&gpu), progress).map(|job| {
+                SliceOutcome {
+                    job,
+                    backend: SlicerBackend::Gpu,
+                    gpu_adapter: Some(adapter),
+                    gpu_fallback: None,
+                }
+            })
+        }
+        SlicerBackend::Auto => match GpuSlicer::new() {
+            Ok(gpu) => {
+                let adapter = gpu_adapter_name(&gpu);
+                match slice_models_once(
+                    models,
+                    machine,
+                    settings,
+                    options,
+                    Some(&gpu),
+                    &mut progress,
+                ) {
+                    Ok(job) => Ok(SliceOutcome {
+                        job,
+                        backend: SlicerBackend::Gpu,
+                        gpu_adapter: Some(adapter),
+                        gpu_fallback: None,
+                    }),
+                    Err(error) => {
+                        let mut cpu_settings = settings.clone();
+                        cpu_settings.slicer_backend = SlicerBackend::Cpu;
+                        let job = slice_models_once(
+                            models,
+                            machine,
+                            &cpu_settings,
+                            options,
+                            None,
+                            progress,
+                        )?;
+                        Ok(SliceOutcome {
+                            job,
+                            backend: SlicerBackend::Cpu,
+                            gpu_adapter: Some(adapter),
+                            gpu_fallback: Some(error),
+                        })
+                    }
+                }
+            }
+            Err(error) => {
+                let job = slice_models_once(models, machine, settings, options, None, progress)?;
+                Ok(SliceOutcome {
+                    job,
+                    backend: SlicerBackend::Cpu,
+                    gpu_adapter: None,
+                    gpu_fallback: Some(error.to_string()),
+                })
+            }
+        },
+    }
+}
+
+fn gpu_adapter_name(gpu: &GpuSlicer) -> String {
+    let info = gpu.adapter_info();
+    format!("{} ({})", info.name, info.backend)
+}
+
+fn slice_models_once(
+    models: &[SceneModel],
+    machine: &MachineProfile,
+    settings: &crate::print_settings::PrintSettings,
+    options: SliceOptions,
+    gpu: Option<&GpuSlicer>,
     mut progress: impl FnMut(u32, u32),
 ) -> Result<PrintJob, String> {
     settings.validate_with_layer_height_limit(machine.build_height_mm)?;
@@ -454,27 +571,33 @@ pub fn slice_models_with_options_and_progress(
     drop(model_mesh);
     let pixel_area_mm2 = f64::from(machine.display_mm.0) * f64::from(machine.display_mm.1)
         / (f64::from(machine.resolution.0) * f64::from(machine.resolution.1));
-    let compute_layer = |index: u32| -> (Layer, f64) {
+    let compute_layer = |index: u32| -> Result<(Layer, f64), String> {
         let (z_top, z_middle, height_mm) = layer_ranges[(index - 1) as usize];
         let segments = slice_at_z(mesh_index.for_layer(index), z_middle);
-        let mut image = rasterize_with_settings(&segments, machine, px_per_mm, settings);
+        let mut image =
+            rasterize_with_selected_backend(&segments, machine, px_per_mm, settings, gpu)?;
         drop(segments);
         let mut support_pixels = 0_u64;
         if let Some(model_index) = &model_index {
             let model_segments = slice_at_z(model_index.for_layer(index), z_middle);
-            let model_image =
-                rasterize_with_settings(&model_segments, machine, px_per_mm, settings);
+            let model_image = rasterize_with_selected_backend(
+                &model_segments,
+                machine,
+                px_per_mm,
+                settings,
+                gpu,
+            )?;
             support_pixels = image.nonzero().saturating_sub(model_image.nonzero());
         }
         image.pixels.compress();
-        (
+        Ok((
             Layer {
                 image,
                 z_mm: z_top,
                 params: settings.params_for_layer(index),
             },
             pixel_area_mm2 * support_pixels as f64 * f64::from(height_mm) / 1000.0,
-        )
+        ))
     };
     let threads = slice_worker_count(machine, settings, layer_count);
     let next_layer = std::sync::atomic::AtomicU32::new(1);
@@ -482,7 +605,7 @@ pub fn slice_models_with_options_and_progress(
     slots.resize_with(layer_count as usize, || None);
     let mut support_volume_ml = 0.0_f64;
     std::thread::scope(|scope| -> Result<(), String> {
-        let (sender, receiver) = std::sync::mpsc::channel::<(u32, (Layer, f64))>();
+        let (sender, receiver) = std::sync::mpsc::channel::<(u32, Result<(Layer, f64), String>)>();
         for _ in 0..threads {
             let compute_layer = &compute_layer;
             let next_layer = &next_layer;
@@ -503,17 +626,26 @@ pub fn slice_models_with_options_and_progress(
         }
         drop(sender);
         let mut completed = 0_u32;
+        let mut worker_error = None;
         let mut last_report = std::time::Instant::now();
         // `recv` ends with an error once every worker has finished (or one
         // panicked and dropped its sender); missing layers are checked below.
-        while let Ok((index, (layer, volume))) = receiver.recv() {
-            support_volume_ml += volume;
-            slots[(index - 1) as usize] = Some(layer);
+        while let Ok((index, result)) = receiver.recv() {
+            match result {
+                Ok((layer, volume)) => {
+                    support_volume_ml += volume;
+                    slots[(index - 1) as usize] = Some(layer);
+                }
+                Err(error) => worker_error = Some(error),
+            }
             completed += 1;
             if last_report.elapsed() >= std::time::Duration::from_millis(100) {
                 progress(completed, layer_count);
                 last_report = std::time::Instant::now();
             }
+        }
+        if let Some(error) = worker_error {
+            return Err(error);
         }
         Ok(())
     })?;
@@ -764,31 +896,72 @@ pub fn rasterize_with_settings(
     px_per_mm: [f32; 2],
     settings: &crate::print_settings::PrintSettings,
 ) -> lumislice_core::LayerImage {
+    rasterize_samples(segments, machine, px_per_mm, settings, None)
+        .expect("CPU rasterization is infallible")
+}
+
+fn rasterize_with_selected_backend(
+    segments: &[lumislice_slice::Seg],
+    machine: &MachineProfile,
+    px_per_mm: [f32; 2],
+    settings: &crate::print_settings::PrintSettings,
+    gpu: Option<&GpuSlicer>,
+) -> Result<lumislice_core::LayerImage, String> {
+    rasterize_samples(segments, machine, px_per_mm, settings, gpu)
+        .map_err(|error| error.to_string())
+}
+
+fn rasterize_samples(
+    segments: &[lumislice_slice::Seg],
+    machine: &MachineProfile,
+    px_per_mm: [f32; 2],
+    settings: &crate::print_settings::PrintSettings,
+    gpu: Option<&GpuSlicer>,
+) -> Result<lumislice_core::LayerImage, lumislice_slice::gpu::GpuError> {
     let level = settings.anti_alias_level;
     let mut image = if level == 1 {
-        rasterize(
-            segments,
-            machine.resolution.0,
-            machine.resolution.1,
-            [0.0, 0.0],
-            px_per_mm,
-        )
+        match gpu {
+            Some(gpu) => gpu.rasterize(
+                segments,
+                machine.resolution.0,
+                machine.resolution.1,
+                [0.0, 0.0],
+                px_per_mm,
+            )?,
+            None => rasterize(
+                segments,
+                machine.resolution.0,
+                machine.resolution.1,
+                [0.0, 0.0],
+                px_per_mm,
+            ),
+        }
     } else {
         let sample_count = level * level;
         let mut accumulated = vec![0_u32; (machine.resolution.0 * machine.resolution.1) as usize];
         for y_sample in 0..level {
             for x_sample in 0..level {
                 let offset = |sample: u32| (sample as f32 + 0.5) / level as f32 - 0.5;
-                let sample = rasterize(
-                    segments,
-                    machine.resolution.0,
-                    machine.resolution.1,
-                    [
-                        offset(x_sample) / px_per_mm[0],
-                        offset(y_sample) / px_per_mm[1],
-                    ],
-                    px_per_mm,
-                );
+                let origin = [
+                    offset(x_sample) / px_per_mm[0],
+                    offset(y_sample) / px_per_mm[1],
+                ];
+                let sample = match gpu {
+                    Some(gpu) => gpu.rasterize(
+                        segments,
+                        machine.resolution.0,
+                        machine.resolution.1,
+                        origin,
+                        px_per_mm,
+                    )?,
+                    None => rasterize(
+                        segments,
+                        machine.resolution.0,
+                        machine.resolution.1,
+                        origin,
+                        px_per_mm,
+                    ),
+                };
                 let sample = sample.pixels.as_raw().unwrap_or(&[]);
                 for (sum, pixel) in accumulated.iter_mut().zip(sample) {
                     *sum += u32::from(*pixel);
@@ -832,7 +1005,7 @@ pub fn rasterize_with_settings(
         }
     }
     settings.printer_mask.apply(&mut image);
-    image
+    Ok(image)
 }
 
 fn morphology_image(
@@ -1012,6 +1185,68 @@ mod tests {
             )
             .unwrap(),
         )
+    }
+
+    #[test]
+    fn full_cpu_and_gpu_jobs_have_equivalent_binary_and_grayscale_layers() {
+        let Ok(probe) = GpuSlicer::new() else {
+            eprintln!("SKIP full engine GPU parity: no wgpu adapter");
+            return;
+        };
+        drop(probe);
+        let printer = small_printer();
+        let machine = printer.machine_profile();
+        let mut scene = Scene::default();
+        scene.add_model(
+            "Cube".into(),
+            None,
+            cube(),
+            [printer.display_mm_x, printer.display_mm_y],
+        );
+        for level in [1, 3] {
+            let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+            settings.layer_height_mm = 2.5;
+            settings.anti_alias_level = level;
+            settings.slicer_backend = SlicerBackend::Cpu;
+            let cpu = slice_models_outcome_with_options_and_progress(
+                scene.models(),
+                &machine,
+                &settings,
+                SliceOptions::default(),
+                |_, _| {},
+            )
+            .unwrap();
+            settings.slicer_backend = SlicerBackend::Gpu;
+            let gpu = slice_models_outcome_with_options_and_progress(
+                scene.models(),
+                &machine,
+                &settings,
+                SliceOptions::default(),
+                |_, _| {},
+            )
+            .unwrap();
+            assert_eq!(cpu.backend, SlicerBackend::Cpu);
+            assert_eq!(gpu.backend, SlicerBackend::Gpu);
+            assert_eq!(cpu.job.layers.len(), gpu.job.layers.len());
+            let mut maximum_difference = 0_u8;
+            for (cpu, gpu) in cpu.job.layers.iter().zip(&gpu.job.layers) {
+                assert_eq!(cpu.z_mm, gpu.z_mm);
+                for (cpu, gpu) in cpu
+                    .image
+                    .pixels
+                    .to_vec()
+                    .into_iter()
+                    .zip(gpu.image.pixels.to_vec())
+                {
+                    maximum_difference = maximum_difference.max(cpu.abs_diff(gpu));
+                }
+            }
+            let tolerance = if level == 1 { 0 } else { 1 };
+            assert!(
+                maximum_difference <= tolerance,
+                "AA level {level}: maximum difference {maximum_difference}"
+            );
+        }
     }
 
     #[test]

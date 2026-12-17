@@ -18,6 +18,7 @@ lumislice-core = { path = "../lumislice-core" }
 lumislice-control = { path = "../lumislice-control" }
 lumislice-fileformats = { path = "../lumislice-fileformats" }
 lumislice-supports = { path = "../lumislice-supports" }
+lumislice-slice = { path = "../lumislice-slice" }
 lumislice-workflow = { path = "../lumislice-workflow" }
 serde_json.workspace = true
 

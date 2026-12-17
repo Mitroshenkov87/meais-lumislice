@@ -336,6 +336,9 @@ impl Platforms {
             name: "Print job".into(),
             model_ids: Vec::new(),
             job: Arc::new(job),
+            slicer_backend: None,
+            gpu_adapter: None,
+            gpu_fallback: None,
         };
         if platform.accept_slice(key.revision, vec![job], format) {
             SliceCompletion::Applied

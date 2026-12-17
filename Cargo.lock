@@ -2729,6 +2729,7 @@ dependencies = [
  "lumislice-control",
  "lumislice-core",
  "lumislice-fileformats",
+ "lumislice-slice",
  "lumislice-supports",
  "lumislice-workflow",
  "serde_json",
@@ -2871,8 +2872,12 @@ dependencies = [
 name = "lumislice-slice"
 version = "10.11.0"
 dependencies = [
+ "bytemuck",
  "lumislice-core",
+ "pollster",
+ "serde",
  "thiserror 2.0.21",
+ "wgpu",
 ]
 
 [[package]]
