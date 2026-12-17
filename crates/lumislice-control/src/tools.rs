@@ -968,6 +968,15 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         false,
     );
     add(
+        "gui.set_section",
+        "Set section inspection",
+        "Move, flip or disable the viewport clipping plane without changing geometry.",
+        json!({"enabled": boolean(), "axis": {"type": "string", "enum": ["x", "y", "z"]}, "position_mm": number(), "flipped": boolean(), "capped": boolean()}),
+        vec!["enabled"],
+        false,
+        false,
+    );
+    add(
         "gui.focus_model",
         "Focus model",
         "Select and center a model in the GUI viewport.",
@@ -1032,6 +1041,7 @@ pub fn gui_tool_specs() -> Vec<ToolSpec> {
                     | "gui.set_tab"
                     | "gui.set_view"
                     | "gui.set_camera"
+                    | "gui.set_section"
                     | "gui.focus_model"
                     | "gui.focus_layer"
                     | "gui.show_notification"

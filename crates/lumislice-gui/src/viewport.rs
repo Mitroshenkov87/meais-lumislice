@@ -7,6 +7,7 @@ use eframe::egui::{self, PaintCallbackInfo};
 use eframe::egui_wgpu::{self, wgpu};
 use lumislice_core::MachineProfile;
 use lumislice_supports::{SupportProfile, SupportSegment, SupportStructure};
+use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 use wgpu::util::DeviceExt as _;
@@ -77,6 +78,148 @@ impl ViewSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SectionAxis {
+    #[default]
+    X,
+    Y,
+    Z,
+}
+
+#[derive(Debug)]
+pub struct ClippingPlane {
+    pub enabled: bool,
+    pub axis: SectionAxis,
+    pub position_mm: f32,
+    pub flipped: bool,
+    pub capped: bool,
+    cache_signature: Option<[u32; 4]>,
+    cache_keys: HashMap<ModelId, (usize, [u32; 9])>,
+    caps: HashMap<ModelId, Vec<[[f32; 3]; 3]>>,
+}
+
+impl Default for ClippingPlane {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            axis: SectionAxis::Z,
+            position_mm: 0.0,
+            flipped: false,
+            capped: true,
+            cache_signature: None,
+            cache_keys: HashMap::new(),
+            caps: HashMap::new(),
+        }
+    }
+}
+
+impl ClippingPlane {
+    pub fn normal_offset(&self) -> ([f32; 3], f32) {
+        let axis = match self.axis {
+            SectionAxis::X => 0,
+            SectionAxis::Y => 1,
+            SectionAxis::Z => 2,
+        };
+        let mut normal = [0.0; 3];
+        normal[axis] = if self.flipped { -1.0 } else { 1.0 };
+        (normal, normal[axis] * self.position_mm)
+    }
+
+    pub fn uniform(&self) -> [f32; 8] {
+        let (normal, offset) = self.normal_offset();
+        [
+            normal[0],
+            normal[1],
+            normal[2],
+            offset,
+            if self.enabled { 1.0 } else { 0.0 },
+            0.0,
+            0.0,
+            0.0,
+        ]
+    }
+
+    fn geometry_plane(&self) -> lumislice_mesh_ops::Plane {
+        let (normal, _) = self.normal_offset();
+        let mut point = [0.0; 3];
+        point[match self.axis {
+            SectionAxis::X => 0,
+            SectionAxis::Y => 1,
+            SectionAxis::Z => 2,
+        }] = self.position_mm;
+        lumislice_mesh_ops::Plane::new(point, normal)
+    }
+
+    pub fn caps_for_models(
+        &mut self,
+        models: &[SceneModel],
+    ) -> &HashMap<ModelId, Vec<[[f32; 3]; 3]>> {
+        let (normal, offset) = self.normal_offset();
+        let signature = [
+            normal[0].to_bits(),
+            normal[1].to_bits(),
+            normal[2].to_bits(),
+            offset.to_bits(),
+        ];
+        if self.cache_signature != Some(signature) {
+            self.caps.clear();
+            self.cache_keys.clear();
+            self.cache_signature = Some(signature);
+        }
+        if !self.enabled || !self.capped {
+            self.caps.clear();
+            self.cache_keys.clear();
+            return &self.caps;
+        }
+        let visible: HashMap<_, _> = models
+            .iter()
+            .filter(|model| !model.hidden)
+            .map(|model| (model.id, model))
+            .collect();
+        self.caps.retain(|id, _| visible.contains_key(id));
+        self.cache_keys.retain(|id, _| visible.contains_key(id));
+        for (id, model) in visible {
+            let transform = model.transform;
+            let transform_key = [
+                transform.position[0].to_bits(),
+                transform.position[1].to_bits(),
+                transform.position[2].to_bits(),
+                transform.rotation_deg[0].to_bits(),
+                transform.rotation_deg[1].to_bits(),
+                transform.rotation_deg[2].to_bits(),
+                transform.scale_percent[0].to_bits(),
+                transform.scale_percent[1].to_bits(),
+                transform.scale_percent[2].to_bits(),
+            ];
+            let mesh_key = Arc::as_ptr(&model.mesh) as usize;
+            if self
+                .cache_keys
+                .get(&id)
+                .is_some_and(|(mesh, transform)| *mesh == mesh_key && *transform == transform_key)
+            {
+                continue;
+            }
+            let world_mesh = model.world_mesh();
+            let caps = lumislice_mesh_ops::cut(&world_mesh, self.geometry_plane())
+                .map(|cut| {
+                    cut.tris
+                        .into_iter()
+                        .filter(|triangle| {
+                            triangle
+                                .iter()
+                                .all(|point| (dot(*point, normal) - offset).abs() <= 0.001)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.cache_keys.insert(id, (mesh_key, transform_key));
+            self.caps.insert(id, caps);
+        }
+        &self.caps
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ViewportOptions<'a> {
     pub collision_highlights: &'a Arc<CollisionHighlightMap>,
@@ -86,6 +229,8 @@ pub struct ViewportOptions<'a> {
     pub thickness_heatmap: &'a Option<Arc<ThicknessHeatMap>>,
     pub selected_drain: Option<DrainSelection>,
     pub paint_support_regions: bool,
+    pub clipping: &'a ClippingPlane,
+    pub section_caps: &'a HashMap<ModelId, Vec<[[f32; 3]; 3]>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -249,6 +394,7 @@ struct ViewportResources {
     camera_bind_group: wgpu::BindGroup,
     camera_buffer: wgpu::Buffer,
     lighting_buffer: wgpu::Buffer,
+    section_buffer: wgpu::Buffer,
 }
 
 struct FrameGeometry {
@@ -285,6 +431,16 @@ pub fn initialize(cc: &eframe::CreationContext<'_>) {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
                     min_binding_size: NonZeroU64::new(16),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(32),
                 },
                 count: None,
             },
@@ -342,6 +498,11 @@ pub fn initialize(cc: &eframe::CreationContext<'_>) {
         contents: bytemuck::cast_slice(&[0.0_f32; 4]),
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     });
+    let section_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Lumislice section plane"),
+        contents: bytemuck::cast_slice(&[0.0_f32; 8]),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
     let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Lumislice camera bind group"),
         layout: &camera_layout,
@@ -354,6 +515,10 @@ pub fn initialize(cc: &eframe::CreationContext<'_>) {
                 binding: 1,
                 resource: lighting_buffer.as_entire_binding(),
             },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: section_buffer.as_entire_binding(),
+            },
         ],
     });
     render_state
@@ -365,6 +530,7 @@ pub fn initialize(cc: &eframe::CreationContext<'_>) {
             camera_bind_group,
             camera_buffer,
             lighting_buffer,
+            section_buffer,
         });
 }
 
@@ -712,6 +878,8 @@ pub fn show(
             // stay exclusive to the manual-supports mode.
             show_supports: manual_supports || scene.models().iter().any(|m| !m.supports.is_empty()),
             support_profile: scene.support_profile(),
+            section: options.clipping.uniform(),
+            section_caps: options.section_caps.clone(),
         },
     ));
     if let Some(gizmo) = gizmo {
@@ -745,6 +913,8 @@ struct ViewportCallback {
     aspect: f32,
     show_supports: bool,
     support_profile: SupportProfile,
+    section: [f32; 8],
+    section_caps: HashMap<ModelId, Vec<[[f32; 3]; 3]>>,
 }
 
 impl egui_wgpu::CallbackTrait for ViewportCallback {
@@ -774,6 +944,11 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 0,
                 bytemuck::cast_slice(&lighting_uniform(&self.settings)),
             );
+            queue.write_buffer(
+                &viewport.section_buffer,
+                0,
+                bytemuck::cast_slice(&self.section),
+            );
         }
         let vertices = build_vertices(
             self.plate,
@@ -790,6 +965,8 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             self.show_supports,
             self.selected_support,
             self.support_profile,
+            self.section,
+            &self.section_caps,
         );
         if !vertices.is_empty() {
             let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1788,6 +1965,8 @@ fn build_vertices(
     show_supports: bool,
     selected_support: Option<SupportSelection>,
     support_profile: SupportProfile,
+    section: [f32; 8],
+    section_caps: &HashMap<ModelId, Vec<[[f32; 3]; 3]>>,
 ) -> Vec<Vertex> {
     let mut vertices = Vec::new();
     push_build_volume(&mut vertices, plate, build_height_mm, settings);
@@ -1806,6 +1985,13 @@ fn build_vertices(
         };
         let world_mesh = model.world_mesh();
         for (index, triangle) in world_mesh.tris.iter().enumerate() {
+            if section[4] > 0.5
+                && triangle.iter().all(|point| {
+                    (dot(*point, [section[0], section[1], section[2]]) - section[3]).abs() <= 0.001
+                })
+            {
+                continue;
+            }
             let colliding = collision_highlights
                 .get(&model.id)
                 .and_then(|faces| faces.get(index))
@@ -1852,6 +2038,11 @@ fn build_vertices(
                 }
             };
             push_render_triangle(&mut triangles, camera, *triangle, color);
+        }
+        if let Some(caps) = section_caps.get(&model.id) {
+            for triangle in caps {
+                push_render_triangle(&mut triangles, camera, *triangle, [0.88, 0.56, 0.18, 1.0]);
+            }
         }
         if show_supports {
             let supports = model.world_supports();
@@ -2433,6 +2624,8 @@ mod tests {
             false,
             None,
             SupportProfile::default(),
+            [0.0; 8],
+            &HashMap::new(),
         );
         assert_eq!(vertices.last().unwrap().color, linear_color([10, 20, 30]));
 
@@ -2452,6 +2645,8 @@ mod tests {
             false,
             None,
             SupportProfile::default(),
+            [0.0; 8],
+            &HashMap::new(),
         );
         assert_eq!(vertices.last().unwrap().color, [1.0, 0.12, 0.48, 1.0]);
 
@@ -2477,6 +2672,8 @@ mod tests {
             false,
             None,
             SupportProfile::default(),
+            [0.0; 8],
+            &HashMap::new(),
         );
         let model_colors = &vertices[vertices.len() - 3..];
         assert_eq!(model_colors[0].color, thickness_color(0.0, 1.0, 2.0));
@@ -2484,6 +2681,46 @@ mod tests {
         assert_eq!(model_colors[2].color, thickness_color(2.0, 1.0, 2.0));
         assert_ne!(model_colors[0].color, model_colors[1].color);
         assert_ne!(model_colors[1].color, model_colors[2].color);
+    }
+
+    #[test]
+    fn section_caps_follow_flip_and_are_cached_until_the_plane_changes() {
+        let mesh = crate::mesh_io::load_model(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/cube.stl")
+                .as_path(),
+        )
+        .unwrap();
+        let mut scene = Scene::default();
+        let id = scene.add_model("Cube".into(), None, Arc::new(mesh), [100.0, 100.0]);
+        let mut section = ClippingPlane {
+            enabled: true,
+            axis: SectionAxis::Z,
+            position_mm: 5.0,
+            ..ClippingPlane::default()
+        };
+        let area = |caps: &Vec<[[f32; 3]; 3]>| {
+            caps.iter()
+                .map(|triangle| {
+                    let normal =
+                        cross(sub(triangle[1], triangle[0]), sub(triangle[2], triangle[0]));
+                    dot(normal, normal).sqrt() * 0.5
+                })
+                .sum::<f32>()
+        };
+        assert!((area(&section.caps_for_models(scene.models())[&id]) - 100.0).abs() < 0.001);
+        let cached = section.caps_for_models(scene.models())[&id].as_ptr();
+        assert_eq!(
+            cached,
+            section.caps_for_models(scene.models())[&id].as_ptr()
+        );
+        section.flipped = true;
+        assert!((area(&section.caps_for_models(scene.models())[&id]) - 100.0).abs() < 0.001);
+        let (normal, offset) = section.normal_offset();
+        assert_eq!(normal, [0.0, 0.0, -1.0]);
+        assert_eq!(offset, -5.0);
+        section.position_mm = 20.0;
+        assert!(section.caps_for_models(scene.models())[&id].is_empty());
     }
 
     #[test]

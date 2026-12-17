@@ -464,6 +464,7 @@ fn default_bindings(command: Command) -> &'static [KeyBinding] {
     const SCALE: &[KeyBinding] = &[KeyBinding::new(K::S, NONE)];
     const DROP: &[KeyBinding] = &[KeyBinding::new(K::B, NONE)];
     const ARRANGE: &[KeyBinding] = &[KeyBinding::new(K::A, SHIFT)];
+    const SECTION: &[KeyBinding] = &[KeyBinding::new(K::C, NONE)];
     const HOLLOW: &[KeyBinding] = &[KeyBinding::new(K::H, CTRL)];
     const SUPPORTS: &[KeyBinding] = &[KeyBinding::new(K::T, NONE)];
     const MANUAL_SUPPORTS: &[KeyBinding] = &[KeyBinding::new(K::P, NONE)];
@@ -501,6 +502,7 @@ fn default_bindings(command: Command) -> &'static [KeyBinding] {
         Command::Scale => SCALE,
         Command::DropOnPlate => DROP,
         Command::AutoArrange => ARRANGE,
+        Command::SectionToggle => SECTION,
         Command::Hollow => HOLLOW,
         Command::Supports => SUPPORTS,
         Command::ManualSupports => MANUAL_SUPPORTS,

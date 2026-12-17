@@ -324,6 +324,7 @@ pub struct LumisliceApp {
     highlight_worker_rx: Option<Receiver<HighlightWorkerResult>>,
     orbit: viewport::Orbit,
     view_settings: viewport::ViewSettings,
+    section: viewport::ClippingPlane,
     splash_texture: Option<egui::TextureHandle>,
     splash_started: Instant,
     splash_duration: Duration,
@@ -682,6 +683,7 @@ impl LumisliceApp {
             highlight_worker_rx: None,
             orbit: viewport::Orbit::default(),
             view_settings: preferences.viewport.clone(),
+            section: viewport::ClippingPlane::default(),
             splash_texture: branding::splash_texture(&cc.egui_ctx),
             splash_started: Instant::now(),
             splash_duration,
@@ -1634,6 +1636,7 @@ impl LumisliceApp {
             }
             Command::Export => idle && self.job.is_some() && self.export_output().is_ok(),
             Command::ResetView
+            | Command::SectionToggle
             | Command::ViewFront
             | Command::ViewRight
             | Command::ViewTop
@@ -1726,6 +1729,13 @@ impl LumisliceApp {
             Command::Slice => self.start_slicing(ctx),
             Command::Export => self.start_export(ctx),
             Command::ResetView => self.orbit = viewport::Orbit::default(),
+            Command::SectionToggle => {
+                self.section.enabled = !self.section.enabled;
+                if self.section.enabled {
+                    self.center_section_on_selection();
+                    self.view_mode.select(ViewMode::Model, false);
+                }
+            }
             Command::FrameSelection => self.frame_selection(),
             Command::ViewFront | Command::ViewRight | Command::ViewTop => {
                 self.orbit.pitch = if command == Command::ViewTop {
@@ -3916,6 +3926,16 @@ impl LumisliceApp {
     }
 
     fn preview_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        layout::section(
+            ui,
+            "preview-section-inspection",
+            RichText::new(self.t(Text::Section))
+                .color(theme::TEXT)
+                .strong(),
+            true,
+            None,
+            |ui| self.section_controls(ui),
+        );
         layout::section(
             ui,
             "preview-output-section",
@@ -7396,7 +7416,68 @@ impl LumisliceApp {
         }
     }
 
+    fn section_controls(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new(self.t(Text::SectionHint))
+                .color(theme::MUTED)
+                .small(),
+        );
+        let was_enabled = self.section.enabled;
+        let enabled_label = self.t(Text::SectionEnable);
+        ui.checkbox(&mut self.section.enabled, enabled_label);
+        if self.section.enabled && !was_enabled {
+            self.view_mode.select(ViewMode::Model, false);
+            self.center_section_on_selection();
+        }
+        let previous_axis = self.section.axis;
+        egui::ComboBox::from_id_salt("section-axis")
+            .selected_text(format!("{:?}", self.section.axis))
+            .show_ui(ui, |ui| {
+                for axis in [
+                    viewport::SectionAxis::X,
+                    viewport::SectionAxis::Y,
+                    viewport::SectionAxis::Z,
+                ] {
+                    ui.selectable_value(&mut self.section.axis, axis, format!("{axis:?}"));
+                }
+            });
+        if previous_axis != self.section.axis {
+            self.center_section_on_selection();
+        }
+        ui.add_enabled_ui(self.section.enabled, |ui| {
+            ui.label(self.t(Text::SectionPosition));
+            ui.add(
+                egui::DragValue::new(&mut self.section.position_mm)
+                    .range(-10000.0..=10000.0)
+                    .speed(0.1),
+            );
+            let flip_label = self.t(Text::SectionFlip);
+            let capped_label = self.t(Text::SectionCapped);
+            ui.checkbox(&mut self.section.flipped, flip_label);
+            ui.checkbox(&mut self.section.capped, capped_label);
+        });
+    }
+
+    fn center_section_on_selection(&mut self) {
+        let Some(model) = self
+            .scene
+            .selected_model()
+            .or_else(|| self.scene.models().first())
+        else {
+            return;
+        };
+        let (lo, hi) = model.world_bounds();
+        let axis = match self.section.axis {
+            viewport::SectionAxis::X => 0,
+            viewport::SectionAxis::Y => 1,
+            viewport::SectionAxis::Z => 2,
+        };
+        self.section.position_mm = (lo[axis] + hi[axis]) * 0.5;
+    }
+
     fn viewport_settings_controls(&mut self, ui: &mut egui::Ui) {
+        self.section_controls(ui);
+        ui.separator();
         layout::property_grid(ui, "viewport-colors-grid", |ui| {
             viewport_color_row(
                 ui,
@@ -9372,6 +9453,7 @@ impl eframe::App for LumisliceApp {
             let viewport_rect = match self.view_mode {
                 ViewMode::Model => {
                     let machine = self.machine_profile();
+                    let section_caps = self.section.caps_for_models(self.scene.models()).clone();
                     let mut event = viewport::show(
                         ui,
                         &self.scene,
@@ -9392,6 +9474,8 @@ impl eframe::App for LumisliceApp {
                             thickness_heatmap: &self.thickness_heatmap,
                             selected_drain: self.selected_drain,
                             paint_support_regions: self.support_region_painting,
+                            clipping: &self.section,
+                            section_caps: &section_caps,
                         },
                     );
                     if self.busy.is_some() {

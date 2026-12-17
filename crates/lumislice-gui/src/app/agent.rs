@@ -415,6 +415,37 @@ impl LumisliceApp {
                 self.agent_event("view_changed", None);
                 Ok(agent_success(self.revision, self.agent_state()))
             }
+            "gui.set_section" => {
+                let enabled = arguments
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| {
+                        self.agent_error("invalid_arguments", "enabled must be a boolean")
+                    })?;
+                self.section.enabled = enabled;
+                if let Some(value) = arguments.get("axis") {
+                    self.section.axis = serde_json::from_value(value.clone()).map_err(|error| {
+                        self.agent_error("invalid_arguments", error.to_string())
+                    })?;
+                }
+                if let Some(value) = arguments.get("position_mm").and_then(Value::as_f64) {
+                    self.section.position_mm = finite_f32(value)?;
+                }
+                if let Some(value) = arguments.get("flipped").and_then(Value::as_bool) {
+                    self.section.flipped = value;
+                }
+                if let Some(value) = arguments.get("capped").and_then(Value::as_bool) {
+                    self.section.capped = value;
+                }
+                if enabled {
+                    self.view_mode.select(ViewMode::Model, false);
+                }
+                self.agent_event("view_changed", None);
+                Ok(agent_success(
+                    self.revision,
+                    json!({"section": {"enabled": self.section.enabled, "axis": self.section.axis, "position_mm": self.section.position_mm, "flipped": self.section.flipped, "capped": self.section.capped}}),
+                ))
+            }
             "gui.focus_model" => {
                 let id = required_u64(&arguments, "model_id")?;
                 let model = self
