@@ -42,3 +42,24 @@ Reviewed 2026-12-17 against the owner spec, using code inspection and live Xvfb 
 | Screenshot harness uses the required scorpion model | FIXED: wave 7 script still defaulted to `assets/cube.stl` | `scripts/shots-m9.sh:10` | `607e274` |
 
 Live screenshots are in `/workspace/bots/lumislice/shots-m9/` and registered in its `manifest.tsv`. The focused routing test run passed 16 tests, including `native_linux_ctrl_and_questionmark_events_route_correctly`.
+
+## Wave 9 gap closure
+
+Baseline: `origin/wip` `9e62949`, captured before edits. The final audit also includes the agent-control panel merged from `origin/wip` `d7322d5`. No wave-8 finding remains open.
+
+| Spec item | Status | Evidence file:line |
+|---|---|---|
+| Bambu Studio / OrcaSlicer-style Prepare / Preview / Print tabs and large tool icons | PASS | `crates/lumislice-gui/src/app.rs:2940`, `crates/lumislice-gui/src/layout.rs:11`, `crates/lumislice-gui/src/tools.rs:504` |
+| Settings presented as titled cards | CLOSED: added visible card boundaries using the existing Dark Charcoal palette | `crates/lumislice-gui/src/layout.rs:133`, `crates/lumislice-gui/src/layout.rs:148`; `ru-after-w9-prepare.png`, `ru-after-w9-advanced.png` |
+| CHITUBOX-familiar models → orient → supports → hollow → slice → export/print workflow | PASS | `crates/lumislice-gui/src/app.rs:3651`, `crates/lumislice-gui/src/tools.rs:424` |
+| Blender hotkeys, shortcut map and editable bindings | PASS | `crates/lumislice-gui/src/shortcuts.rs:414`, `crates/lumislice-gui/src/shortcuts.rs:531`, `crates/lumislice-gui/src/shortcuts.rs:580`, `crates/lumislice-gui/src/app.rs:9008` |
+| Command search with complete localized labels, hints and displayed shortcuts | CLOSED: added focused search, axis-aware matching, highlighted selection, ArrowUp/ArrowDown wrapping and Enter execution | `crates/lumislice-gui/src/app.rs:8903`, `crates/lumislice-gui/src/tools.rs:289`, `crates/lumislice-gui/src/tools.rs:296`, tests `crates/lumislice-gui/src/tools.rs:638`, `crates/lumislice-gui/src/tools.rs:658`; `ru-after-w9-palette.png` |
+| Collapsible panels with persistent state | CLOSED: the models sidebar now joins the settings panel and sections; collapse survives restart | `crates/lumislice-gui/src/layout.rs:31`, `crates/lumislice-gui/src/layout.rs:66`, `crates/lumislice-gui/src/app.rs:3549`, `crates/lumislice-gui/src/recent.rs:105`, tests `crates/lumislice-gui/src/layout.rs:327`, `crates/lumislice-gui/src/recent.rs:258` |
+| Advanced options under Дополнительно / Advanced, closed by default | PASS | `crates/lumislice-gui/src/layout.rs:74`, `crates/lumislice-gui/src/app.rs:3651`; `ru-after-w9-advanced.png` |
+| Readable RU/EN layouts at 1280×800 and 1920×1080, with complete translations | PASS | `crates/lumislice-gui/src/layout.rs:349`, `crates/lumislice-gui/src/i18n.rs:2439`, `crates/lumislice-gui/src/i18n.rs:2455`; `ru-after-w9-prepare.png`, `ru-after-w9-preview.png`, `ru-after-w9-print.png`, `ru-after-w9-1920-prepare.png` |
+| Dark Charcoal and MEAIS Lumislice throughout the shell | PASS | `crates/lumislice-gui/src/theme.rs:3`, `crates/lumislice-gui/src/app.rs:3091`, `crates/lumislice-gui/src/app.rs:9126`, `crates/lumislice-gui/src/i18n.rs:2573` |
+| Agent-control panel when present | PASS: absent in the before baseline, merged and captured in the after UI | `crates/lumislice-gui/src/app/agent.rs:462`; `ru-after-w9-agent.png` |
+| Wave-8 native Ctrl / `?`, shortcut display and command-label findings | CLOSED: fixes retained alongside editable bindings | `crates/lumislice-gui/src/tools.rs:563`, `crates/lumislice-gui/src/shortcuts.rs:402`, `crates/lumislice-gui/src/shortcuts.rs:531` |
+| Required RU before/after evidence and non-destructive manifest handling | CLOSED | `scripts/shots-m9.sh:150`, `scripts/shots-m9.sh:174`, `scripts/shots-m9.sh:257`, `scripts/screenshot-harness.sh:44`; `/workspace/bots/lumislice/shots-m9/manifest.tsv` |
+
+The GUI test run passed 119 unit tests and 4 headless integration tests on the merged tree. Live Xvfb checks exercised all three tabs, palette focus/arrow navigation, the expanded Advanced card, the agent-control panel, and models-panel collapse followed by a restart. All shots use `test-models/scorpion-glam/scorpion-glam.stl`; PNGs remain outside the repository.

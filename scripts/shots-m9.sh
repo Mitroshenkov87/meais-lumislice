@@ -258,7 +258,7 @@ for language in $LANGS; do
         REDESIGN_CONFIG=$(config_for "$language" w9-after)
         sed -i 's/advanced_open = true/advanced_open = false/' \
             "$REDESIGN_CONFIG/lumislice/preferences.toml"
-        run_case "$language" w9-after after-w9 'w 2;h 700 740;w 1;s prepare;m 620 18;w 2;h 700 740;w 1;s preview;m 740 18;w 2;h 700 740;w 1;s print;m 475 18;w 1;m 367 18;w 2;m 400 45;w 1;m 400 45;w 2;s palette;k Escape;w 1'
+        run_case "$language" w9-after after-w9 'w 2;h 700 740;w 1;s prepare;m 620 18;w 2;h 700 740;w 1;s preview;m 740 18;w 2;h 700 740;w 1;s print;m 475 18;w 1;m 367 18;w 2;m 400 45;w 1;m 400 45;w 2;s palette;k Escape;w 1;k Escape;w 1;m 838 790;w 2;s agent'
         run_case "$language" w9-after-advanced after-w9 'w 2;h 700 740;w 1;s advanced'
     fi
     if has_scenario redesign_1920; then

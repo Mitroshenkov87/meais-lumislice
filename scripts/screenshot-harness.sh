@@ -41,10 +41,33 @@ if ! kill -0 "$GPID" 2>/dev/null; then
     exit 1
 fi
 x() { DISPLAY="$D" xdotool "$@"; }
-W=$(x search --onlyvisible --name Lumislice | head -1)
-x windowfocus "$W"
-x windowsize "$W" "$WIDTH" "$HEIGHT"
-x windowmove "$W" 0 0
+find_window() {
+    local candidate
+    for _ in $(seq 1 50); do
+        candidate=$(x search --onlyvisible --name Lumislice 2>/dev/null | head -1)
+        if [ -n "$candidate" ] && x getwindowgeometry "$candidate" >/dev/null 2>&1; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+        sleep 0.2
+    done
+    echo "GUI window did not appear" >&2
+    return 1
+}
+W=$(find_window)
+geometry=""
+for _ in $(seq 1 20); do
+    x windowfocus "$W"
+    x windowsize "$W" "$WIDTH" "$HEIGHT"
+    x windowmove "$W" 0 0
+    sleep 0.2
+    geometry=$(x getwindowgeometry "$W" | awk '/Geometry:/ {print $2}')
+    [ "$geometry" = "${WIDTH}x${HEIGHT}" ] && break
+done
+[ "$geometry" = "${WIDTH}x${HEIGHT}" ] || {
+    echo "GUI window resize failed: $geometry (expected ${WIDTH}x${HEIGHT})" >&2
+    exit 1
+}
 sleep 1
 IFS=';' read -ra ST <<< "$STEPS"
 for step in "${ST[@]}"; do
@@ -69,7 +92,7 @@ for step in "${ST[@]}"; do
         Z) x mousemove "$2" "$3"; for _ in $(seq "$4"); do x click 5; sleep 0.15; done;;
         w) sleep "$2";;
         s) ffmpeg -loglevel error -y -f x11grab -video_size "${WIDTH}x${HEIGHT}" -i "$D" -frames:v 1 "${PFX}-$2.png";;
-        f) W=$(x search --onlyvisible --name Lumislice | head -1); x windowfocus "$W";;
+        f) W=$(find_window); x windowfocus "$W";;
         k) x key "$2";;
         kd) x keydown "$2";;
         ku) x keyup "$2";;
