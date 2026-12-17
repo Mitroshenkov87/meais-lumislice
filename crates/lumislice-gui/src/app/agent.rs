@@ -458,6 +458,8 @@ impl LumisliceApp {
 
     pub(super) fn agent_control_windows(&mut self, ctx: &egui::Context) {
         if self.show_agent_settings {
+            let enabled_label = self.t(Text::AgentEnabled);
+            let read_only_label = self.t(Text::AgentReadOnly);
             let mut open = true;
             let mut apply = false;
             let mut disconnect = false;
@@ -468,13 +470,13 @@ impl LumisliceApp {
                 .show(ctx, |ui| {
                     ui.set_min_width(480.0);
                     if ui
-                        .checkbox(&mut self.agent_ipc_enabled, self.t(Text::AgentEnabled))
+                        .checkbox(&mut self.agent_ipc_enabled, enabled_label)
                         .changed()
                     {
                         apply = true;
                     }
                     if ui
-                        .checkbox(&mut self.agent_read_only, self.t(Text::AgentReadOnly))
+                        .checkbox(&mut self.agent_read_only, read_only_label)
                         .changed()
                     {
                         if let Some(ipc) = &self.agent_ipc {
