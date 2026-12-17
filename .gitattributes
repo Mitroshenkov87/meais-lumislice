@@ -1,3 +1,6 @@
 *.toml text eol=lf
 *.sh text eol=lf
 *.desktop text eol=lf
+
+# Signed model index data must stay byte-exact on every platform
+crates/lumislice-mdl/data/** -text
