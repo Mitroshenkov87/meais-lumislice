@@ -2562,6 +2562,7 @@ mod tests {
             supports: Vec::new(),
             support_regions: Vec::new(),
             hidden: false,
+            stack_spacer: false,
         };
         let models = [model];
         let camera = Camera::new([100.0, 80.0], 100.0, &models, Orbit::default(), 4.0 / 3.0);
@@ -2630,6 +2631,7 @@ mod tests {
             supports: Vec::new(),
             support_regions: Vec::new(),
             hidden: false,
+            stack_spacer: false,
         };
         let models = [model];
         let camera = Camera::new([100.0, 80.0], 100.0, &models, Orbit::default(), 1.0);

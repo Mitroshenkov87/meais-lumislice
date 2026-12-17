@@ -885,8 +885,8 @@ impl HeadlessSession {
                     })
                 })
             }
-            "mesh.repair" | "mesh.prepare" | "mesh.thickness" | "mesh.hollow"
-            | "mesh.auto_drain" | "mesh.add_drain" => {
+            "mesh.outer_wrap" | "mesh.repair" | "mesh.prepare" | "mesh.thickness"
+            | "mesh.hollow" | "mesh.auto_drain" | "mesh.add_drain" => {
                 let (model_id, mesh, operation) =
                     prepare_mesh_operation(command, arguments, &self.scene).map_err(|error| {
                         ControlError::new(self.revision, "invalid_arguments", error)
@@ -1509,6 +1509,27 @@ impl HeadlessSession {
                 let moved = self.scene.distribute_models(args.axis, args.model_ids.as_deref())?;
                 Ok((json!({"moved": moved}), true))
             }
+            "mesh.add_image_label" => {
+                let args: ImageLabelArgs = parse(arguments)?;
+                let image = lumislice_workflow::image_labels::ImageLabelOptions::from_path(
+                    &args.path,
+                    [args.width_mm.unwrap_or(10.0), args.height_mm.unwrap_or(10.0)],
+                    args.threshold.unwrap_or(128),
+                    args.invert.unwrap_or(false),
+                )?;
+                let options = lumislice_workflow::labels::LabelOptions {
+                    text: String::new(),
+                    depth_mm: args.depth_mm.unwrap_or(0.6),
+                    mode: args.mode.unwrap_or(lumislice_workflow::labels::LabelMode::Emboss),
+                    face: args.face.unwrap_or(lumislice_workflow::labels::LabelFace::Top),
+                    offset_mm: args.offset_mm.unwrap_or([0.0; 2]),
+                    rotation_deg: args.rotation_deg.unwrap_or(0.0),
+                    image: Some(image),
+                    ..lumislice_workflow::labels::LabelOptions::default()
+                };
+                let label_id = self.scene.add_label(args.model_id, options)?;
+                Ok((json!({"model_id": args.model_id, "label_id": label_id}), true))
+            }
             "scene.arrange" => {
                 let args: ArrangeArgs = parse(arguments)?;
                 self.scene.auto_arrange_with_options(
@@ -1519,6 +1540,23 @@ impl HeadlessSession {
                     },
                 )?;
                 Ok((self.scene_bounds(), true))
+            }
+            "scene.pack_3d" => {
+                let args: Pack3dArgs = parse(arguments)?;
+                let report = self.scene.auto_pack_3d(
+                    self.printer().machine_profile().display_mm.into(),
+                    self.printer().machine_profile().build_height_mm,
+                    lumislice_workflow::packing::StackOptions {
+                        arrange: ArrangeOptions {
+                            spacing_mm: args.spacing_mm.unwrap_or(2.0),
+                            rotation_step_degrees: args.rotation_step_degrees.unwrap_or(90),
+                        },
+                        floor_gap_mm: args.floor_gap_mm.unwrap_or(5.0),
+                        spacer_diameter_mm: args.spacer_diameter_mm.unwrap_or(3.0),
+                        max_floors: args.max_floors.unwrap_or(4),
+                    },
+                )?;
+                Ok((json!({"packing": report, "bounds": self.scene_bounds()}), true))
             }
             "scene.bounds" => Ok((self.scene_bounds(), false)),
             "mesh.cut" => {
@@ -2486,6 +2524,7 @@ fn point_segment_distance(point: [u32; 2], start: [u32; 2], end: [u32; 2]) -> f6
 }
 
 enum MeshOperation {
+    OuterWrap(u32),
     Repair(lumislice_mesh_ops::RepairOptions),
     Prepare(lumislice_mesh_ops::PrepOptions),
     Thickness(lumislice_mesh_ops::ThicknessOptions),
@@ -2516,6 +2555,11 @@ fn prepare_mesh_operation(
         .as_ref()
         .clone();
     let operation = match command {
+        "mesh.outer_wrap" => {
+            let args: OuterWrapArgs = parse(arguments)?;
+            debug_assert_eq!(args.model_id, model_id);
+            MeshOperation::OuterWrap(args.resolution.unwrap_or(64))
+        }
         "mesh.repair" => {
             let args: MeshRepairArgs = parse(arguments)?;
             debug_assert_eq!(args.model_id, model_id);
@@ -2589,6 +2633,17 @@ fn execute_mesh_operation(
     operation: MeshOperation,
 ) -> Result<MeshExecution, String> {
     let (mesh, result, report) = match operation {
+        MeshOperation::OuterWrap(resolution) => {
+            let (mesh, report) = lumislice_mesh_ops::outer_wrap(mesh, resolution)
+                .map_err(|error| error.to_string())?;
+            let value = json!({
+                "action": "outer_wrapping",
+                "resolution": resolution,
+                "before": mesh_report_json(&report.before),
+                "after": mesh_report_json(&report.after),
+            });
+            (Some(mesh), value.clone(), value)
+        }
         MeshOperation::Repair(options) => {
             let (mesh, report) = engine::repair_model(mesh, options)?;
             let value = json!({
@@ -2774,6 +2829,7 @@ fn is_async_operation(command: &str) -> bool {
             | "job.slice"
             | "job.export"
             | "model.export"
+            | "mesh.outer_wrap"
             | "mesh.repair"
             | "mesh.prepare"
             | "mesh.thickness"
@@ -2957,6 +3013,32 @@ struct ArrangeArgs {
     spacing_mm: Option<f32>,
     rotation_step_degrees: Option<u32>,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pack3dArgs {
+    spacing_mm: Option<f32>,
+    rotation_step_degrees: Option<u32>,
+    floor_gap_mm: Option<f32>,
+    spacer_diameter_mm: Option<f32>,
+    max_floors: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageLabelArgs {
+    model_id: ModelId,
+    path: PathBuf,
+    width_mm: Option<f32>,
+    height_mm: Option<f32>,
+    depth_mm: Option<f32>,
+    mode: Option<lumislice_workflow::labels::LabelMode>,
+    face: Option<lumislice_workflow::labels::LabelFace>,
+    offset_mm: Option<[f32; 2]>,
+    rotation_deg: Option<f32>,
+    threshold: Option<u8>,
+    invert: Option<bool>,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BatchExportArgs {
@@ -3097,6 +3179,13 @@ struct JobExportArgs {
     overwrite: bool,
     expected_job_revision: Option<u64>,
     confirmation_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OuterWrapArgs {
+    model_id: ModelId,
+    resolution: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -3516,6 +3605,86 @@ mod tests {
             assert!(Path::new(file["path"].as_str().unwrap()).is_file());
             assert!(file["bytes"].as_u64().unwrap() > 0);
         }
+    }
+
+    #[test]
+    fn image_label_control_applies_persistent_undoable_geometry() {
+        let (mut session, model_id) = small_session();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("label.svg");
+        std::fs::write(
+            &path,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><path d="M0 0h4v4H0z"/></svg>"#,
+        )
+        .unwrap();
+        let original = session.scene.model(model_id).unwrap().mesh.tris.clone();
+        let result = execute(
+            &mut session,
+            "mesh.add_image_label",
+            json!({"model_id": model_id, "path": path, "width_mm": 4.0, "height_mm": 4.0, "depth_mm": 0.4, "mode": "emboss", "face": "top"}),
+            "image-label",
+        );
+        assert_eq!(result.result["label_id"], 1);
+        let model = session.scene.model(model_id).unwrap();
+        assert_ne!(model.mesh.tris, original);
+        assert_eq!(model.labels[0].display_name(), "label.svg");
+        assert!(model.labels[0].options.image.is_some());
+        execute(&mut session, "project.undo", json!({}), "image-label-undo");
+        assert_eq!(session.scene.model(model_id).unwrap().mesh.tris, original);
+        execute(&mut session, "project.redo", json!({}), "image-label-redo");
+        assert!(session.scene.model(model_id).unwrap().labels[0]
+            .options
+            .image
+            .is_some());
+    }
+
+    #[test]
+    fn pack_3d_control_stacks_only_when_flat_nesting_does_not_fit() {
+        let (mut session, first) = small_session();
+        let second = execute(
+            &mut session,
+            "model.import",
+            json!({"path": cube()}),
+            "stack-import",
+        )
+        .result["model_id"]
+            .as_u64()
+            .unwrap();
+        let printer = &mut session.printers[session.selected_printer];
+        printer.display_mm_x = 14.0;
+        printer.display_mm_y = 14.0;
+        printer.build_height_mm = 30.0;
+        let result = execute(
+            &mut session,
+            "scene.pack_3d",
+            json!({"max_floors": 2, "floor_gap_mm": 5.0, "spacer_diameter_mm": 2.0}),
+            "stack-pack",
+        );
+        assert_eq!(result.result["packing"]["floor_count"], 2);
+        assert_eq!(result.result["packing"]["spacer_count"], 1);
+        assert_eq!(session.scene.models().len(), 3);
+        assert!(session.scene.model(first).is_some());
+        assert!(session.scene.model(second).is_some());
+        execute(&mut session, "project.undo", json!({}), "stack-undo");
+        assert_eq!(session.scene.models().len(), 2);
+    }
+
+    #[test]
+    fn outer_wrap_control_returns_a_watertight_undoable_mesh() {
+        let (mut session, model_id) = small_session();
+        let original = session.scene.model(model_id).unwrap().mesh.tris.clone();
+        let started = execute(
+            &mut session,
+            "mesh.outer_wrap",
+            json!({"model_id": model_id, "resolution": 12}),
+            "outer-wrap",
+        );
+        let result = wait(&mut session, &started);
+        assert_eq!(result.result["action"], "outer_wrapping");
+        assert_eq!(result.result["after"]["boundary_edge_count"], 0);
+        assert_ne!(session.scene.model(model_id).unwrap().mesh.tris, original);
+        execute(&mut session, "project.undo", json!({}), "outer-wrap-undo");
+        assert_eq!(session.scene.model(model_id).unwrap().mesh.tris, original);
     }
 
     #[test]

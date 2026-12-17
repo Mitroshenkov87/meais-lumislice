@@ -55,6 +55,7 @@ enum Operation {
     ExtractShells,
     KeepShell,
     Coat,
+    OuterWrap,
     DetectSharp,
     RemoveSharp,
     LayerAnalysis,
@@ -254,6 +255,10 @@ pub struct LumisliceApp {
     cut_preview: Option<CutPreviewState>,
     model_tools: crate::model_tools::ModelToolsState,
     label_draft: LabelOptions,
+    image_label_path: Option<PathBuf>,
+    image_label_size: [f32; 2],
+    image_label_threshold: u8,
+    image_label_invert: bool,
     slice_scope: SliceScope,
     transform_edit_active: bool,
     transform_mode: viewport::GizmoMode,
@@ -261,6 +266,9 @@ pub struct LumisliceApp {
     panels: layout::EditorPanels,
     arrange_spacing: f32,
     arrange_rotation_step: u32,
+    stack_floor_gap: f32,
+    stack_spacer_diameter: f32,
+    stack_max_floors: u32,
     wall_thickness: f32,
     drain: bool,
     drain_diameter: f32,
@@ -610,6 +618,10 @@ impl LumisliceApp {
             cut_preview: None,
             model_tools: crate::model_tools::ModelToolsState::default(),
             label_draft: LabelOptions::default(),
+            image_label_path: None,
+            image_label_size: [10.0, 10.0],
+            image_label_threshold: 128,
+            image_label_invert: false,
             slice_scope: if preferences.slice_active_only {
                 SliceScope::Active
             } else {
@@ -621,6 +633,9 @@ impl LumisliceApp {
             panels: preferences.panels.clone(),
             arrange_spacing: 2.0,
             arrange_rotation_step: 90,
+            stack_floor_gap: 5.0,
+            stack_spacer_diameter: 3.0,
+            stack_max_floors: 4,
             wall_thickness: preferences.wall_thickness,
             drain: preferences.drain,
             drain_diameter: preferences.drain_diameter,
@@ -1589,6 +1604,43 @@ impl LumisliceApp {
         self.orbit.zoom = (scene_size * 2.1 / (selection_size * 2.5)).clamp(0.35, 4.0);
     }
 
+    fn apply_image_label(&mut self, choose_file: bool) {
+        let Some(model_id) = self.scene.selected() else {
+            self.set_error(self.t(Text::NoModel).into());
+            return;
+        };
+        if choose_file || self.image_label_path.is_none() {
+            self.image_label_path = rfd::FileDialog::new()
+                .add_filter(self.t(Text::ImageFiles), &["png", "svg"])
+                .pick_file();
+        }
+        let Some(path) = self.image_label_path.clone() else {
+            return;
+        };
+        let image = match crate::image_labels::ImageLabelOptions::from_path(
+            &path,
+            self.image_label_size,
+            self.image_label_threshold,
+            self.image_label_invert,
+        ) {
+            Ok(image) => image,
+            Err(error) => {
+                self.set_error(error);
+                return;
+            }
+        };
+        let mut options = self.label_draft.clone();
+        options.image = Some(image);
+        match self.scene.add_label(model_id, options) {
+            Ok(_) => {
+                self.invalidate_job();
+                self.status = self.t(Text::LabelAdded).to_owned();
+                self.status_is_error = false;
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
     fn auto_arrange(&mut self) {
         let plate = self.machine_profile().display_mm;
         match self.scene.auto_arrange_with_options(
@@ -1599,6 +1651,35 @@ impl LumisliceApp {
             },
         ) {
             Ok(()) => self.invalidate_job(),
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    fn auto_pack_3d(&mut self) {
+        let machine = self.machine_profile();
+        match self.scene.auto_pack_3d(
+            machine.display_mm.into(),
+            machine.build_height_mm,
+            crate::packing::StackOptions {
+                arrange: crate::scene::ArrangeOptions {
+                    spacing_mm: self.arrange_spacing,
+                    rotation_step_degrees: self.arrange_rotation_step,
+                },
+                floor_gap_mm: self.stack_floor_gap,
+                spacer_diameter_mm: self.stack_spacer_diameter,
+                max_floors: self.stack_max_floors,
+            },
+        ) {
+            Ok(report) => {
+                self.invalidate_job();
+                self.status = format!(
+                    "{}: {} · {}",
+                    self.t(Text::StackedDone),
+                    report.floor_count,
+                    report.spacer_count
+                );
+                self.status_is_error = false;
+            }
             Err(error) => self.set_error(error),
         }
     }
@@ -1638,12 +1719,14 @@ impl LumisliceApp {
             | Command::AutoOrient
             | Command::Rotate90(_)
             | Command::FitToPlate
+            | Command::ImageLabel
+            | Command::OuterWrap
             | Command::Hollow
             | Command::Supports => idle && has_active,
             Command::ManualSupports => idle && (has_active || self.manual_supports),
             Command::SelectAll => idle && self.scene.models().iter().any(|model| !model.hidden),
             Command::UnhideAll => idle && self.scene.has_hidden(),
-            Command::AutoArrange => idle && !self.scene.models().is_empty(),
+            Command::AutoArrange | Command::Pack3D => idle && !self.scene.models().is_empty(),
             Command::Align(_) | Command::ArrayCopy | Command::CutPreview => idle && has_active,
             Command::Distribute(_) => idle && self.scene.selected_count() >= 3,
             Command::BatchMeshExport => {
@@ -1737,6 +1820,9 @@ impl LumisliceApp {
                 ctx,
             ),
             Command::CutPreview => self.start_cut_preview(ctx),
+            Command::Pack3D => self.auto_pack_3d(),
+            Command::ImageLabel => self.apply_image_label(true),
+            Command::OuterWrap => self.start_mesh_operation(Operation::OuterWrap, ctx),
             Command::Hollow => self.start_mesh_operation(Operation::Hollow, ctx),
             Command::Supports => self.start_support_generation(ctx),
             Command::ManualSupports => {
@@ -2121,6 +2207,7 @@ impl LumisliceApp {
         let shell_index = self.geometry.selected_shell;
         let coating_thickness = self.geometry.coating_thickness;
         let sharp_angle = self.geometry.sharp_angle;
+        let wrap_resolution = self.geometry.wrap_resolution;
         let manual_hole = lumislice_mesh_ops::DirectedDrainHole::new(
             self.drain_center,
             self.drain_direction,
@@ -2229,6 +2316,11 @@ impl LumisliceApp {
                 Operation::Coat => lumislice_mesh_ops::coat(&world_mesh, coating_thickness)
                     .map(|(mesh, report)| world_result(vec![mesh], vec![id], Some(report)))
                     .map_err(|error| error.to_string()),
+                Operation::OuterWrap => {
+                    lumislice_mesh_ops::outer_wrap(&world_mesh, wrap_resolution)
+                        .map(|(mesh, report)| world_result(vec![mesh], vec![id], Some(report)))
+                        .map_err(|error| error.to_string())
+                }
                 Operation::DetectSharp => {
                     lumislice_mesh_ops::detect_sharp_triangles(&world_mesh, sharp_angle)
                         .map(|triangles| WorkerResult::SharpDetected { id, triangles })
@@ -4712,6 +4804,50 @@ impl LumisliceApp {
             });
             ui.end_row();
         });
+        layout::section(
+            ui,
+            "stacked-printing-section",
+            self.t(Text::StackedPrinting),
+            false,
+            None,
+            |ui| {
+                layout::property_grid(ui, "stacked-printing-grid", |ui| {
+                    ui.label(self.t(Text::FloorGap));
+                    layout::property_value(
+                        ui,
+                        egui::DragValue::new(&mut self.stack_floor_gap)
+                            .range(1.0..=100.0)
+                            .speed(0.5),
+                    );
+                    ui.end_row();
+                    ui.label(self.t(Text::SpacerDiameter));
+                    layout::property_value(
+                        ui,
+                        egui::DragValue::new(&mut self.stack_spacer_diameter)
+                            .range(0.5..=20.0)
+                            .speed(0.1),
+                    );
+                    ui.end_row();
+                    ui.label(self.t(Text::MaxFloors));
+                    layout::property_value(
+                        ui,
+                        egui::DragValue::new(&mut self.stack_max_floors).range(2..=16),
+                    );
+                    ui.end_row();
+                });
+                if theme::secondary_button(
+                    ui,
+                    self.t(Text::Pack3D),
+                    !self.scene.models().is_empty() && self.busy.is_none(),
+                    Some(egui::vec2(ui.available_width(), 26.0)),
+                )
+                .on_hover_text(self.t(Text::Pack3DHint))
+                .clicked()
+                {
+                    self.auto_pack_3d();
+                }
+            },
+        );
         let exact_open = self.panels.exact_values_open;
         let response = layout::section(
             ui,
@@ -4882,7 +5018,13 @@ impl LumisliceApp {
         let existing: Vec<_> = model
             .labels
             .iter()
-            .map(|label| (label.id, label.options.text.clone(), label.options.mode))
+            .map(|label| {
+                (
+                    label.id,
+                    label.display_name().to_owned(),
+                    label.options.mode,
+                )
+            })
             .collect();
         let mut remove_label = None;
         for (id, text, mode) in existing {
@@ -4910,6 +5052,7 @@ impl LumisliceApp {
         ui.label(RichText::new(self.t(Text::TextLabelsHint)).color(theme::MUTED));
         let enabled = self.busy.is_none();
         let mut apply = false;
+        let mut apply_image = false;
         ui.add_enabled_ui(enabled, |ui| {
             ui.label(self.t(Text::LabelText));
             ui.add(
@@ -5014,6 +5157,63 @@ impl LumisliceApp {
             {
                 apply = true;
             }
+            ui.separator();
+            if theme::secondary_button(
+                ui,
+                self.t(Text::ChooseImage),
+                true,
+                Some(egui::vec2(ui.available_width(), 26.0)),
+            )
+            .clicked()
+            {
+                self.image_label_path = rfd::FileDialog::new()
+                    .add_filter(self.t(Text::ImageFiles), &["png", "svg"])
+                    .pick_file();
+            }
+            if let Some(path) = &self.image_label_path {
+                ui.label(
+                    RichText::new(path.display().to_string())
+                        .color(theme::MUTED)
+                        .small(),
+                );
+            }
+            layout::property_grid(ui, "image-label-properties", |ui| {
+                ui.label(self.t(Text::ImageSize));
+                layout::property_cell(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (axis, label) in ["W", "H"].into_iter().enumerate() {
+                            ui.add(
+                                egui::DragValue::new(&mut self.image_label_size[axis])
+                                    .prefix(format!("{label} "))
+                                    .range(0.1..=500.0)
+                                    .speed(0.1),
+                            );
+                        }
+                    });
+                });
+                ui.end_row();
+                ui.label(self.t(Text::ImageThreshold));
+                layout::property_value(
+                    ui,
+                    egui::Slider::new(&mut self.image_label_threshold, 1..=255),
+                );
+                ui.end_row();
+                ui.label(self.t(Text::Invert));
+                layout::property_cell(ui, |ui| {
+                    ui.checkbox(&mut self.image_label_invert, "");
+                });
+                ui.end_row();
+            });
+            if theme::primary_button(
+                ui,
+                self.t(Text::ApplyImage),
+                self.image_label_path.is_some(),
+                Some(egui::vec2(ui.available_width(), 26.0)),
+            )
+            .clicked()
+            {
+                apply_image = true;
+            }
         });
         if apply {
             match self.scene.add_label(model_id, self.label_draft.clone()) {
@@ -5025,6 +5225,9 @@ impl LumisliceApp {
                 }
                 Err(error) => self.set_error(error),
             }
+        }
+        if apply_image {
+            self.apply_image_label(false);
         }
         if let Some(label_id) = remove_label {
             match self.scene.remove_label(model_id, label_id) {
@@ -6233,9 +6436,21 @@ impl LumisliceApp {
                     .speed(0.1),
             );
             ui.end_row();
+            ui.label(self.t(Text::WrapResolution));
+            layout::property_value(
+                ui,
+                egui::DragValue::new(&mut self.geometry.wrap_resolution).range(8..=256),
+            );
+            ui.end_row();
         });
         if theme::secondary_button(ui, self.t(Text::ApplyCoating), can_edit, full_width).clicked() {
             self.start_mesh_operation(Operation::Coat, ctx);
+        }
+        if theme::secondary_button(ui, self.t(Text::OuterWrap), can_edit, full_width)
+            .on_hover_text(self.t(Text::OuterWrapHint))
+            .clicked()
+        {
+            self.start_mesh_operation(Operation::OuterWrap, ctx);
         }
         ui.horizontal(|ui| {
             if ui

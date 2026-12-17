@@ -315,6 +315,15 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         false,
     );
     add(
+        "scene.pack_3d",
+        "Pack scene in 3D",
+        "Nest in 2D first, then add stacked floors with plate-anchored spacer supports.",
+        json!({"spacing_mm": number(), "rotation_step_degrees": integer(), "floor_gap_mm": number(), "spacer_diameter_mm": number(), "max_floors": integer()}),
+        vec![],
+        false,
+        false,
+    );
+    add(
         "scene.bounds",
         "Scene bounds",
         "Read world bounds and out-of-plate model IDs.",
@@ -340,6 +349,24 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         vec!["model_id"],
         true,
         false,
+    );
+    add(
+        "mesh.add_image_label",
+        "Add image label",
+        "Emboss or engrave a thresholded PNG/SVG image on an axis-aligned model face.",
+        json!({"model_id": integer(), "path": string(), "width_mm": number(), "height_mm": number(), "depth_mm": number(), "mode": {"type": "string", "enum": ["emboss", "engrave"]}, "face": {"type": "string", "enum": ["top", "bottom", "front", "back", "left", "right"]}, "offset_mm": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "rotation_deg": number(), "threshold": integer(), "invert": boolean()}),
+        vec!["model_id", "path"],
+        false,
+        false,
+    );
+    add(
+        "mesh.outer_wrap",
+        "Outer-wrap mesh",
+        "Build a watertight voxel outer shell around a broken mesh.",
+        json!({"model_id": integer(), "resolution": integer()}),
+        vec!["model_id"],
+        false,
+        true,
     );
     add(
         "mesh.repair",
@@ -1040,6 +1067,8 @@ pub fn gui_tool_specs() -> Vec<ToolSpec> {
                     | "model.auto_orient"
                     | "model.fit_to_plate"
                     | "scene.arrange"
+                    | "scene.pack_3d"
+                    | "mesh.add_image_label"
                     | "scene.bounds"
                     | "supports.clear"
                     | "job.slice"

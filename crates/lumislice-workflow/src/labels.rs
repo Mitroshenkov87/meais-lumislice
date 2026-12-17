@@ -1,3 +1,4 @@
+use crate::image_labels::ImageLabelOptions;
 use lumislice_mesh_ops::{check_manifold, from_manifold, to_manifold};
 use lumislice_slice::{Mesh, Vec3};
 use manifold_rust::cross_section::CrossSection;
@@ -40,6 +41,8 @@ pub struct LabelOptions {
     pub face: LabelFace,
     pub offset_mm: [f32; 2],
     pub rotation_deg: f32,
+    #[serde(default)]
+    pub image: Option<ImageLabelOptions>,
 }
 
 impl Default for LabelOptions {
@@ -52,25 +55,30 @@ impl Default for LabelOptions {
             face: LabelFace::Top,
             offset_mm: [0.0; 2],
             rotation_deg: 0.0,
+            image: None,
         }
     }
 }
 
 impl LabelOptions {
     pub fn validate(&self) -> Result<(), String> {
-        if self.text.trim().is_empty() {
-            return Err("Enter text for the label".into());
-        }
-        if self.text.chars().count() > MAX_LABEL_CHARACTERS {
-            return Err(format!(
-                "Labels are limited to {MAX_LABEL_CHARACTERS} characters"
-            ));
-        }
-        if self.text.chars().any(char::is_control) {
-            return Err("Label text must be a single line".into());
-        }
-        if !self.height_mm.is_finite() || !(0.5..=200.0).contains(&self.height_mm) {
-            return Err("Text height must be from 0.5 to 200 mm".into());
+        if let Some(image) = &self.image {
+            image.validate()?;
+        } else {
+            if self.text.trim().is_empty() {
+                return Err("Enter text for the label".into());
+            }
+            if self.text.chars().count() > MAX_LABEL_CHARACTERS {
+                return Err(format!(
+                    "Labels are limited to {MAX_LABEL_CHARACTERS} characters"
+                ));
+            }
+            if self.text.chars().any(char::is_control) {
+                return Err("Label text must be a single line".into());
+            }
+            if !self.height_mm.is_finite() || !(0.5..=200.0).contains(&self.height_mm) {
+                return Err("Text height must be from 0.5 to 200 mm".into());
+            }
         }
         if !self.depth_mm.is_finite() || !(0.05..=20.0).contains(&self.depth_mm) {
             return Err("Label depth must be from 0.05 to 20 mm".into());
@@ -117,7 +125,9 @@ impl ModelLabel {
             options,
             transform,
         };
-        validate_text(&label.options.text, label.options.height_mm)?;
+        if label.options.image.is_none() {
+            validate_text(&label.options.text, label.options.height_mm)?;
+        }
         Ok(label)
     }
 
@@ -148,39 +158,58 @@ impl ModelLabel {
         {
             return Err("Label transform axes must be orthonormal".into());
         }
-        validate_text(&self.options.text, self.options.height_mm)
+        if self.options.image.is_none() {
+            validate_text(&self.options.text, self.options.height_mm)?;
+        }
+        Ok(())
+    }
+
+    pub fn display_name(&self) -> &str {
+        self.options
+            .image
+            .as_ref()
+            .map_or(&self.options.text, |image| &image.name)
     }
 }
 
 pub fn apply_label(mesh: &Mesh, label: &ModelLabel) -> Result<Mesh, String> {
     label.validate()?;
     let depth_with_overlap = label.options.depth_mm + SURFACE_OVERLAP_MM;
-    let text = text_mesh(
-        &label.options.text,
-        label.options.height_mm,
-        depth_with_overlap,
-    )?;
+    let label_mesh = if let Some(image) = &label.options.image {
+        image.mesh(depth_with_overlap)?
+    } else {
+        text_mesh(
+            &label.options.text,
+            label.options.height_mm,
+            depth_with_overlap,
+        )?
+    };
     let start = match label.options.mode {
         LabelMode::Emboss => -SURFACE_OVERLAP_MM,
         LabelMode::Engrave => -label.options.depth_mm,
     };
-    let text = place_text(text, label.transform, start, label.options.rotation_deg);
+    let label_mesh = place_text(
+        label_mesh,
+        label.transform,
+        start,
+        label.options.rotation_deg,
+    );
     let original = to_manifold(mesh).map_err(|error| error.to_string())?;
-    let tool = to_manifold(&text).map_err(|error| error.to_string())?;
+    let tool = to_manifold(&label_mesh).map_err(|error| error.to_string())?;
     if original.intersection(&tool).volume() <= 1.0e-7 {
-        return Err("The text does not intersect the selected model face".into());
+        return Err("The label does not intersect the selected model face".into());
     }
     let before_volume = original.volume();
     let result = match label.options.mode {
         LabelMode::Emboss => original.union(&tool),
         LabelMode::Engrave => original.difference(&tool),
     };
-    check_manifold(&result, "text label").map_err(|error| error.to_string())?;
+    check_manifold(&result, "mesh label").map_err(|error| error.to_string())?;
     let volume_change = (result.volume() - before_volume).abs();
     if volume_change <= 1.0e-7 {
-        return Err("The text did not change the model; move it onto a solid area".into());
+        return Err("The label did not change the model; move it onto a solid area".into());
     }
-    from_manifold(&result, "text label").map_err(|error| error.to_string())
+    from_manifold(&result, "mesh label").map_err(|error| error.to_string())
 }
 
 pub fn rebuild_labels(base_mesh: &Mesh, labels: &[ModelLabel]) -> Result<Mesh, String> {
@@ -561,6 +590,38 @@ mod tests {
         let restored = rebuild_labels(&base, std::slice::from_ref(&second)).unwrap();
         assert_ne!(both.tris, restored.tris);
         assert_eq!(restored.tris, apply_label(&base, &second).unwrap().tris);
+    }
+
+    #[test]
+    fn image_labels_emboss_and_engrave_on_the_selected_face() {
+        let base = cube();
+        let image = crate::image_labels::ImageLabelOptions {
+            name: "square.svg".into(),
+            source: crate::image_labels::ImageLabelSource::Svg(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><path d="M0 0h4v4H0z"/></svg>"#.into(),
+            ),
+            size_mm: [4.0, 4.0],
+            threshold: 128,
+            invert: false,
+        };
+        for mode in [LabelMode::Emboss, LabelMode::Engrave] {
+            let label = ModelLabel::new(
+                1,
+                LabelOptions {
+                    text: String::new(),
+                    mode,
+                    image: Some(image.clone()),
+                    ..LabelOptions::default()
+                },
+                &base,
+            )
+            .unwrap();
+            assert_eq!(label.display_name(), "square.svg");
+            let labeled = apply_label(&base, &label).unwrap();
+            let report = lumislice_mesh_ops::analyze_mesh(&labeled);
+            assert_eq!(report.boundary_edge_count, 0);
+            assert_ne!(labeled.tris, base.tris);
+        }
     }
 
     #[test]

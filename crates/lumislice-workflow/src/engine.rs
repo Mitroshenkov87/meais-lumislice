@@ -1299,6 +1299,36 @@ mod tests {
     }
 
     #[test]
+    fn stacked_scene_slices_models_and_plate_anchored_spacers() {
+        let mut printer = small_printer();
+        printer.display_mm_x = 14.0;
+        printer.display_mm_y = 14.0;
+        printer.build_height_mm = 30.0;
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.layer_height_mm = 0.25;
+        settings.bottom_layers = 1;
+        let mut scene = Scene::default();
+        scene.add_model("One".into(), None, cube(), [14.0, 14.0]);
+        scene.add_model("Two".into(), None, cube(), [14.0, 14.0]);
+        let report = scene
+            .auto_pack_3d(
+                [14.0, 14.0],
+                30.0,
+                crate::packing::StackOptions {
+                    max_floors: 2,
+                    ..crate::packing::StackOptions::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(report.floor_count, 2);
+        let job = slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
+        assert_eq!(job.layers.len(), 100);
+        assert!(job.layers[2].image.nonzero() > 0);
+        assert!(job.layers[58].image.nonzero() > 0);
+        assert!(job.layers[98].image.nonzero() > 0);
+    }
+
+    #[test]
     fn arbitrary_world_split_exports_and_reslices_after_undo_redo() {
         let printer = small_printer();
         let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);

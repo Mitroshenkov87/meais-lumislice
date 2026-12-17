@@ -191,6 +191,8 @@ struct ProjectModel {
     support_regions: Vec<crate::support_regions::SupportRegion>,
     #[serde(default)]
     hidden: bool,
+    #[serde(default)]
+    stack_spacer: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -413,6 +415,7 @@ fn project_models(scene: &Scene, prefix: &str) -> Vec<ProjectModel> {
             labels: model.labels.clone(),
             transform: model.transform.into(),
             hidden: model.hidden,
+            stack_spacer: model.stack_spacer,
             support_regions: model.support_regions.clone(),
             supports: model
                 .supports
@@ -749,6 +752,7 @@ fn load_scene(
             supports,
             support_regions: model.support_regions,
             hidden: model.hidden,
+            stack_spacer: model.stack_spacer,
         });
     }
     let mut scene = Scene::default();
@@ -1131,6 +1135,80 @@ mod tests {
         assert!(loaded.scene.remove_label(first, label_id).unwrap());
         assert!(loaded.scene.model(first).unwrap().labels.is_empty());
         assert_eq!(loaded.scene.model(first).unwrap().mesh.tris, cube().tris);
+    }
+
+    #[test]
+    fn project_round_trip_embeds_png_labels_and_stack_spacers() {
+        let mut printer = small_printer();
+        printer.display_mm_x = 14.0;
+        printer.display_mm_y = 14.0;
+        printer.build_height_mm = 30.0;
+        let mut scene = Scene::default();
+        let first = scene.add_model("First".into(), None, cube(), [14.0, 14.0]);
+        scene.add_model("Second".into(), None, cube(), [14.0, 14.0]);
+        scene
+            .auto_pack_3d(
+                [14.0, 14.0],
+                30.0,
+                crate::packing::StackOptions {
+                    max_floors: 2,
+                    ..crate::packing::StackOptions::default()
+                },
+            )
+            .unwrap();
+        let png = image::RgbaImage::from_fn(4, 4, |x, y| {
+            if (1..3).contains(&x) && (1..3).contains(&y) {
+                image::Rgba([0, 0, 0, 255])
+            } else {
+                image::Rgba([255, 255, 255, 255])
+            }
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        png.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        scene
+            .add_label(
+                first,
+                crate::labels::LabelOptions {
+                    text: String::new(),
+                    image: Some(crate::image_labels::ImageLabelOptions {
+                        name: "marker.png".into(),
+                        source: crate::image_labels::ImageLabelSource::Png(bytes.into_inner()),
+                        size_mm: [4.0, 4.0],
+                        threshold: 128,
+                        invert: false,
+                    }),
+                    ..crate::labels::LabelOptions::default()
+                },
+            )
+            .unwrap();
+        let settings = PrintSettings::from_profiles(&printer, None);
+        let path = output_path();
+        save(
+            &path,
+            &scene,
+            &printer,
+            None,
+            &settings,
+            HollowingSettings::default(),
+            SupportLevel::Medium,
+            SupportStructure::Pillars,
+            scene.support_profile(),
+            false,
+        )
+        .unwrap();
+        let mut loaded = load(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let loaded = loaded.active_mut();
+        assert_eq!(loaded.scene.models().len(), 3);
+        assert_eq!(
+            loaded.scene.model(first).unwrap().labels,
+            scene.model(first).unwrap().labels
+        );
+        assert!(loaded.scene.models().iter().any(|model| model.stack_spacer));
+        assert_eq!(
+            loaded.scene.model(first).unwrap().mesh.tris,
+            scene.model(first).unwrap().mesh.tris
+        );
     }
 
     #[test]

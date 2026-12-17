@@ -525,6 +525,9 @@ fn default_bindings(command: Command) -> &'static [KeyBinding] {
         | Command::ArrayCopy
         | Command::BatchMeshExport
         | Command::CutPreview
+        | Command::Pack3D
+        | Command::ImageLabel
+        | Command::OuterWrap
         | Command::CycleSlicerBackend => &[],
     }
 }

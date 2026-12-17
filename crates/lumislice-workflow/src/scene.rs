@@ -13,7 +13,8 @@ const LAYOUT_MARGIN_MM: f32 = 2.0;
 const LAYOUT_GAP_MM: f32 = 2.0;
 const BOUNDS_EPSILON_MM: f32 = 0.0001;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ArrangeOptions {
     pub spacing_mm: f32,
     /// Zero preserves every model's Z rotation; otherwise 360 must be divisible by this step.
@@ -171,6 +172,7 @@ pub struct SceneModel {
     pub supports: Vec<SceneSupport>,
     pub support_regions: Vec<crate::support_regions::SupportRegion>,
     pub hidden: bool,
+    pub stack_spacer: bool,
 }
 
 impl SceneModel {
@@ -573,6 +575,7 @@ impl Scene {
             supports: Vec::new(),
             support_regions: Vec::new(),
             hidden: false,
+            stack_spacer: false,
         };
         let index = self.models.len();
         self.execute(Action::Add { model, index });
@@ -1136,6 +1139,7 @@ impl Scene {
                 supports,
                 support_regions: Vec::new(),
                 hidden: false,
+                stack_spacer: false,
             });
         }
         let supports_preserved: usize = replacements.iter().map(|model| model.supports.len()).sum();
@@ -2203,7 +2207,9 @@ impl Scene {
                         .collect()
                 },
             );
-        let mut order: Vec<usize> = (0..self.models.len()).collect();
+        let mut order: Vec<usize> = (0..self.models.len())
+            .filter(|index| !self.models[*index].stack_spacer)
+            .collect();
         order.sort_by(|left, right| {
             let area = |index: usize| {
                 let (lo, hi) = self.models[index].world_bounds();
@@ -2304,7 +2310,10 @@ impl Scene {
             .collect();
         let placements: Vec<_> = before
             .iter()
-            .map(|(id, _)| {
+            .map(|(id, transform)| {
+                if self.model(*id).is_some_and(|model| model.stack_spacer) {
+                    return (*id, *transform);
+                }
                 placements
                     .iter()
                     .find(|(candidate, _)| candidate == id)
@@ -2320,6 +2329,158 @@ impl Scene {
             after: placements,
         });
         Ok(())
+    }
+
+    pub fn auto_pack_3d(
+        &mut self,
+        plate: [f32; 2],
+        build_height_mm: f32,
+        options: crate::packing::StackOptions,
+    ) -> Result<crate::packing::StackReport, String> {
+        options.validate()?;
+        if !build_height_mm.is_finite() || build_height_mm <= 0.0 {
+            return Err("Build height must be finite and positive".into());
+        }
+        let source: Vec<_> = self
+            .models
+            .iter()
+            .filter(|model| !model.stack_spacer)
+            .cloned()
+            .collect();
+        if source.is_empty() {
+            return Err("There are no models to pack".into());
+        }
+        let packed_scene = |models: Vec<SceneModel>| -> Result<Scene, String> {
+            let selected = models.first().map(|model| model.id);
+            let selected_ids = selected.into_iter().collect();
+            let mut scene = Scene::with_support_profile(self.support_profile);
+            scene.replace_models(models, selected, selected_ids)?;
+            scene.auto_arrange_with_options(plate, options.arrange)?;
+            Ok(scene)
+        };
+        if let Ok(flat) = packed_scene(source.clone()) {
+            let report = crate::packing::StackReport {
+                floor_count: 1,
+                spacer_count: 0,
+                models: flat
+                    .models
+                    .iter()
+                    .map(|model| crate::packing::StackedModel {
+                        model_id: model.id,
+                        floor: 0,
+                        bottom_z_mm: model.world_bounds().0[2],
+                    })
+                    .collect(),
+            };
+            let selection = self.selection_snapshot();
+            self.execute_models(flat.models.clone(), selection);
+            return Ok(report);
+        }
+
+        let mut order = source.clone();
+        order.sort_by(|left, right| {
+            let area = |model: &SceneModel| {
+                let (lo, hi) = model.world_bounds();
+                (hi[0] - lo[0]) * (hi[1] - lo[1])
+            };
+            area(right)
+                .total_cmp(&area(left))
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        let mut floors: Vec<Scene> = Vec::new();
+        for model in order {
+            let mut inserted = false;
+            for floor in &mut floors {
+                let mut models = floor.models.clone();
+                models.push(model.clone());
+                if let Ok(candidate) = packed_scene(models) {
+                    *floor = candidate;
+                    inserted = true;
+                    break;
+                }
+            }
+            if !inserted {
+                if floors.len() >= options.max_floors as usize {
+                    return Err(format!(
+                        "{} needs more than the allowed {} floors",
+                        model.name, options.max_floors
+                    ));
+                }
+                floors.push(
+                    packed_scene(vec![model.clone()])
+                        .map_err(|_| format!("{} does not fit on the build plate", model.name))?,
+                );
+            }
+        }
+
+        let selection = self.selection_snapshot();
+        let mut after = Vec::with_capacity(source.len());
+        let mut report = crate::packing::StackReport {
+            floor_count: floors.len() as u32,
+            ..crate::packing::StackReport::default()
+        };
+        let mut floor_bottom = 0.0;
+        for (floor_index, floor) in floors.iter().enumerate() {
+            let floor_height = floor
+                .models
+                .iter()
+                .map(|model| model.world_bounds().1[2])
+                .fold(0.0_f32, f32::max);
+            if floor_bottom + floor_height > build_height_mm + BOUNDS_EPSILON_MM {
+                return Err(format!(
+                    "Stacked models exceed the build height at floor {}",
+                    floor_index + 1
+                ));
+            }
+            for source_model in &floor.models {
+                let mut model = source_model.clone();
+                model.transform.position[2] += floor_bottom;
+                let (lo, hi) = model.world_bounds();
+                report.models.push(crate::packing::StackedModel {
+                    model_id: model.id,
+                    floor: floor_index as u32,
+                    bottom_z_mm: lo[2],
+                });
+                if floor_index > 0 {
+                    let center = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
+                    let mut mesh = crate::packing::spacer_mesh(
+                        &model.name,
+                        hi[0] - lo[0],
+                        hi[1] - lo[1],
+                        floor_bottom,
+                        options.spacer_diameter_mm,
+                    )?;
+                    for vertex in mesh.tris.iter_mut().flatten() {
+                        vertex[0] += center[0];
+                        vertex[1] += center[1];
+                    }
+                    let spacer_id = self.allocate_id();
+                    after.push(SceneModel {
+                        id: spacer_id,
+                        name: format!("Stack spacer for {}", model.name),
+                        source: None,
+                        label_base_mesh: Arc::new(mesh.clone()),
+                        preparation_base_mesh: Arc::new(mesh.clone()),
+                        hollowing_recipe: None,
+                        mesh: Arc::new(mesh),
+                        labels: Vec::new(),
+                        transform: Transform {
+                            position: [center[0], center[1], 0.0],
+                            ..Transform::default()
+                        },
+                        supports: Vec::new(),
+                        support_regions: Vec::new(),
+                        hidden: false,
+                        stack_spacer: true,
+                    });
+                    report.spacer_count += 1;
+                }
+                after.push(model);
+            }
+            floor_bottom += floor_height + options.floor_gap_mm;
+        }
+        self.execute_models(after, selection);
+        Ok(report)
     }
 
     pub fn undo(&mut self) -> bool {
@@ -2845,6 +3006,57 @@ mod tests {
 
     fn add_cube(scene: &mut Scene, name: &str) -> ModelId {
         scene.add_model(name.into(), None, cube(), [100.0, 100.0])
+    }
+
+    #[test]
+    fn packing_uses_a_flat_layout_before_adding_stack_floors() {
+        let mut scene = Scene::default();
+        add_cube(&mut scene, "One");
+        add_cube(&mut scene, "Two");
+        let report = scene
+            .auto_pack_3d([40.0, 20.0], 30.0, crate::packing::StackOptions::default())
+            .unwrap();
+        assert_eq!(report.floor_count, 1);
+        assert_eq!(report.spacer_count, 0);
+        assert_eq!(scene.models().len(), 2);
+        assert!(scene.models().iter().all(|model| !model.stack_spacer));
+    }
+
+    #[test]
+    fn stacked_packing_adds_persistent_spacers_and_one_undo_step() {
+        let mut scene = Scene::default();
+        let first = add_cube(&mut scene, "One");
+        let second = add_cube(&mut scene, "Two");
+        let options = crate::packing::StackOptions {
+            max_floors: 2,
+            ..crate::packing::StackOptions::default()
+        };
+        let report = scene.auto_pack_3d([14.0, 14.0], 25.0, options).unwrap();
+        assert_eq!(report.floor_count, 2);
+        assert_eq!(report.spacer_count, 1);
+        assert_eq!(scene.models().len(), 3);
+        assert!((scene.model(first).unwrap().world_bounds().0[2]).abs() < 0.0001);
+        assert!((scene.model(second).unwrap().world_bounds().0[2] - 15.0).abs() < 0.0001);
+        let spacer = scene
+            .models()
+            .iter()
+            .find(|model| model.stack_spacer)
+            .unwrap();
+        assert_eq!(spacer.world_bounds().0[2], 0.0);
+        assert!(lumislice_mesh_ops::to_manifold(&spacer.mesh).is_ok());
+        assert!(scene.undo());
+        assert_eq!(scene.models().len(), 2);
+        assert!(scene.redo());
+        assert_eq!(scene.models().len(), 3);
+        let repeated = scene.auto_pack_3d([14.0, 14.0], 25.0, options).unwrap();
+        assert_eq!(repeated.spacer_count, 1);
+        assert_eq!(scene.models().len(), 3);
+        assert!(scene.undo());
+        assert_eq!(scene.models().len(), 3);
+        assert!(scene.redo());
+        let error = scene.auto_pack_3d([14.0, 14.0], 24.0, options);
+        assert!(error.is_err());
+        assert_eq!(scene.models().len(), 3);
     }
 
     #[test]
