@@ -47,13 +47,13 @@ Start the GUI with local control enabled:
 lumislice-gui --agent-ipc --open assets/cube.stl
 
 # Explicit endpoint.
-lumislice-gui --agent-ipc /tmp/lumislice-agent.sock
+lumislice-gui --agent-ipc /tmp/lumislice-agent/agent.sock
 
 # Read-only control.
-lumislice-gui --agent-ipc /tmp/lumislice-agent.sock --agent-read-only
+lumislice-gui --agent-ipc /tmp/lumislice-agent/agent.sock --agent-read-only
 ```
 
-The default Unix endpoint is `$XDG_RUNTIME_DIR/lumislice/agent.sock`, or the corresponding path under the system temporary directory when `XDG_RUNTIME_DIR` is unset. The default Windows endpoint is `\\.\pipe\lumislice-agent`. Use explicit endpoints for multiple GUI instances.
+The default Unix endpoint is `$XDG_RUNTIME_DIR/lumislice/agent.sock`, or the corresponding path under the system temporary directory when `XDG_RUNTIME_DIR` is unset. The default Windows endpoint is `\\.\pipe\lumislice-agent`. Use explicit endpoints for multiple GUI instances. An explicit Unix endpoint must use a dedicated parent directory owned by the current user; the GUI creates it when needed and enforces mode `0700`.
 
 The status bar exposes **Agent control**, localized in Russian and English. Its settings persist IPC enablement, endpoint, and read-only mode in GUI preferences. Disabling IPC stops the listener and rejects a pending approval; changing the endpoint starts the replacement listener before dropping the old one. Read-only changes apply immediately to new and already connected sessions. The session list shows the active instance ID, endpoint, and effective access mode, with **Disconnect agent** available both there and in the status bar.
 
@@ -185,7 +185,7 @@ lumislice control generation.list_models
 lumislice control generation.download_model '{"model_id":"triposg"}' --approve --wait-ms 3600000
 lumislice control gui.get_state --backend gui
 lumislice control gui.set_tab '{"tab":"preview"}' --backend gui
-lumislice control gui.screenshot --backend gui --endpoint /tmp/lumislice-agent.sock
+lumislice control gui.screenshot --backend gui --endpoint /tmp/lumislice-agent/agent.sock
 ```
 
 CLI and MCP calls share `ControlBackend`, tool specifications, result envelopes, and error DTOs. Headless CLI calls open an optional project; GUI CLI calls attach to the same endpoint and advertised/read-only operation set as MCP. CLI automatically waits for worker completion. `--json` emits one compact result object on stdout; failures exit nonzero and emit a JSON error object on stderr. `--approve` is the user's explicit approval for a returned headless challenge; it adds the resulting token and the required overwrite/discard/confirm flag. Attached-GUI `model.delete` and `supports.clear` calls instead wait for the GUI user's approve/deny decision.

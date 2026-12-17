@@ -3,7 +3,19 @@ use lumislice_control::{
 };
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn control_request_id() -> String {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let sequence = REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("cli-control-{}-{unique}-{sequence}", std::process::id())
+}
 
 #[cfg(test)]
 pub const LEGACY_CLI_PARITY: &[(&str, &[&str])] = &[
@@ -113,11 +125,12 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         .as_object_mut()
         .and_then(|object| object.remove("expected_revision"))
         .and_then(|value| value.as_u64());
+    let request_id = control_request_id();
     let mut result = match session.execute(
         operation,
         arguments.clone(),
         expected_revision,
-        "cli-control".into(),
+        request_id.clone(),
     ) {
         Ok(result) => result,
         Err(error) if approve && error.code == "confirmation_required" => {
@@ -147,12 +160,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
                 object.insert("confirm".into(), json!(true));
             }
             session
-                .execute(
-                    operation,
-                    arguments,
-                    expected_revision,
-                    "cli-control".into(),
-                )
+                .execute(operation, arguments, expected_revision, request_id)
                 .map_err(|error| format!("{}: {}", error.code, error.message))?
         }
         Err(error) => return Err(format!("{}: {}", error.code, error.message)),
@@ -195,6 +203,14 @@ mod tests {
             assert!(!command.is_empty());
             assert!(operations.iter().all(|operation| cli.contains(operation)));
         }
+    }
+
+    #[test]
+    fn one_shot_control_request_ids_are_unique() {
+        let first = control_request_id();
+        let second = control_request_id();
+        assert_ne!(first, second);
+        assert!(first.starts_with(&format!("cli-control-{}-", std::process::id())));
     }
 
     #[test]

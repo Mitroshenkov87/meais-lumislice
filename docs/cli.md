@@ -87,8 +87,8 @@ Start a headless Model Context Protocol server, optionally opening a project, or
 ```sh
 cargo run -p lumislice-cli -- mcp --backend headless
 cargo run -p lumislice-cli -- mcp --backend headless --project scene.lmsproj
-cargo run -p lumislice-cli -- mcp --backend gui --endpoint /tmp/lumislice-agent.sock
-cargo run -p lumislice-cli -- mcp --backend gui --endpoint /tmp/lumislice-agent.sock --read-only
+cargo run -p lumislice-cli -- mcp --backend gui --endpoint /tmp/lumislice-agent/agent.sock
+cargo run -p lumislice-cli -- mcp --backend gui --endpoint /tmp/lumislice-agent/agent.sock --read-only
 ```
 
 The server uses newline-delimited JSON-RPC over stdin/stdout and supports MCP `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, progress/cancellation notifications, and the `lumislice://session/state` resource. The global registry has 109 tools; headless discovery advertises 100, while GUI discovery is scoped to live operations and read-only mode. Coverage includes project/model/settings, mesh preparation, supports, slicing/export, layer editing and PNG I/O, custom profiles, calibration, network devices, and photo generation. Revisions and request IDs protect against stale or repeated mutations.
@@ -138,8 +138,8 @@ For automated screenshot runs, `LUMISLICE_OPEN=/path/to/model.stl` provides the 
 Enable same-user local agent IPC only when needed:
 
 ```sh
-cargo run -p lumislice-gui -- --agent-ipc /tmp/lumislice-agent.sock --open assets/cube.stl
-cargo run -p lumislice-gui -- --agent-ipc /tmp/lumislice-agent.sock --agent-read-only
+cargo run -p lumislice-gui -- --agent-ipc /tmp/lumislice-agent/agent.sock --open assets/cube.stl
+cargo run -p lumislice-gui -- --agent-ipc /tmp/lumislice-agent/agent.sock --agent-read-only
 ```
 
 `--agent-ipc` without a path uses the default Unix runtime-directory endpoint or `\\.\pipe\lumislice-agent` on Windows. The GUI shows an **Agent active** indicator and a **Disconnect agent** action. Unix sockets, Windows named pipes with a current-user-only ACL, and application-only screenshot capture are implemented. Windows physical acceptance remains a release task.
