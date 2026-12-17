@@ -120,6 +120,21 @@ Debug-build measurements on the light `scorpion-glam.stl` (about 400k triangles)
 
 The new objective produced the same pose and estimates, with about 0.21–0.25 s additional search time, so **Balanced remains the default**. These are coarse planning estimates, not generated support solids. Tests cover deterministic results, protected/visible contacts, progress completion, parsing, control diagnostics, and English/Russian labels without wall-clock assertions.
 
+### Wave 11 support viewport and GUI control
+
+`gui/support_mesh.rs` caches triangulated support previews by model mesh, transform, support list, and profile. The viewport submits those cached meshes in its existing single batched draw instead of rebuilding a support network every frame. Models above 20,000 triangles use deterministic grouped trunks, branches/tree forks, tips, crosslinks, and two-point links without collision searches; smaller models can replace the immediate preview with the exact network on a worker. Collision-rejected exact contacts receive a complete plate-to-contact fallback. Supports use Dark Charcoal text grey, selected contacts use amber, the layer inset uses the same grey family, and the active model's localized support count is visible in the status bar.
+
+The attached-GUI registry and dispatcher now cover `supports.auto`, `supports.list`, `supports.delete`, and `supports.clear`. Automatic generation reports 0/1–1/1 progress, rejects stale revisions, discards canceled results, and releases the GUI operation slot for immediate restart. Single and bulk removal use the local approval dialog.
+
+Debug-build measurements used the same 398,456-triangle `scorpion-glam.stl` project with 373 Branches supports and software OpenGL. Open time is process launch through two consecutive GUI control responses, bracketing the first rendered frame. CPU is process-wide tick delta over five seconds.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Project open / first rendered control response | about 120 s | 2.425 s |
+| Settled viewport idle CPU | 134% (continuous branch rebuilding) | 0.00% |
+
+The after-run's initial-analysis sample at 30 seconds was 100%; the settled 60-second sample was 0.00%. Geometry tests cover every structure from contact to plate, collision rejection, dense-preview selection, and cache reuse/invalidation without wall-clock assertions. Live socket verification covered cancellation, immediate restart, and support listing. A concurrent full-scorpion generation probe exceeded its 600-second harness bound, so successful generation and approval-dialog activation are not claimed as live measurements here; unit/registry checks cover generation behavior and approval classification.
+
 ## Ranks 15–28: verified implementation status
 
 | Rank | Status | Implementation path or remaining defer reason |

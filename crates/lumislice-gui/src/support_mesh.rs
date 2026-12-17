@@ -669,9 +669,11 @@ mod tests {
         ] {
             let contact = [20.0, 20.0, 20.0];
             let model = model(contact);
-            let mut profile = SupportProfile::default();
-            profile.structure = structure;
-            profile.crosslinks = false;
+            let profile = SupportProfile {
+                structure,
+                crosslinks: false,
+                ..SupportProfile::default()
+            };
             assert_plate_to_contact(&fast_support_mesh(&model, profile), contact);
         }
     }
@@ -680,8 +682,10 @@ mod tests {
     fn collision_rejected_contacts_get_a_complete_fallback_shaft() {
         let contact = [0.25, 0.25, 10.0];
         let model = model(contact);
-        let mut profile = SupportProfile::default();
-        profile.structure = SupportStructure::Branches;
+        let profile = SupportProfile {
+            structure: SupportStructure::Branches,
+            ..SupportProfile::default()
+        };
         assert_plate_to_contact(&exact_support_mesh(&model, profile), contact);
     }
 
@@ -694,8 +698,10 @@ mod tests {
                 EXACT_NETWORK_TRIANGLE_LIMIT + 1
             ],
         });
-        let mut profile = SupportProfile::default();
-        profile.structure = SupportStructure::Branches;
+        let profile = SupportProfile {
+            structure: SupportStructure::Branches,
+            ..SupportProfile::default()
+        };
         assert!(can_serve_without_network(&model, profile));
         assert_plate_to_contact(&fast_support_mesh(&model, profile), [20.0, 20.0, 20.0]);
     }
@@ -703,9 +709,11 @@ mod tests {
     #[test]
     fn cache_reuses_meshes_until_supports_change() {
         let mut model = model([20.0, 20.0, 20.0]);
-        let mut profile = SupportProfile::default();
-        profile.structure = SupportStructure::Pillars;
-        profile.crosslinks = false;
+        let profile = SupportProfile {
+            structure: SupportStructure::Pillars,
+            crosslinks: false,
+            ..SupportProfile::default()
+        };
         let ctx = egui::Context::default();
         let mut cache = SupportMeshCache::default();
         let first =
