@@ -665,9 +665,11 @@ where
             .iter()
             .map(|estimate| metric(*estimate))
             .fold(0.0_f32, f32::max);
-        (maximum > f32::EPSILON)
-            .then(|| metric(estimates[index]) / maximum)
-            .unwrap_or(0.0)
+        if maximum > f32::EPSILON {
+            metric(estimates[index]) / maximum
+        } else {
+            0.0
+        }
     };
     let (index, _) = ranked
         .iter()
