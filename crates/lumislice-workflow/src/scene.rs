@@ -1965,6 +1965,18 @@ impl Scene {
         build_volume_mm: Option<[f32; 3]>,
         settings: crate::orient::OrientationSettings,
     ) -> Result<Option<crate::orient::Orientation>, String> {
+        self.auto_orient_selected_with_progress(build_volume_mm, settings, |_, _| {})
+    }
+
+    pub fn auto_orient_selected_with_progress<F>(
+        &mut self,
+        build_volume_mm: Option<[f32; 3]>,
+        settings: crate::orient::OrientationSettings,
+        progress: F,
+    ) -> Result<Option<crate::orient::Orientation>, String>
+    where
+        F: Fn(usize, usize) + Sync,
+    {
         settings.validate()?;
         let Some(model) = self.selected_model() else {
             return Ok(None);
@@ -1986,7 +1998,9 @@ impl Scene {
             settings,
             ..crate::orient::OrientOptions::default()
         };
-        let Some(orientation) = crate::orient::best_orientation(&scaled, &options) else {
+        let Some(orientation) =
+            crate::orient::best_orientation_with_progress(&scaled, &options, progress)
+        else {
             return Ok(None);
         };
         transform.rotation_deg[0] = orientation.rotation_deg[0];

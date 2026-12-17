@@ -34,6 +34,25 @@ impl OrientationObjective {
     ];
 }
 
+impl std::str::FromStr for OrientationObjective {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.replace('-', "_").as_str() {
+            "balanced" => Ok(Self::Balanced),
+            "support_area" => Ok(Self::SupportArea),
+            "minimum_height" => Ok(Self::MinimumHeight),
+            "minimum_cross_section" => Ok(Self::MinimumCrossSection),
+            "protected_face" => Ok(Self::ProtectedFace),
+            "weighted" => Ok(Self::Weighted),
+            "support_aware" => Ok(Self::SupportAware),
+            _ => Err(format!(
+                "unknown orientation objective {value}; expected balanced, support_area, minimum_height, minimum_cross_section, protected_face, weighted, or support_aware"
+            )),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct OrientationSettings {

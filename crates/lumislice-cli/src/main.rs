@@ -58,6 +58,9 @@ Options:
   --drain-hole-diameter <mm>
                           Vertical drain-hole diameter (default: 5.0)
   --infill-density <%>    Lattice density when hollowing; 0 leaves it empty (default: 30)
+  --orientation-objective <objective>
+                          Auto-orient: balanced, support_area, minimum_height,
+                          minimum_cross_section, protected_face, weighted, support_aware
   --supports <light|medium|heavy>
                           Add supports before slicing
   --support-structure <pillars|branches|tree>
@@ -98,6 +101,7 @@ struct Config {
     drain_holes: bool,
     drain_hole_diameter_mm: f32,
     infill_density_percent: f32,
+    orientation: Option<lumislice_workflow::orient::OrientationObjective>,
     supports: Option<lumislice_supports::SupportLevel>,
     support_structure: lumislice_supports::SupportStructure,
     crosslinks: bool,
@@ -137,6 +141,7 @@ impl Default for Config {
             drain_holes: false,
             drain_hole_diameter_mm: 5.0,
             infill_density_percent: 30.0,
+            orientation: None,
             supports: None,
             support_structure: lumislice_supports::SupportStructure::Pillars,
             crosslinks: false,
@@ -172,6 +177,7 @@ struct ArgumentOverrides {
     drain_holes: bool,
     drain_hole_diameter_mm: Option<f32>,
     infill_density_percent: Option<f32>,
+    orientation: Option<lumislice_workflow::orient::OrientationObjective>,
     supports: Option<lumislice_supports::SupportLevel>,
     support_structure: Option<lumislice_supports::SupportStructure>,
     crosslinks: bool,
@@ -302,10 +308,16 @@ fn run_shared(config: Config) -> Result<(), String> {
         settings.retract_speed_mm_min = Some(config.retract_speed_mm_min);
         settings.light_off_delay_s = Some(config.light_off_delay_s);
     }
+    let mut orientation = lumislice_workflow::orient::OrientationSettings::default();
+    if let Some(objective) = config.orientation {
+        orientation.objective = objective;
+    }
     let shared = headless::Config {
         models: vec![config.input],
         printer: config.machine_name,
         lay_flat: true,
+        auto_orient: config.orientation.is_some(),
+        orientation,
         supports: config.supports,
         support_structure: Some(config.support_structure),
         crosslinks: config.crosslinks,
@@ -522,6 +534,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Config>, 
                 "--infill-density" => {
                     overrides.infill_density_percent = Some(percentage_f32(name, &value)?)
                 }
+                "--orientation-objective" => {
+                    overrides.orientation = Some(value.parse()?);
+                }
                 "--supports" => {
                     overrides.supports = Some(
                         value
@@ -661,6 +676,7 @@ fn resolve_profiles(config: &mut Config, overrides: ArgumentOverrides) -> Result
     if let Some(value) = overrides.infill_density_percent {
         config.infill_density_percent = value;
     }
+    config.orientation = overrides.orientation;
     if overrides.supports.is_some() {
         config.supports = overrides.supports;
     }
@@ -1034,6 +1050,29 @@ mod tests {
             configured.supports,
             Some(lumislice_supports::SupportLevel::Medium)
         );
+    }
+
+    #[test]
+    fn support_aware_orientation_objective_is_parsed() {
+        let config = parse_args([
+            "in.stl".into(),
+            "out.ctb".into(),
+            "--orientation-objective".into(),
+            "support-aware".into(),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            config.orientation,
+            Some(lumislice_workflow::orient::OrientationObjective::SupportAware)
+        );
+        assert!(parse_args([
+            "in.stl".into(),
+            "out.ctb".into(),
+            "--orientation-objective".into(),
+            "invalid".into(),
+        ])
+        .is_err());
     }
 
     #[test]

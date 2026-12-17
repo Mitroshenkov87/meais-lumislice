@@ -102,6 +102,7 @@ pub struct Config {
     pub platform: Option<String>,
     pub lay_flat: bool,
     pub auto_orient: bool,
+    pub orientation: crate::orient::OrientationSettings,
     pub supports: Option<SupportLevel>,
     pub support_structure: Option<SupportStructure>,
     pub crosslinks: bool,
@@ -128,6 +129,7 @@ impl Default for Config {
             platform: None,
             lay_flat: false,
             auto_orient: false,
+            orientation: crate::orient::OrientationSettings::default(),
             supports: None,
             support_structure: None,
             crosslinks: false,
@@ -156,6 +158,7 @@ pub struct Report {
     pub layers: usize,
     /// Rotation about X and Y chosen by `--auto-orient` (last model).
     pub orientation_deg: Option<[f32; 2]>,
+    pub orientation_support: Option<crate::orient::SupportEstimate>,
     pub slicer_backend: Option<lumislice_slice::SlicerBackend>,
     pub gpu_adapter: Option<String>,
     pub gpu_fallback: Option<String>,
@@ -168,6 +171,7 @@ pub fn is_headless(args: &[OsString]) -> bool {
         "--platform",
         "--lay-flat",
         "--auto-orient",
+        "--orientation-objective",
         "--supports",
         "--support-structure",
         "--crosslinks",
@@ -227,6 +231,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
     let mut platform = None;
     let mut lay_flat = false;
     let mut auto_orient = false;
+    let mut orientation = crate::orient::OrientationSettings::default();
     let mut supports = None;
     let mut support_structure = None;
     let mut crosslinks = false;
@@ -305,6 +310,13 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
                         .into_string()
                         .map_err(|_| "--platform requires a valid UTF-8 id or name".to_owned())?,
                 );
+            }
+            "--orientation-objective" => {
+                let value = value
+                    .to_str()
+                    .ok_or_else(|| "--orientation-objective requires valid UTF-8".to_owned())?;
+                orientation.objective = value.parse()?;
+                auto_orient = true;
             }
             "--supports" => {
                 let value = value
@@ -499,6 +511,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
         platform,
         lay_flat,
         auto_orient,
+        orientation,
         supports,
         support_structure,
         crosslinks,
@@ -586,6 +599,7 @@ pub fn run(config: &Config) -> Result<Report, String> {
             support_points: 0,
             layers: inspected.job.layers.len(),
             orientation_deg: None,
+            orientation_support: None,
             slicer_backend: None,
             gpu_adapter: None,
             gpu_fallback: None,
@@ -662,8 +676,10 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
         let ids: Vec<_> = scene.models().iter().map(|model| model.id).collect();
         for id in ids {
             scene.select(id);
-            orientation =
-                scene.auto_orient_selected(Some(printer.machine_profile().build_volume_mm()))?;
+            orientation = scene.auto_orient_selected_with_settings(
+                Some(printer.machine_profile().build_volume_mm()),
+                config.orientation,
+            )?;
         }
     }
     if config.lay_flat {
@@ -842,6 +858,7 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
             .sum(),
         layers: job.layers.len(),
         orientation_deg: orientation.map(|orientation| orientation.rotation_deg),
+        orientation_support: orientation.and_then(|orientation| orientation.support_estimate),
         slicer_backend: Some(outcome.backend),
         gpu_adapter: outcome.gpu_adapter,
         gpu_fallback: outcome.gpu_fallback,
@@ -861,6 +878,15 @@ pub fn print_report(report: &Report) {
     println!("Models: {}", report.models);
     if let Some([x, y]) = report.orientation_deg {
         println!("Orientation: X {x:.1}°, Y {y:.1}°");
+    }
+    if let Some(estimate) = report.orientation_support {
+        println!(
+            "Estimated supports: {} contacts, {:.1} mm³, {} visible, {} protected",
+            estimate.contact_count,
+            estimate.volume_mm3,
+            estimate.visible_contact_count,
+            estimate.protected_contact_count
+        );
     }
     println!("Support points: {}", report.support_points);
     println!("Layers: {}", report.layers);
@@ -938,6 +964,35 @@ mod tests {
             "elegoo-mars-3-pro",
             "--slice",
             "--slicer",
+            "invalid",
+        ]))
+        .is_err());
+    }
+
+    #[test]
+    fn parses_support_aware_orientation_objective() {
+        let config = parse_args(args(&[
+            "--open",
+            "model.stl",
+            "--printer",
+            "elegoo-mars-3-pro",
+            "--slice",
+            "--orientation-objective",
+            "support-aware",
+        ]))
+        .unwrap();
+        assert!(config.auto_orient);
+        assert_eq!(
+            config.orientation.objective,
+            crate::orient::OrientationObjective::SupportAware
+        );
+        assert!(parse_args(args(&[
+            "--open",
+            "model.stl",
+            "--printer",
+            "elegoo-mars-3-pro",
+            "--slice",
+            "--orientation-objective",
             "invalid",
         ]))
         .is_err());

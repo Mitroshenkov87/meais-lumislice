@@ -38,6 +38,7 @@ enum Operation {
     Collision,
     Thickness,
     Prepare,
+    AutoOrient,
     DrainManual,
     DrainEdit(usize),
     DrainDelete(usize),
@@ -117,6 +118,16 @@ enum WorkerResult {
         id: ModelId,
         mesh: Mesh,
         report: Box<lumislice_mesh_ops::PrepReport>,
+    },
+    OrientationProgress {
+        completed: usize,
+        total: usize,
+    },
+    Oriented {
+        id: ModelId,
+        transform: crate::scene::Transform,
+        source_transform: crate::scene::Transform,
+        orientation: Option<crate::orient::Orientation>,
     },
     SupportsGenerated {
         id: ModelId,
@@ -337,6 +348,7 @@ pub struct LumisliceApp {
     mini_texture_number: Option<u32>,
     overhangs_enabled: bool,
     auto_orient_on_import: bool,
+    pending_orientations: VecDeque<ModelId>,
     orientation_settings: crate::orient::OrientationSettings,
     overhang_angle_degrees: f32,
     overhang_highlights: Arc<HighlightMap>,
@@ -386,6 +398,7 @@ pub struct LumisliceApp {
     agent_operations: HashMap<String, AgentOperation>,
     agent_requests: HashMap<String, (String, lumislice_control::ControlResult)>,
     agent_slice_operation: Option<String>,
+    agent_orient_operation: Option<String>,
     agent_next_operation: u64,
 }
 
@@ -707,6 +720,7 @@ impl LumisliceApp {
             mini_texture_number: None,
             overhangs_enabled: preferences.overhangs_enabled,
             auto_orient_on_import: preferences.auto_orient_on_import,
+            pending_orientations: VecDeque::new(),
             orientation_settings: preferences.orientation,
             overhang_angle_degrees: preferences.overhang_angle_degrees,
             overhang_highlights: Arc::new(HighlightMap::new()),
@@ -758,6 +772,7 @@ impl LumisliceApp {
             agent_operations: HashMap::new(),
             agent_requests: HashMap::new(),
             agent_slice_operation: None,
+            agent_orient_operation: None,
             agent_next_operation: 1,
         };
         if app.workspace_tab == WorkspaceTab::Preview {
@@ -766,6 +781,7 @@ impl LumisliceApp {
         layout::restore_sections(&cc.egui_ctx, &app.panels.sections);
         if let Some(path) = initial_model {
             app.load_path(path)?;
+            app.start_next_auto_orient(&cc.egui_ctx);
         }
         if std::env::var_os("LUMISLICE_MOCK_MODEL_MANAGER").is_some() {
             app.generation.show_models = true;
@@ -1195,7 +1211,7 @@ impl LumisliceApp {
         self.overhang_highlights = Arc::new(HighlightMap::new());
     }
 
-    fn open_model(&mut self) {
+    fn open_model(&mut self, ctx: &egui::Context) {
         let paths = rfd::FileDialog::new()
             .add_filter(self.t(Text::ModelFiles), &["stl", "3mf", "obj", "glb"])
             .add_filter(
@@ -1204,11 +1220,11 @@ impl LumisliceApp {
             )
             .pick_files();
         if let Some(paths) = paths {
-            self.load_paths(paths);
+            self.load_paths(paths, ctx);
         }
     }
 
-    fn load_paths(&mut self, paths: Vec<PathBuf>) {
+    fn load_paths(&mut self, paths: Vec<PathBuf>, ctx: &egui::Context) {
         let sliced_files = paths
             .iter()
             .filter(|path| lumislice_fileformats::inspect::is_supported_path(path))
@@ -1231,6 +1247,7 @@ impl LumisliceApp {
         } else {
             self.set_error(errors.join("; "));
         }
+        self.start_next_auto_orient(ctx);
     }
 
     fn load_path(&mut self, path: PathBuf) -> Result<(), String> {
@@ -1242,14 +1259,8 @@ impl LumisliceApp {
         }
         let printer = self.printer().clone();
         let id = engine::load_model_into_scene(&mut self.scene, &printer, path.clone())?;
-        if self.auto_orient_on_import && self.scene.select(id) {
-            let volume = self.machine_profile().build_volume_mm();
-            if let Err(error) = self
-                .scene
-                .auto_orient_selected_with_settings(Some(volume), self.orientation_settings)
-            {
-                crate::logging::log(&format!("auto-orient failed: {error}"));
-            }
+        if self.auto_orient_on_import {
+            self.pending_orientations.push_back(id);
         }
         self.record_recent(&path);
         crate::logging::log(&format!("model opened: {}", path.display()));
@@ -1424,7 +1435,7 @@ impl LumisliceApp {
             }
             paths.push(path.to_path_buf());
         }
-        self.load_paths(paths);
+        self.load_paths(paths, ctx);
     }
 
     fn set_error(&mut self, error: String) {
@@ -1521,25 +1532,66 @@ impl LumisliceApp {
         }
     }
 
-    fn auto_orient_selected(&mut self) {
+    fn auto_orient_selected(&mut self, ctx: &egui::Context) {
+        if self.busy.is_some() {
+            return;
+        }
+        let Some(model) = self.scene.selected_model() else {
+            return;
+        };
+        let id = model.id;
+        let source_transform = model.transform;
+        let mut scene = self.scene.clone();
+        scene.select(id);
+        let settings = self.orientation_settings;
         let volume = self.machine_profile().build_volume_mm();
-        match self
-            .scene
-            .auto_orient_selected_with_settings(Some(volume), self.orientation_settings)
-        {
-            Ok(Some(orientation)) => {
-                self.invalidate_job();
-                self.status = format!(
-                    "{}: X {:.0}°, Y {:.0}° · {:.1} mm",
-                    self.t(Text::AutoOrientDone),
-                    orientation.rotation_deg[0],
-                    orientation.rotation_deg[1],
-                    orientation.height_mm
-                );
-                self.status_is_error = false;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let progress_sender = sender.clone();
+        let progress_ctx = ctx.clone();
+        let worker_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = scene
+                .auto_orient_selected_with_progress(Some(volume), settings, |completed, total| {
+                    let _ = progress_sender
+                        .send(WorkerResult::OrientationProgress { completed, total });
+                    progress_ctx.request_repaint();
+                })
+                .map(|orientation| {
+                    let transform = scene.model(id).map(|model| model.transform);
+                    (orientation, transform)
+                })
+                .map_err(|error| error.to_string());
+            let result = match result {
+                Ok((orientation, Some(transform))) => WorkerResult::Oriented {
+                    id,
+                    transform,
+                    source_transform,
+                    orientation,
+                },
+                Ok((_, None)) => WorkerResult::Failed {
+                    error: "The selected model no longer exists".into(),
+                },
+                Err(error) => WorkerResult::Failed { error },
+            };
+            let _ = sender.send(result);
+            worker_ctx.request_repaint();
+        });
+        self.worker_rx = Some(receiver);
+        self.busy = Some(Operation::AutoOrient);
+        self.slice_progress = Some((0, 0));
+        self.status = self.t(Text::Working).to_owned();
+        self.status_is_error = false;
+    }
+
+    fn start_next_auto_orient(&mut self, ctx: &egui::Context) {
+        if self.busy.is_some() {
+            return;
+        }
+        while let Some(id) = self.pending_orientations.pop_front() {
+            if self.scene.select(id) {
+                self.auto_orient_selected(ctx);
+                return;
             }
-            Ok(None) => {}
-            Err(error) => self.set_error(error),
         }
     }
 
@@ -1757,7 +1809,7 @@ impl LumisliceApp {
             return;
         }
         match command {
-            Command::Open => self.open_model(),
+            Command::Open => self.open_model(ctx),
             Command::OpenProject => self.open_project_dialog(),
             Command::SaveProject => {
                 self.save_project(false);
@@ -1793,7 +1845,10 @@ impl LumisliceApp {
                 };
             }
             Command::DropOnPlate => self.drop_selected_on_plate(),
-            Command::AutoOrient => self.auto_orient_selected(),
+            Command::AutoOrient => {
+                self.pending_orientations.clear();
+                self.auto_orient_selected(ctx);
+            }
             Command::Rotate90(axis) => self.rotate_selected_90(axis),
             Command::FitToPlate => self.fit_selected_to_plate(),
             Command::AutoArrange => self.auto_arrange(),
@@ -2839,7 +2894,7 @@ impl LumisliceApp {
         }
     }
 
-    fn poll_worker(&mut self) {
+    fn poll_worker(&mut self, ctx: &egui::Context) {
         // Drain every queued message in one frame. The slicer reports progress
         // from a background thread far more often than frames are drawn, and
         // taking one message per frame left the final result stuck behind
@@ -2859,6 +2914,10 @@ impl LumisliceApp {
                         self.slice_progress = Some((completed, total));
                         self.agent_slice_progress(completed, total);
                     }
+                }
+                Ok(WorkerResult::OrientationProgress { completed, total }) => {
+                    self.slice_progress = Some((completed as u32, total as u32));
+                    self.agent_orient_progress(completed, total);
                 }
                 Ok(result) => break result,
                 Err(TryRecvError::Empty) => return,
@@ -3061,6 +3120,57 @@ impl LumisliceApp {
                     self.status_is_error = false;
                 }
             }
+            WorkerResult::Oriented {
+                id,
+                transform,
+                source_transform,
+                orientation,
+            } => {
+                if self.agent_orient_cancelled() {
+                    self.agent_orient_operation = None;
+                    return;
+                }
+                if self.scene.model(id).map(|model| model.transform) != Some(source_transform) {
+                    self.fail_agent_orient("The model changed while orientation was running");
+                    self.set_error("The model changed while orientation was running".into());
+                    return;
+                }
+                let applied = if transform == source_transform {
+                    Ok(())
+                } else {
+                    self.scene.set_transform(id, transform)
+                };
+                match applied {
+                    Ok(()) => {
+                        if orientation.is_some() {
+                            self.invalidate_job();
+                        }
+                        if let Some(orientation) = orientation {
+                            self.status = format!(
+                                "{}: X {:.0}°, Y {:.0}° · {:.1} mm",
+                                self.t(Text::AutoOrientDone),
+                                orientation.rotation_deg[0],
+                                orientation.rotation_deg[1],
+                                orientation.height_mm
+                            );
+                            if let Some(estimate) = orientation.support_estimate {
+                                self.status.push_str(&format!(
+                                    " · {} {} · {:.1} mm³",
+                                    estimate.contact_count,
+                                    localized(self.language, "contacts", "контактов"),
+                                    estimate.volume_mm3
+                                ));
+                            }
+                            self.finish_agent_orient(orientation, id);
+                        }
+                        self.status_is_error = false;
+                    }
+                    Err(error) => {
+                        self.fail_agent_orient(&error);
+                        self.set_error(error);
+                    }
+                }
+            }
             WorkerResult::SupportsGenerated {
                 id,
                 contacts,
@@ -3235,12 +3345,14 @@ impl LumisliceApp {
             }
             WorkerResult::Failed { error } => {
                 self.fail_agent_slice(&error);
+                self.fail_agent_orient(&error);
                 self.set_error(error);
             }
-            WorkerResult::SliceProgress { .. } | WorkerResult::SectionCaps { .. } => {
-                unreachable!()
-            }
+            WorkerResult::SliceProgress { .. }
+            | WorkerResult::OrientationProgress { .. }
+            | WorkerResult::SectionCaps { .. } => unreachable!(),
         }
+        self.start_next_auto_orient(ctx);
     }
 
     fn splash(&mut self, ui: &mut egui::Ui) {
@@ -3483,7 +3595,7 @@ impl LumisliceApp {
                                 .clicked()
                             {
                                 ui.close();
-                                self.load_paths(vec![path]);
+                                self.load_paths(vec![path], ui.ctx());
                             }
                         }
                         if !self.recent.paths().is_empty() {
@@ -4393,6 +4505,14 @@ impl LumisliceApp {
         );
         layout::section(
             ui,
+            "orientation-settings-section",
+            self.t(Text::OrientationObjective),
+            false,
+            None,
+            |ui| self.orientation_advanced_controls(ui),
+        );
+        layout::section(
+            ui,
             "transform-section",
             self.t(Text::Transform),
             false,
@@ -4495,7 +4615,7 @@ impl LumisliceApp {
             .on_hover_text(self.t(Text::OpenModelHint))
             .clicked()
             {
-                self.open_model();
+                self.open_model(ui.ctx());
             }
             if theme::secondary_button(
                 ui,
@@ -4604,7 +4724,8 @@ impl LumisliceApp {
         .on_hover_text(self.t(Text::BestOrientationHint))
         .clicked()
         {
-            self.auto_orient_selected();
+            self.pending_orientations.clear();
+            self.auto_orient_selected(ui.ctx());
         }
         let actions = self.model_tools.controls(
             ui,
@@ -4708,8 +4829,11 @@ impl LumisliceApp {
             });
             ui.end_row();
         });
-        if self.orientation_settings.objective == crate::orient::OrientationObjective::ProtectedFace
-        {
+        if matches!(
+            self.orientation_settings.objective,
+            crate::orient::OrientationObjective::ProtectedFace
+                | crate::orient::OrientationObjective::SupportAware
+        ) {
             ui.label(self.t(Text::ProtectedFaceNormal));
             let protected_hint = self.t(Text::ProtectedFaceNormal);
             vector_fields(
@@ -4720,7 +4844,14 @@ impl LumisliceApp {
                 protected_hint,
             );
         }
-        if self.orientation_settings.objective == crate::orient::OrientationObjective::Weighted {
+    }
+
+    fn orientation_advanced_controls(&mut self, ui: &mut egui::Ui) {
+        if matches!(
+            self.orientation_settings.objective,
+            crate::orient::OrientationObjective::Weighted
+                | crate::orient::OrientationObjective::SupportAware
+        ) {
             ui.label(self.t(Text::OrientationWeights));
             for value in [
                 &mut self.orientation_settings.support_weight,
@@ -9917,7 +10048,7 @@ fn viewport_color_row(ui: &mut egui::Ui, label: &str, color: &mut [u8; 3]) {
 
 impl eframe::App for LumisliceApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.poll_worker();
+        self.poll_worker(ui.ctx());
         self.poll_section_worker();
         self.poll_agent_ipc(ui.ctx());
         self.poll_overhang_worker();
@@ -10868,6 +10999,9 @@ fn orientation_objective_text(
         OrientationObjective::Weighted => {
             localized(language, "Custom weights", "Пользовательские веса")
         }
+        OrientationObjective::SupportAware => {
+            localized(language, "Support-aware", "С учётом поддержек")
+        }
     }
 }
 
@@ -11156,6 +11290,24 @@ fn command_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn support_aware_objective_has_english_and_russian_labels() {
+        assert_eq!(
+            orientation_objective_text(
+                crate::orient::OrientationObjective::SupportAware,
+                Language::English
+            ),
+            "Support-aware"
+        );
+        assert_eq!(
+            orientation_objective_text(
+                crate::orient::OrientationObjective::SupportAware,
+                Language::Russian
+            ),
+            "С учётом поддержек"
+        );
+    }
 
     fn cube_at(origin: [f32; 3], size: f32) -> Mesh {
         let [x, y, z] = origin;

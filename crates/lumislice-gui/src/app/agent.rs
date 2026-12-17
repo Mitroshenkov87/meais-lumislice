@@ -296,21 +296,13 @@ impl LumisliceApp {
                         .validate()
                         .map_err(|error| self.agent_error("invalid_arguments", error))?;
                     self.orientation_settings = settings;
+                    return self.start_agent_orient(ctx, id);
                 }
                 match command {
                     "model.lay_on_plate" => self.drop_selected_on_plate(),
-                    "model.auto_orient" => self.auto_orient_selected(),
                     _ => self.fit_selected_to_plate(),
                 }
-                let rotation = (command == "model.auto_orient").then(|| {
-                    self.scene
-                        .model(id)
-                        .map(|model| model.transform.rotation_deg)
-                });
-                Ok(agent_success(
-                    self.revision,
-                    json!({"model_id": id, "rotation_deg": rotation}),
-                ))
+                Ok(agent_success(self.revision, json!({"model_id": id})))
             }
             "mesh.add_image_label" => {
                 let model_id = required_u64(&arguments, "model_id")?;
@@ -779,6 +771,109 @@ impl LumisliceApp {
             .request
             .response
             .send(IpcResponse::from_result(result));
+    }
+
+    fn start_agent_orient(
+        &mut self,
+        ctx: &egui::Context,
+        model_id: ModelId,
+    ) -> Result<ControlResult, ControlError> {
+        if self.busy.is_some() {
+            return Err(self.agent_error("busy", "Another GUI operation is running"));
+        }
+        let id = format!("gui-op-{}", self.agent_next_operation);
+        self.agent_next_operation = self.agent_next_operation.saturating_add(1);
+        self.agent_operations.insert(
+            id.clone(),
+            AgentOperation {
+                command: "model.auto_orient".into(),
+                status: "running".into(),
+                completed: Some(0),
+                total: None,
+                result: None,
+                error: None,
+            },
+        );
+        self.agent_orient_operation = Some(id.clone());
+        self.auto_orient_selected(ctx);
+        self.agent_event("started", Some(&id));
+        Ok(ControlResult {
+            ok: true,
+            revision: self.revision,
+            operation_id: Some(id),
+            result: json!({"status": "running", "model_id": model_id}),
+            state_uri: STATE_URI.into(),
+        })
+    }
+
+    pub(super) fn agent_orient_progress(&mut self, completed: usize, total: usize) {
+        let Some(id) = self.agent_orient_operation.clone() else {
+            return;
+        };
+        if let Some(operation) = self.agent_operations.get_mut(&id) {
+            if operation.status == "running" {
+                operation.completed = Some(completed as u64);
+                operation.total = Some(total as u64);
+                self.agent_event("progress", Some(&id));
+            }
+        }
+    }
+
+    pub(super) fn agent_orient_cancelled(&self) -> bool {
+        self.agent_orient_operation.as_ref().is_some_and(|id| {
+            self.agent_operations
+                .get(id)
+                .is_some_and(|operation| operation.status == "cancelled")
+        })
+    }
+
+    pub(super) fn finish_agent_orient(
+        &mut self,
+        orientation: crate::orient::Orientation,
+        model_id: ModelId,
+    ) {
+        let Some(id) = self.agent_orient_operation.take() else {
+            return;
+        };
+        let estimate = orientation.support_estimate;
+        if let Some(operation) = self.agent_operations.get_mut(&id) {
+            if operation.status == "running" {
+                operation.status = "succeeded".into();
+                operation.result = Some(ControlResult {
+                    ok: true,
+                    revision: self.revision,
+                    operation_id: Some(id.clone()),
+                    result: json!({
+                        "model_id": model_id,
+                        "rotation_deg": orientation.rotation_deg,
+                        "height_mm": orientation.height_mm,
+                        "support_contacts": estimate.map(|estimate| estimate.contact_count),
+                        "support_volume_mm3": estimate.map(|estimate| estimate.volume_mm3),
+                        "visible_support_contacts": estimate.map(|estimate| estimate.visible_contact_count),
+                        "protected_support_contacts": estimate.map(|estimate| estimate.protected_contact_count)
+                    }),
+                    state_uri: STATE_URI.into(),
+                });
+            }
+        }
+        self.agent_event("finished", Some(&id));
+    }
+
+    pub(super) fn fail_agent_orient(&mut self, message: &str) {
+        let Some(id) = self.agent_orient_operation.take() else {
+            return;
+        };
+        if let Some(operation) = self.agent_operations.get_mut(&id) {
+            if operation.status == "running" {
+                operation.status = "failed".into();
+                operation.error = Some(ControlError::new(
+                    self.revision,
+                    "operation_failed",
+                    message,
+                ));
+            }
+        }
+        self.agent_event("failed", Some(&id));
     }
 
     fn start_agent_slice(&mut self, ctx: &egui::Context) -> Result<ControlResult, ControlError> {
