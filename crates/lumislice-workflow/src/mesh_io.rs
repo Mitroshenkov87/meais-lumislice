@@ -1,5 +1,6 @@
 use lumislice_slice::Mesh;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -208,6 +209,145 @@ fn determinant_3mf(transform: &[f64; 12]) -> f64 {
 }
 
 mod glb;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatchCollisionPolicy {
+    #[default]
+    Error,
+    Overwrite,
+    Rename,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchExportEntry {
+    pub model_id: crate::scene::ModelId,
+    pub path: std::path::PathBuf,
+    pub bytes: usize,
+}
+
+pub fn save_models_batch(
+    models: &[crate::scene::SceneModel],
+    output_dir: &Path,
+    extension: &str,
+    collision_policy: BatchCollisionPolicy,
+) -> Result<Vec<BatchExportEntry>, String> {
+    let extension = extension.trim_start_matches('.').to_ascii_lowercase();
+    if !matches!(extension.as_str(), "stl" | "obj" | "3mf") {
+        return Err("Batch export format must be STL, OBJ or 3MF".into());
+    }
+    let models: Vec<_> = models.iter().filter(|model| !model.hidden).collect();
+    if models.is_empty() {
+        return Err("There are no visible prepared models to export".into());
+    }
+    if output_dir.as_os_str().is_empty() {
+        return Err("Choose a batch export directory".into());
+    }
+    if output_dir.exists() && !output_dir.is_dir() {
+        return Err("The batch export destination is not a directory".into());
+    }
+    let meshes: Vec<_> = models
+        .iter()
+        .map(|model| (model.id, model.world_mesh()))
+        .collect();
+    for (_, mesh) in &meshes {
+        if mesh.tris.is_empty()
+            || mesh
+                .tris
+                .iter()
+                .flatten()
+                .flatten()
+                .any(|coordinate| !coordinate.is_finite())
+        {
+            return Err("A prepared model contains invalid mesh data".into());
+        }
+    }
+    let mut reserved = BTreeSet::new();
+    let mut targets = Vec::with_capacity(models.len());
+    for model in &models {
+        let stem = sanitized_file_stem(&model.name);
+        let mut candidate = format!("{stem}.{extension}");
+        let mut suffix = 2_u32;
+        loop {
+            let path = output_dir.join(&candidate);
+            let key = path.to_string_lossy().to_ascii_lowercase();
+            let reserved_collision = !reserved.insert(key);
+            let file_collision = path.exists();
+            if !reserved_collision
+                && (!file_collision || collision_policy == BatchCollisionPolicy::Overwrite)
+            {
+                targets.push((model.id, path));
+                break;
+            }
+            if !reserved_collision
+                && file_collision
+                && collision_policy == BatchCollisionPolicy::Error
+            {
+                return Err(format!("Batch export would overwrite {}", path.display()));
+            }
+            if reserved_collision || collision_policy == BatchCollisionPolicy::Rename {
+                candidate = format!("{stem}-{suffix}.{extension}");
+                suffix = suffix.checked_add(1).ok_or("Too many batch export names")?;
+            }
+        }
+    }
+    std::fs::create_dir_all(output_dir).map_err(|error| error.to_string())?;
+    let nonce = format!(
+        "{}-{}",
+        std::process::id(),
+        std::thread::current().name().unwrap_or("batch")
+    );
+    let safe_nonce: String = nonce
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric() || *character == '-')
+        .collect();
+    let mut temporary = Vec::with_capacity(targets.len());
+    for (index, (_, path)) in targets.iter().enumerate() {
+        let temporary_path =
+            path.with_extension(format!("partial-{safe_nonce}-{index}.{extension}"));
+        if let Err(error) = save_model(&meshes[index].1, &temporary_path) {
+            for path in &temporary {
+                let _ = std::fs::remove_file(path);
+            }
+            let _ = std::fs::remove_file(&temporary_path);
+            return Err(error);
+        }
+        temporary.push(temporary_path);
+    }
+    let mut entries = Vec::with_capacity(targets.len());
+    for ((model_id, path), temporary_path) in targets.into_iter().zip(temporary) {
+        let bytes = std::fs::metadata(&temporary_path)
+            .map_err(|error| error.to_string())?
+            .len();
+        std::fs::rename(&temporary_path, &path).map_err(|error| error.to_string())?;
+        entries.push(BatchExportEntry {
+            model_id,
+            path,
+            bytes: usize::try_from(bytes).map_err(|_| "The exported model is too large")?,
+        });
+    }
+    Ok(entries)
+}
+
+fn sanitized_file_stem(name: &str) -> String {
+    let stem: String = name
+        .chars()
+        .map(|character| {
+            if character.is_alphanumeric() || matches!(character, '-' | '_' | '.') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem = stem.trim_matches(['.', ' ']).trim_matches('_');
+    if stem.is_empty() {
+        "model".into()
+    } else {
+        stem.chars().take(120).collect()
+    }
+}
+
 pub fn save_model(mesh: &Mesh, path: &Path) -> Result<usize, String> {
     if mesh.tris.is_empty() {
         return Err("The model contains no triangles".into());
@@ -400,6 +540,74 @@ mod tests {
             assert_eq!(loaded.bounds().0, [0.0; 3], "{extension}");
             assert_eq!(loaded.bounds().1, [10.0; 3], "{extension}");
         }
+    }
+
+    #[test]
+    fn batch_export_sanitizes_deduplicates_and_enforces_collision_policy() {
+        let directory =
+            std::env::temp_dir().join(format!("lumislice-batch-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let mesh = load_model(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/cube.stl"))
+            .unwrap();
+        let mut scene = crate::scene::Scene::default();
+        scene.add_model(
+            "same/name".into(),
+            None,
+            std::sync::Arc::new(mesh.clone()),
+            [100.0; 2],
+        );
+        scene.add_model(
+            "same/name".into(),
+            None,
+            std::sync::Arc::new(mesh),
+            [100.0; 2],
+        );
+        let entries = save_models_batch(
+            scene.models(),
+            &directory,
+            "stl",
+            BatchCollisionPolicy::Error,
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_ne!(entries[0].path, entries[1].path);
+        assert!(entries
+            .iter()
+            .all(|entry| entry.bytes > 84 && entry.path.exists()));
+        assert!(save_models_batch(
+            scene.models(),
+            &directory,
+            "stl",
+            BatchCollisionPolicy::Error
+        )
+        .unwrap_err()
+        .contains("overwrite"));
+        let renamed = save_models_batch(
+            scene.models(),
+            &directory,
+            "stl",
+            BatchCollisionPolicy::Rename,
+        )
+        .unwrap();
+        assert_eq!(renamed.len(), 2);
+        assert!(renamed.iter().all(|entry| entry.path.exists()));
+        let overwritten = save_models_batch(
+            scene.models(),
+            &directory,
+            "stl",
+            BatchCollisionPolicy::Overwrite,
+        )
+        .unwrap();
+        assert_eq!(overwritten[0].path, entries[0].path);
+        assert_eq!(overwritten[1].path, entries[1].path);
+        assert!(directory.read_dir().unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("partial")
+        }));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

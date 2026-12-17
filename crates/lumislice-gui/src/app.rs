@@ -45,6 +45,7 @@ enum Operation {
     Slice,
     Export,
     SeparateExport,
+    BatchMeshExport,
     Calibration,
     Network,
     Boolean(lumislice_mesh_ops::BooleanOperation),
@@ -132,6 +133,9 @@ enum WorkerResult {
     },
     ModelsExported {
         results: Vec<ModelExportResult>,
+    },
+    BatchMeshesExported {
+        entries: Vec<crate::mesh_io::BatchExportEntry>,
     },
     CalibrationExported {
         files: usize,
@@ -234,6 +238,7 @@ pub struct LumisliceApp {
     print_profile: ProjectPrintProfile,
     scene: Scene,
     geometry: crate::geometry::GeometryState,
+    model_tools: crate::model_tools::ModelToolsState,
     label_draft: LabelOptions,
     slice_scope: SliceScope,
     transform_edit_active: bool,
@@ -584,6 +589,7 @@ impl LumisliceApp {
             print_profile,
             scene: Scene::with_support_profile(preferences.support_parameters),
             geometry: crate::geometry::GeometryState::default(),
+            model_tools: crate::model_tools::ModelToolsState::default(),
             label_draft: LabelOptions::default(),
             slice_scope: if preferences.slice_active_only {
                 SliceScope::Active
@@ -1615,6 +1621,11 @@ impl LumisliceApp {
             Command::SelectAll => idle && self.scene.models().iter().any(|model| !model.hidden),
             Command::UnhideAll => idle && self.scene.has_hidden(),
             Command::AutoArrange => idle && !self.scene.models().is_empty(),
+            Command::Align(_) | Command::ArrayCopy => idle && has_active,
+            Command::Distribute(_) => idle && self.scene.selected_count() >= 3,
+            Command::BatchMeshExport => {
+                idle && self.scene.models().iter().any(|model| !model.hidden)
+            }
             Command::Slice => {
                 idle && !self.models_for_slicing().is_empty()
                     && !self.slicing_out_of_bounds()
@@ -1678,6 +1689,28 @@ impl LumisliceApp {
             Command::Rotate90(axis) => self.rotate_selected_90(axis),
             Command::FitToPlate => self.fit_selected_to_plate(),
             Command::AutoArrange => self.auto_arrange(),
+            Command::Align(alignment) => self.apply_model_tools_action(
+                crate::model_tools::ModelToolsAction::Align(alignment),
+                ctx,
+            ),
+            Command::Distribute(axis) => self.apply_model_tools_action(
+                crate::model_tools::ModelToolsAction::Distribute(axis),
+                ctx,
+            ),
+            Command::ArrayCopy => {
+                let options = self.model_tools.array;
+                self.apply_model_tools_action(
+                    crate::model_tools::ModelToolsAction::Array(options),
+                    ctx,
+                );
+            }
+            Command::BatchMeshExport => self.apply_model_tools_action(
+                crate::model_tools::ModelToolsAction::BatchExport {
+                    format: "stl",
+                    collision_policy: crate::mesh_io::BatchCollisionPolicy::Error,
+                },
+                ctx,
+            ),
             Command::Hollow => self.start_mesh_operation(Operation::Hollow, ctx),
             Command::Supports => self.start_support_generation(ctx),
             Command::ManualSupports => {
@@ -2856,6 +2889,10 @@ impl LumisliceApp {
                 self.status_is_error = failed > 0;
                 self.model_export_results = results;
                 self.show_model_export = true;
+            }
+            WorkerResult::BatchMeshesExported { entries } => {
+                self.status = format!("{}: {}", self.t(Text::ExportSucceeded), entries.len());
+                self.status_is_error = false;
             }
             WorkerResult::CalibrationExported { files, path } => {
                 self.status = format!(
@@ -4224,7 +4261,85 @@ impl LumisliceApp {
         {
             self.auto_orient_selected();
         }
+        let actions = self.model_tools.controls(
+            ui,
+            self.language,
+            self.scene.selected_count(),
+            self.scene.models().iter().any(|model| !model.hidden),
+            self.busy.is_none(),
+        );
+        for action in actions {
+            self.apply_model_tools_action(action, ui.ctx());
+        }
         self.orientation_controls(ui);
+    }
+
+    fn apply_model_tools_action(
+        &mut self,
+        action: crate::model_tools::ModelToolsAction,
+        ctx: &egui::Context,
+    ) {
+        use crate::model_tools::ModelToolsAction;
+        let result = match action {
+            ModelToolsAction::Align(alignment) => self
+                .scene
+                .align_models(alignment, None)
+                .map(|moved| moved > 0),
+            ModelToolsAction::Distribute(axis) => self
+                .scene
+                .distribute_models(axis, None)
+                .map(|moved| moved > 0),
+            ModelToolsAction::Array(options) => match self.scene.array_models(options, None) {
+                Ok(ids) => {
+                    self.invalidate_job();
+                    self.status = format!("{}: {}", self.t(Text::ArrayCopy), ids.len());
+                    self.status_is_error = false;
+                    return;
+                }
+                Err(error) => Err(error),
+            },
+            ModelToolsAction::BatchExport {
+                format,
+                collision_policy,
+            } => {
+                self.start_batch_mesh_export(format, collision_policy, ctx);
+                return;
+            }
+        };
+        match result {
+            Ok(true) => self.invalidate_job(),
+            Ok(false) => {}
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    fn start_batch_mesh_export(
+        &mut self,
+        format: &'static str,
+        collision_policy: crate::mesh_io::BatchCollisionPolicy,
+        ctx: &egui::Context,
+    ) {
+        if self.busy.is_some() {
+            return;
+        }
+        let Some(output_dir) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        let models = self.scene.models().to_vec();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result =
+                crate::mesh_io::save_models_batch(&models, &output_dir, format, collision_policy)
+                    .map(|entries| WorkerResult::BatchMeshesExported { entries })
+                    .unwrap_or_else(|error| WorkerResult::Failed { error });
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.worker_rx = Some(receiver);
+        self.busy = Some(Operation::BatchMeshExport);
+        self.status = self.t(Text::Working).to_owned();
+        self.status_is_error = false;
     }
 
     fn orientation_controls(&mut self, ui: &mut egui::Ui) {

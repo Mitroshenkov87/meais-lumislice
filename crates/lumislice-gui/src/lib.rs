@@ -13,6 +13,7 @@ pub mod layout;
 pub mod logging;
 pub mod measurement;
 pub mod mini_view;
+pub mod model_tools;
 pub mod models;
 pub mod recent;
 pub mod shortcuts;

@@ -270,6 +270,42 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         true,
     );
     add(
+        "model.export_batch",
+        "Export prepared meshes separately",
+        "Export every visible prepared model to its own STL, OBJ or 3MF file.",
+        json!({"output_dir": string(), "format": {"type": "string", "enum": ["stl", "obj", "3mf"]}, "collision_policy": {"type": "string", "enum": ["error", "overwrite", "rename"]}, "overwrite": boolean(), "model_ids": model_ids()}),
+        vec!["output_dir", "format"],
+        false,
+        false,
+    );
+    add(
+        "model.array",
+        "Array copy",
+        "Copy selected or specified models in an X/Y grid, including supports.",
+        json!({"model_ids": model_ids(), "count_x": integer(), "count_y": integer(), "gap_x_mm": number(), "gap_y_mm": number()}),
+        vec!["count_x", "count_y"],
+        false,
+        false,
+    );
+    add(
+        "scene.align",
+        "Align models",
+        "Align selected or specified models to their collective bounds.",
+        json!({"model_ids": model_ids(), "alignment": {"type": "string", "enum": ["left", "right", "front", "back", "center", "bottom"]}}),
+        vec!["alignment"],
+        false,
+        false,
+    );
+    add(
+        "scene.distribute",
+        "Distribute models",
+        "Equalize gaps between selected or specified models on X or Y.",
+        json!({"model_ids": model_ids(), "axis": {"type": "string", "enum": ["x", "y"]}}),
+        vec!["axis"],
+        false,
+        false,
+    );
+    add(
         "scene.arrange",
         "Arrange scene",
         "Pack model/support hulls with rotation and spacing.",
@@ -1070,6 +1106,9 @@ fn path_properties() -> Value {
 }
 fn model_properties() -> Value {
     json!({"model_id": integer()})
+}
+fn model_ids() -> Value {
+    json!({"type": "array", "items": integer(), "minItems": 1, "uniqueItems": true})
 }
 fn axis_properties() -> Value {
     json!({"model_id": integer(), "axis": {"type": "string", "enum": ["x", "y", "z"]}})

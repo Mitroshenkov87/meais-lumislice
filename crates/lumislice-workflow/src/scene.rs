@@ -46,6 +46,64 @@ impl ArrangeOptions {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Alignment {
+    Left,
+    Right,
+    Front,
+    Back,
+    Center,
+    Bottom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DistributionAxis {
+    X,
+    Y,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArrayOptions {
+    pub count_x: u32,
+    pub count_y: u32,
+    pub gap_x_mm: f32,
+    pub gap_y_mm: f32,
+}
+
+impl Default for ArrayOptions {
+    fn default() -> Self {
+        Self {
+            count_x: 2,
+            count_y: 1,
+            gap_x_mm: 2.0,
+            gap_y_mm: 2.0,
+        }
+    }
+}
+
+impl ArrayOptions {
+    pub fn validate(self) -> Result<(), String> {
+        if self.count_x == 0
+            || self.count_y == 0
+            || self.count_x > 32
+            || self.count_y > 32
+            || self.count_x * self.count_y > 1024
+        {
+            return Err("Array counts must be from 1 to 32 with at most 1024 cells".into());
+        }
+        if !self.gap_x_mm.is_finite()
+            || !self.gap_y_mm.is_finite()
+            || self.gap_x_mm < 0.0
+            || self.gap_y_mm < 0.0
+        {
+            return Err("Array gaps must be finite and nonnegative".into());
+        }
+        Ok(())
+    }
+}
+
 type PlacementCandidate = (f32, f32, f32, Transform, Vec<[f32; 2]>);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -569,6 +627,197 @@ impl Scene {
         };
         self.execute_models(after, selection);
         ids
+    }
+
+    pub fn align_models(
+        &mut self,
+        alignment: Alignment,
+        model_ids: Option<&[ModelId]>,
+    ) -> Result<usize, String> {
+        let sources = self.editing_models(model_ids, 1, "Align")?;
+        let mut selection_lo = [f32::INFINITY; 3];
+        let mut selection_hi = [f32::NEG_INFINITY; 3];
+        for (_, lo, hi) in &sources {
+            for axis in 0..3 {
+                selection_lo[axis] = selection_lo[axis].min(lo[axis]);
+                selection_hi[axis] = selection_hi[axis].max(hi[axis]);
+            }
+        }
+        let before: Vec<_> = sources
+            .iter()
+            .map(|(id, _, _)| (*id, self.model(*id).unwrap().transform))
+            .collect();
+        let mut after = before.clone();
+        for ((id, lo, hi), (_, transform)) in sources.iter().zip(after.iter_mut()) {
+            let delta = match alignment {
+                Alignment::Left => [selection_lo[0] - lo[0], 0.0, 0.0],
+                Alignment::Right => [selection_hi[0] - hi[0], 0.0, 0.0],
+                Alignment::Front => [0.0, selection_lo[1] - lo[1], 0.0],
+                Alignment::Back => [0.0, selection_hi[1] - hi[1], 0.0],
+                Alignment::Center => [
+                    (selection_lo[0] + selection_hi[0] - lo[0] - hi[0]) * 0.5,
+                    (selection_lo[1] + selection_hi[1] - lo[1] - hi[1]) * 0.5,
+                    0.0,
+                ],
+                Alignment::Bottom => [0.0, 0.0, selection_lo[2] - lo[2]],
+            };
+            for axis in 0..3 {
+                transform.position[axis] += delta[axis];
+            }
+            debug_assert!(self.model(*id).is_some());
+        }
+        let changed = before
+            .iter()
+            .zip(&after)
+            .filter(|(before, after)| before != after)
+            .count();
+        if changed > 0 {
+            self.execute(Action::SetTransforms { before, after });
+        }
+        Ok(changed)
+    }
+
+    pub fn distribute_models(
+        &mut self,
+        distribution_axis: DistributionAxis,
+        model_ids: Option<&[ModelId]>,
+    ) -> Result<usize, String> {
+        let axis = match distribution_axis {
+            DistributionAxis::X => 0,
+            DistributionAxis::Y => 1,
+        };
+        let mut sources = self.editing_models(model_ids, 3, "Distribute")?;
+        sources.sort_by(|left, right| {
+            ((left.1[axis] + left.2[axis]) * 0.5)
+                .total_cmp(&((right.1[axis] + right.2[axis]) * 0.5))
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        let start = sources.first().unwrap().1[axis];
+        let end = sources.last().unwrap().2[axis];
+        let total_size: f32 = sources.iter().map(|(_, lo, hi)| hi[axis] - lo[axis]).sum();
+        let gap = (end - start - total_size) / (sources.len() - 1) as f32;
+        let mut cursor = start;
+        let before: Vec<_> = sources
+            .iter()
+            .map(|(id, _, _)| (*id, self.model(*id).unwrap().transform))
+            .collect();
+        let mut after = before.clone();
+        for ((_, lo, hi), (_, transform)) in sources.iter().zip(after.iter_mut()) {
+            transform.position[axis] += cursor - lo[axis];
+            cursor += hi[axis] - lo[axis] + gap;
+        }
+        let changed = before
+            .iter()
+            .zip(&after)
+            .filter(|(before, after)| before != after)
+            .count();
+        if changed > 0 {
+            self.execute(Action::SetTransforms { before, after });
+        }
+        Ok(changed)
+    }
+
+    fn editing_models(
+        &self,
+        model_ids: Option<&[ModelId]>,
+        minimum: usize,
+        operation: &str,
+    ) -> Result<Vec<(ModelId, Vec3, Vec3)>, String> {
+        let ids: BTreeSet<_> = model_ids
+            .map(|ids| ids.iter().copied().collect())
+            .unwrap_or_else(|| self.selected_ids.clone());
+        let mut sources = Vec::with_capacity(ids.len());
+        for id in ids {
+            let model = self
+                .model(id)
+                .ok_or_else(|| format!("Model {id} no longer exists"))?;
+            if !model.hidden {
+                let (lo, hi) = model.world_bounds();
+                sources.push((id, lo, hi));
+            }
+        }
+        if sources.len() < minimum {
+            return Err(format!(
+                "{operation} requires at least {minimum} visible selected model(s)"
+            ));
+        }
+        Ok(sources)
+    }
+
+    pub fn array_models(
+        &mut self,
+        options: ArrayOptions,
+        model_ids: Option<&[ModelId]>,
+    ) -> Result<Vec<ModelId>, String> {
+        options.validate()?;
+        if options.count_x == 1 && options.count_y == 1 {
+            return Ok(Vec::new());
+        }
+        let sources: Vec<_> = self
+            .editing_models(model_ids, 1, "Array copy")?
+            .into_iter()
+            .map(|(id, _, _)| self.model(id).unwrap().clone())
+            .collect();
+        let mut lo = [f32::INFINITY; 2];
+        let mut hi = [f32::NEG_INFINITY; 2];
+        for model in &sources {
+            let (model_lo, model_hi) = model.world_bounds();
+            for axis in 0..2 {
+                lo[axis] = lo[axis].min(model_lo[axis]);
+                hi[axis] = hi[axis].max(model_hi[axis]);
+            }
+        }
+        let steps = [
+            hi[0] - lo[0] + options.gap_x_mm,
+            hi[1] - lo[1] + options.gap_y_mm,
+        ];
+        let mut copies = Vec::new();
+        let mut copy_ids = BTreeSet::new();
+        for y in 0..options.count_y {
+            for x in 0..options.count_x {
+                if x == 0 && y == 0 {
+                    continue;
+                }
+                for source in &sources {
+                    let id = self.allocate_id();
+                    let mut model = source.clone();
+                    model.id = id;
+                    model.name = format!("{} X{} Y{}", source.name, x + 1, y + 1);
+                    model.transform.position[0] += x as f32 * steps[0];
+                    model.transform.position[1] += y as f32 * steps[1];
+                    let mut support_ids = std::collections::HashMap::new();
+                    for support in &mut model.supports {
+                        let old_id = support.id;
+                        support.id = self.allocate_support_id();
+                        support_ids.insert(old_id, support.id);
+                    }
+                    for support in &mut model.supports {
+                        support.link_to =
+                            support.link_to.and_then(|id| support_ids.get(&id).copied());
+                    }
+                    for label in &mut model.labels {
+                        label.id = self.allocate_label_id();
+                    }
+                    for region in &mut model.support_regions {
+                        self.next_region_id += 1;
+                        region.id = self.next_region_id;
+                    }
+                    copy_ids.insert(id);
+                    copies.push(model);
+                }
+            }
+        }
+        let ids = copies.iter().map(|model| model.id).collect();
+        let mut after = self.models.clone();
+        after.extend(copies);
+        self.execute_models(
+            after,
+            SelectionSnapshot {
+                active: copy_ids.last().copied(),
+                ids: copy_ids,
+            },
+        );
+        Ok(ids)
     }
 
     pub fn remove_selected(&mut self) -> bool {
@@ -2861,6 +3110,134 @@ mod tests {
         assert_eq!(scene.models()[1].id, duplicate);
         assert!(scene.redo());
         assert_eq!(scene.models().len(), 1);
+    }
+
+    #[test]
+    fn alignment_covers_every_face_center_and_bottom_as_one_undo_step() {
+        for alignment in [
+            Alignment::Left,
+            Alignment::Right,
+            Alignment::Front,
+            Alignment::Back,
+            Alignment::Center,
+            Alignment::Bottom,
+        ] {
+            let mut scene = Scene::default();
+            let first = add_cube(&mut scene, "First");
+            let second = add_cube(&mut scene, "Second");
+            for (id, position) in [(first, [10.0, 30.0, 4.0]), (second, [40.0, 15.0, 8.0])] {
+                let mut transform = scene.model(id).unwrap().transform;
+                transform.position = position;
+                scene.set_transform(id, transform).unwrap();
+            }
+            scene.select_all();
+            let bounds: Vec<_> = scene
+                .selected_models()
+                .map(|model| model.world_bounds())
+                .collect();
+            let union_lo: Vec3 = std::array::from_fn(|axis| {
+                bounds
+                    .iter()
+                    .map(|(lo, _)| lo[axis])
+                    .fold(f32::INFINITY, f32::min)
+            });
+            let union_hi: Vec3 = std::array::from_fn(|axis| {
+                bounds
+                    .iter()
+                    .map(|(_, hi)| hi[axis])
+                    .fold(f32::NEG_INFINITY, f32::max)
+            });
+            assert!(scene.align_models(alignment, None).unwrap() >= 1);
+            for model in scene.selected_models() {
+                let (lo, hi) = model.world_bounds();
+                match alignment {
+                    Alignment::Left => assert_vec3_near([lo[0]; 3], [union_lo[0]; 3]),
+                    Alignment::Right => assert_vec3_near([hi[0]; 3], [union_hi[0]; 3]),
+                    Alignment::Front => assert_vec3_near([lo[1]; 3], [union_lo[1]; 3]),
+                    Alignment::Back => assert_vec3_near([hi[1]; 3], [union_hi[1]; 3]),
+                    Alignment::Center => {
+                        assert!((lo[0] + hi[0] - union_lo[0] - union_hi[0]).abs() < 0.0001);
+                        assert!((lo[1] + hi[1] - union_lo[1] - union_hi[1]).abs() < 0.0001);
+                    }
+                    Alignment::Bottom => assert!((lo[2] - union_lo[2]).abs() < 0.0001),
+                }
+            }
+            assert!(scene.undo());
+            assert!(scene.redo());
+        }
+    }
+
+    #[test]
+    fn distribute_equalizes_gaps_and_keeps_the_outer_models() {
+        let mut scene = Scene::default();
+        let first = add_cube(&mut scene, "First");
+        let second = add_cube(&mut scene, "Second");
+        let third = add_cube(&mut scene, "Third");
+        for (id, x) in [(first, 5.0), (second, 19.0), (third, 60.0)] {
+            let mut transform = scene.model(id).unwrap().transform;
+            transform.position[0] = x;
+            scene.set_transform(id, transform).unwrap();
+        }
+        scene.select_all();
+        let first_before = scene.model(first).unwrap().world_bounds();
+        let third_before = scene.model(third).unwrap().world_bounds();
+        assert_eq!(
+            scene.distribute_models(DistributionAxis::X, None).unwrap(),
+            1
+        );
+        let first_after = scene.model(first).unwrap().world_bounds();
+        let second_after = scene.model(second).unwrap().world_bounds();
+        let third_after = scene.model(third).unwrap().world_bounds();
+        assert_eq!(first_before, first_after);
+        assert_eq!(third_before, third_after);
+        assert!(
+            (second_after.0[0] - first_after.1[0] - (third_after.0[0] - second_after.1[0])).abs()
+                < 0.0001
+        );
+        assert!(scene.undo());
+        assert_ne!(scene.model(second).unwrap().world_bounds(), second_after);
+        assert!(scene
+            .distribute_models(DistributionAxis::Y, Some(&[first, second]))
+            .is_err());
+    }
+
+    #[test]
+    fn array_copy_includes_supports_and_is_one_atomic_undo_step() {
+        let mut scene = Scene::default();
+        let source = add_cube(&mut scene, "Source");
+        let support = scene
+            .add_support(source, [5.0, 5.0, 10.0], SupportLevel::Medium)
+            .unwrap();
+        let source_bounds = scene.model(source).unwrap().world_bounds();
+        let ids = scene
+            .array_models(
+                ArrayOptions {
+                    count_x: 2,
+                    count_y: 2,
+                    gap_x_mm: 3.0,
+                    gap_y_mm: 4.0,
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(scene.models().len(), 4);
+        assert_eq!(scene.selected_count(), 3);
+        for id in ids {
+            let copy = scene.model(id).unwrap();
+            assert_eq!(copy.supports.len(), 1);
+            assert_ne!(copy.supports[0].id, support);
+            assert_eq!(copy.world_supports()[0].position[2], 10.0);
+        }
+        let second = scene.models()[1].world_bounds();
+        let third = scene.models()[2].world_bounds();
+        assert!((second.0[0] - source_bounds.0[0] - 13.0).abs() < 0.0001);
+        assert!((third.0[1] - source_bounds.0[1] - 14.0).abs() < 0.0001);
+        assert!(scene.undo());
+        assert_eq!(scene.models().len(), 1);
+        assert_eq!(scene.selected(), Some(source));
+        assert!(scene.redo());
+        assert_eq!(scene.models().len(), 4);
     }
 
     #[test]

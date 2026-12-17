@@ -13,7 +13,10 @@ use lumislice_workflow::{
     engine, orient, output,
     print_settings::PrintSettings,
     project,
-    scene::{ArrangeOptions, ModelId, Scene, SupportOrigin, Transform},
+    scene::{
+        Alignment, ArrangeOptions, ArrayOptions, DistributionAxis, ModelId, Scene, SupportOrigin,
+        Transform,
+    },
 };
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -1452,6 +1455,53 @@ impl HeadlessSession {
                 let bytes = engine::export_prepared_model(&mesh, &args.path)?;
                 Ok((json!({"path": args.path, "bytes": bytes}), false))
             }
+            "model.export_batch" => {
+                let args: BatchExportArgs = parse(arguments)?;
+                if args.collision_policy == lumislice_workflow::mesh_io::BatchCollisionPolicy::Overwrite {
+                    self.authorize_overwrite(
+                        &args.output_dir,
+                        args.overwrite,
+                        args.confirmation_token.as_deref(),
+                    )?;
+                }
+                let models = if let Some(ids) = &args.model_ids {
+                    ids.iter()
+                        .map(|id| self.scene.model(*id).cloned().ok_or("Unknown model_id"))
+                        .collect::<Result<Vec<_>, _>>()?
+                } else {
+                    self.scene.models().to_vec()
+                };
+                let entries = lumislice_workflow::mesh_io::save_models_batch(
+                    &models,
+                    &args.output_dir,
+                    &args.format,
+                    args.collision_policy,
+                )?;
+                Ok((json!({"exports": entries.iter().map(|entry| json!({"model_id": entry.model_id, "path": entry.path, "bytes": entry.bytes})).collect::<Vec<_>>()}), false))
+            }
+            "model.array" => {
+                let args: ArrayArgs = parse(arguments)?;
+                let ids = self.scene.array_models(
+                    ArrayOptions {
+                        count_x: args.count_x,
+                        count_y: args.count_y,
+                        gap_x_mm: args.gap_x_mm.unwrap_or(2.0),
+                        gap_y_mm: args.gap_y_mm.unwrap_or(2.0),
+                    },
+                    args.model_ids.as_deref(),
+                )?;
+                Ok((json!({"model_ids": ids}), true))
+            }
+            "scene.align" => {
+                let args: AlignArgs = parse(arguments)?;
+                let moved = self.scene.align_models(args.alignment, args.model_ids.as_deref())?;
+                Ok((json!({"moved": moved}), true))
+            }
+            "scene.distribute" => {
+                let args: DistributeArgs = parse(arguments)?;
+                let moved = self.scene.distribute_models(args.axis, args.model_ids.as_deref())?;
+                Ok((json!({"moved": moved}), true))
+            }
             "scene.arrange" => {
                 let args: ArrangeArgs = parse(arguments)?;
                 self.scene.auto_arrange_with_options(
@@ -2800,6 +2850,39 @@ struct ModelExportArgs {
 struct ArrangeArgs {
     spacing_mm: Option<f32>,
     rotation_step_degrees: Option<u32>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchExportArgs {
+    output_dir: PathBuf,
+    format: String,
+    #[serde(default)]
+    collision_policy: lumislice_workflow::mesh_io::BatchCollisionPolicy,
+    #[serde(default)]
+    overwrite: bool,
+    confirmation_token: Option<String>,
+    model_ids: Option<Vec<ModelId>>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArrayArgs {
+    model_ids: Option<Vec<ModelId>>,
+    count_x: u32,
+    count_y: u32,
+    gap_x_mm: Option<f32>,
+    gap_y_mm: Option<f32>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AlignArgs {
+    model_ids: Option<Vec<ModelId>>,
+    alignment: Alignment,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DistributeArgs {
+    model_ids: Option<Vec<ModelId>>,
+    axis: DistributionAxis,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
