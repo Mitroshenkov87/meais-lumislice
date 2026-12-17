@@ -1138,6 +1138,80 @@ mod tests {
     }
 
     #[test]
+    fn project_round_trip_embeds_png_labels_and_stack_spacers() {
+        let mut printer = small_printer();
+        printer.display_mm_x = 14.0;
+        printer.display_mm_y = 14.0;
+        printer.build_height_mm = 30.0;
+        let mut scene = Scene::default();
+        let first = scene.add_model("First".into(), None, cube(), [14.0, 14.0]);
+        scene.add_model("Second".into(), None, cube(), [14.0, 14.0]);
+        scene
+            .auto_pack_3d(
+                [14.0, 14.0],
+                30.0,
+                crate::packing::StackOptions {
+                    max_floors: 2,
+                    ..crate::packing::StackOptions::default()
+                },
+            )
+            .unwrap();
+        let png = image::RgbaImage::from_fn(4, 4, |x, y| {
+            if (1..3).contains(&x) && (1..3).contains(&y) {
+                image::Rgba([0, 0, 0, 255])
+            } else {
+                image::Rgba([255, 255, 255, 255])
+            }
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        png.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        scene
+            .add_label(
+                first,
+                crate::labels::LabelOptions {
+                    text: String::new(),
+                    image: Some(crate::image_labels::ImageLabelOptions {
+                        name: "marker.png".into(),
+                        source: crate::image_labels::ImageLabelSource::Png(bytes.into_inner()),
+                        size_mm: [4.0, 4.0],
+                        threshold: 128,
+                        invert: false,
+                    }),
+                    ..crate::labels::LabelOptions::default()
+                },
+            )
+            .unwrap();
+        let settings = PrintSettings::from_profiles(&printer, None);
+        let path = output_path();
+        save(
+            &path,
+            &scene,
+            &printer,
+            None,
+            &settings,
+            HollowingSettings::default(),
+            SupportLevel::Medium,
+            SupportStructure::Pillars,
+            scene.support_profile(),
+            false,
+        )
+        .unwrap();
+        let mut loaded = load(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let loaded = loaded.active_mut();
+        assert_eq!(loaded.scene.models().len(), 3);
+        assert_eq!(
+            loaded.scene.model(first).unwrap().labels,
+            scene.model(first).unwrap().labels
+        );
+        assert!(loaded.scene.models().iter().any(|model| model.stack_spacer));
+        assert_eq!(
+            loaded.scene.model(first).unwrap().mesh.tris,
+            scene.model(first).unwrap().mesh.tris
+        );
+    }
+
+    #[test]
     fn multiple_platform_round_trip_preserves_all_settings_scenes_and_active_id() {
         let mut first = platform(3, "First");
         let first_model = first.scene.add_model(
