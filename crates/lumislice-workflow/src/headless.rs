@@ -105,6 +105,7 @@ pub struct Config {
     pub orientation: crate::orient::OrientationSettings,
     pub supports: Option<SupportLevel>,
     pub support_structure: Option<SupportStructure>,
+    pub support_overhang_angle_degrees: Option<f32>,
     pub crosslinks: bool,
     pub hollow: bool,
     pub drain: bool,
@@ -132,6 +133,7 @@ impl Default for Config {
             orientation: crate::orient::OrientationSettings::default(),
             supports: None,
             support_structure: None,
+            support_overhang_angle_degrees: None,
             crosslinks: false,
             hollow: false,
             drain: true,
@@ -174,6 +176,7 @@ pub fn is_headless(args: &[OsString]) -> bool {
         "--orientation-objective",
         "--supports",
         "--support-structure",
+        "--support-overhang-angle",
         "--crosslinks",
         "--hollow",
         "--slice",
@@ -234,6 +237,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
     let mut orientation = crate::orient::OrientationSettings::default();
     let mut supports = None;
     let mut support_structure = None;
+    let mut support_overhang_angle_degrees = None;
     let mut crosslinks = false;
     let mut hollow = false;
     let mut slice = false;
@@ -337,6 +341,13 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
                         .parse()
                         .map_err(|error: lumislice_core::Error| error.to_string())?,
                 );
+            }
+            "--support-overhang-angle" => {
+                let angle = nonnegative_number(name, &value)?;
+                if angle >= 90.0 {
+                    return Err("--support-overhang-angle must be between 0 and 90 degrees".into());
+                }
+                support_overhang_angle_degrees = Some(angle);
             }
             "--export" => {
                 if value.is_empty() {
@@ -473,6 +484,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
             || auto_orient
             || supports.is_some()
             || support_structure.is_some()
+            || support_overhang_angle_degrees.is_some()
             || crosslinks
             || hollow
             || slice
@@ -514,6 +526,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
         orientation,
         supports,
         support_structure,
+        support_overhang_angle_degrees,
         crosslinks,
         hollow,
         drain,
@@ -708,16 +721,21 @@ pub fn run_with_printer(config: &Config, printer: &Printer) -> Result<Report, St
         }
     }
     if let Some(level) = config.supports {
-        let model = scene
+        let world_mesh = scene
             .model(active)
-            .ok_or_else(|| "The selected model no longer exists".to_owned())?;
+            .ok_or_else(|| "The selected model no longer exists".to_owned())?
+            .world_mesh();
         let layer_height = config
             .layer_height_mm
             .unwrap_or_else(|| startup_layer_height(&printer));
-        let profile =
+        let mut profile =
             lumislice_supports::SupportProfile::load(level).map_err(|error| error.to_string())?;
+        if let Some(angle) = config.support_overhang_angle_degrees {
+            profile.overhang_angle_degrees = angle;
+            scene.set_support_profile(profile);
+        }
         let contacts = engine::automatic_supports_with_profile_and_machine(
-            &model.world_mesh(),
+            &world_mesh,
             profile,
             &printer.machine_profile(),
             layer_height,
@@ -1041,6 +1059,8 @@ mod tests {
             "4",
             "--support-structure",
             "pillars",
+            "--support-overhang-angle",
+            "55",
             "--variable-layer",
             "3:0.1",
             "--layer-exposure",
@@ -1063,6 +1083,7 @@ mod tests {
         .unwrap();
         assert_eq!(config.settings.anti_alias_level, Some(4));
         assert_eq!(config.support_structure, Some(SupportStructure::Pillars));
+        assert_eq!(config.support_overhang_angle_degrees, Some(55.0));
         assert_eq!(config.settings.variable_layers[0].from_layer, 3);
         assert_eq!(config.settings.variable_layers[0].layer_height_mm, 0.1);
         assert_eq!(config.settings.layer_edits[0].exposure_s, Some(7.5));

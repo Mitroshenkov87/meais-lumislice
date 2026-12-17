@@ -1,8 +1,8 @@
-use lumislice_core::{MachineProfile, PrinterDefaults};
+use lumislice_core::{MachineProfile, PrinterDatabase, PrinterDefaults};
 use lumislice_supports::{
     add_advanced_supports_with_profile, add_support_points_with_profile,
     auto_support_points_with_profile, auto_support_points_with_profile_and_machine,
-    build_support_network_with_profile, SupportLevel, SupportPoint, SupportProfile,
+    build_support_network_with_profile, ContactKind, SupportLevel, SupportPoint, SupportProfile,
     SupportStructure,
 };
 use lumislice_workflow::mesh_io;
@@ -10,15 +10,17 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Instant;
 
-const USAGE: &str = "Usage: lumislice bench-supports <model> [--level light|medium|heavy] [--layer-height mm] [--structure pillars|branches|tree] [--skip-layer-islands] [--geometry]";
+const USAGE: &str = "Usage: lumislice bench-supports <model> [--printer id] [--level light|medium|heavy] [--layer-height mm] [--structure pillars|branches|tree] [--skip-layer-islands] [--world] [--geometry]";
 
 #[derive(Debug, PartialEq)]
 struct BenchConfig {
     model: PathBuf,
+    printer: Option<String>,
     level: SupportLevel,
     layer_height: f32,
     structure: SupportStructure,
     skip_layer_islands: bool,
+    world: bool,
     geometry: bool,
 }
 
@@ -33,15 +35,21 @@ impl BenchConfig {
         }
         let mut config = Self {
             model: PathBuf::from(&arguments[0]),
+            printer: None,
             level: SupportLevel::Medium,
             layer_height: 0.05,
             structure: SupportStructure::Pillars,
             skip_layer_islands: false,
+            world: false,
             geometry: false,
         };
         let mut index = 1;
         while index < arguments.len() {
             match arguments[index].as_str() {
+                "--printer" => {
+                    config.printer = Some(value(arguments, index)?.to_owned());
+                    index += 2;
+                }
                 "--level" => {
                     config.level = SupportLevel::from_str(value(arguments, index)?)
                         .map_err(|error| error.to_string())?;
@@ -63,6 +71,10 @@ impl BenchConfig {
                 }
                 "--skip-layer-islands" => {
                     config.skip_layer_islands = true;
+                    index += 1;
+                }
+                "--world" => {
+                    config.world = true;
                     index += 1;
                 }
                 "--geometry" => {
@@ -94,12 +106,28 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     };
     let mut profile = SupportProfile::load(config.level).map_err(|error| error.to_string())?;
     profile.structure = config.structure;
-    let machine = benchmark_machine();
+    let machine = benchmark_machine(config.printer.as_deref())?;
 
     let started = Instant::now();
-    let mesh = mesh_io::load_model(&config.model)?;
+    let mut mesh = mesh_io::load_model(&config.model)?;
+    if config.world {
+        let mut scene = lumislice_workflow::scene::Scene::default();
+        let id = scene.add_model(
+            "Support benchmark".into(),
+            Some(config.model.clone()),
+            std::sync::Arc::new(mesh),
+            machine.display_mm.into(),
+        );
+        scene.select(id);
+        scene.drop_selected_on_plate()?;
+        mesh = scene.selected_model().unwrap().world_mesh();
+    }
     println!("Model: {}", config.model.display());
     println!("Triangles: {}", mesh.tris.len());
+    println!(
+        "Printer: {} ({}×{})",
+        machine.name, machine.resolution.0, machine.resolution.1
+    );
     println!("Load: {:.3} s", started.elapsed().as_secs_f64());
 
     let started = Instant::now();
@@ -115,6 +143,34 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         contacts.len(),
         !config.skip_layer_islands
     );
+    let island_count = contacts
+        .iter()
+        .filter(|contact| contact.kind == ContactKind::Island)
+        .count();
+    let mut minimum_distance = f32::INFINITY;
+    let mut close_pairs = 0_usize;
+    let mut close_within_layer = 0_usize;
+    let mut close_within_mm = 0_usize;
+    let mut same_xy = 0_usize;
+    for (index, left) in contacts.iter().enumerate() {
+        for right in &contacts[index + 1..] {
+            let distance =
+                (left.position[0] - right.position[0]).hypot(left.position[1] - right.position[1]);
+            minimum_distance = minimum_distance.min(distance);
+            if distance < 0.5 {
+                close_pairs += 1;
+                let dz = (left.position[2] - right.position[2]).abs();
+                close_within_layer += usize::from(dz <= 0.1);
+                close_within_mm += usize::from(dz <= 1.0);
+            }
+            same_xy += usize::from(distance < 0.0001);
+        }
+    }
+    println!(
+        "Contact mix: {island_count} islands, {} overhangs; minimum XY distance: {minimum_distance:.4} mm; pairs below 0.5 mm: {close_pairs}",
+        contacts.len() - island_count
+    );
+    println!("Close-pair Z separation: <=0.1 mm: {close_within_layer}, <=1 mm: {close_within_mm}; same XY pairs: {same_xy}");
 
     let points: Vec<_> = contacts
         .iter()
@@ -148,8 +204,17 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn benchmark_machine() -> MachineProfile {
-    MachineProfile {
+fn benchmark_machine(printer: Option<&str>) -> Result<MachineProfile, String> {
+    if let Some(id) = printer {
+        let database = PrinterDatabase::built_in().map_err(|error| error.to_string())?;
+        return database
+            .printers()
+            .iter()
+            .find(|printer| printer.id == id)
+            .map(|printer| printer.machine_profile())
+            .ok_or_else(|| format!("unknown printer: {id}"));
+    }
+    Ok(MachineProfile {
         name: "Support benchmark".into(),
         resolution: (2560, 1440),
         display_mm: (120.96, 68.04),
@@ -159,7 +224,7 @@ fn benchmark_machine() -> MachineProfile {
         format_version: Some(4),
         encryption_required: Some(false),
         defaults: PrinterDefaults::default(),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -174,6 +239,8 @@ mod tests {
     fn parses_support_benchmark_options() {
         let config = BenchConfig::parse(&args(&[
             "model.stl",
+            "--printer",
+            "elegoo-mars-3-pro",
             "--level",
             "heavy",
             "--layer-height",
@@ -181,14 +248,17 @@ mod tests {
             "--structure",
             "tree",
             "--skip-layer-islands",
+            "--world",
             "--geometry",
         ]))
         .unwrap()
         .unwrap();
+        assert_eq!(config.printer.as_deref(), Some("elegoo-mars-3-pro"));
         assert_eq!(config.level, SupportLevel::Heavy);
         assert_eq!(config.layer_height, 0.1);
         assert_eq!(config.structure, SupportStructure::Tree);
         assert!(config.skip_layer_islands);
+        assert!(config.world);
         assert!(config.geometry);
         assert!(BenchConfig::parse(&args(&["model.stl", "--layer-height", "0"])).is_err());
         assert!(BenchConfig::parse(&args(&["model.stl", "--unknown"])).is_err());

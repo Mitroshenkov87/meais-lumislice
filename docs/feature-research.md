@@ -157,6 +157,21 @@ A separate full-export check used an 80 mm Y display to fit the fixture and prod
 
 `lumislice bench-supports <model> [--skip-layer-islands] [--geometry] [--structure ...]` reproduces the stage measurements. GUI generation remains on its worker thread, reports completed/total layers, and accepts cancellation between layers. The public `estimate_supports` and `estimate_supports_for_faces` APIs return deterministic coarse contacts, contact count, and approximate support volume without layer rasterization or solid construction.
 
+### Sparse contact follow-up
+
+The owner reported dense, unnecessary contacts on scorpion-glam. The follow-up benchmark used Medium pillars, 0.05 mm layers, the Elegoo Mars 3 Pro display, and the production center/drop-on-plate path (`bench-supports ... --printer elegoo-mars-3-pro --world`). This exactly reproduces the owner’s 373-contact baseline from `14f926b`.
+
+| Measurement | Before sparse placement | After sparse placement | Change |
+| --- | ---: | ---: | ---: |
+| Contact generation | 79.528 s | 72.959 s | 8.3% less time |
+| Total contacts | 373 | 203 | 45.6% fewer |
+| Layer-island contacts | 353 | 202 | 42.8% fewer |
+| Overhang contacts | 20 | 1 | 19 bridging/coverage skips |
+| XY pairs below 0.5 mm | 80 | 12 | 85% fewer; all remaining pairs are over 1 mm apart in Z |
+| Same-XY pairs | 0 | 0 | No vertical duplicates in the measured runs |
+
+Every consolidated layer-island sighting is covered by a retained island contact within the level’s XY spacing and a 1 mm Z window; connected-mesh islands are never removed. Tests cover this coverage contract, input-order determinism, slope thresholds, same-height bridging rejection, tiny-area coverage, angle-scaled sampling, and thread-count equality. The minimum tessellation-count assertion was reduced because angle-scaled sparsity is intentional; the requirement that coarse and fine tessellations produce identical contacts remains unchanged. No timing threshold is asserted.
+
 ## Method and sources
 
 ### What was inspected locally

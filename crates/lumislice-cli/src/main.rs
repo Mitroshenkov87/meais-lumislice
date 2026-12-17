@@ -67,6 +67,8 @@ Options:
                           Add supports before slicing
   --support-structure <pillars|branches|tree>
                           Support network style (default: pillars)
+  --support-overhang-angle <degrees>
+                          Support downward faces within this angle from vertical, 0-90
   --crosslinks            Connect neighboring advanced support trunks
   --list-printers [vendor]
                           List printer vendor, model, and id
@@ -106,6 +108,7 @@ struct Config {
     orientation: Option<lumislice_workflow::orient::OrientationObjective>,
     supports: Option<lumislice_supports::SupportLevel>,
     support_structure: lumislice_supports::SupportStructure,
+    support_overhang_angle_degrees: Option<f32>,
     crosslinks: bool,
     format: OutputFormat,
     encryption_material: Option<PathBuf>,
@@ -146,6 +149,7 @@ impl Default for Config {
             orientation: None,
             supports: None,
             support_structure: lumislice_supports::SupportStructure::Pillars,
+            support_overhang_angle_degrees: None,
             crosslinks: false,
             format: OutputFormat::Ctb,
             encryption_material: None,
@@ -182,6 +186,7 @@ struct ArgumentOverrides {
     orientation: Option<lumislice_workflow::orient::OrientationObjective>,
     supports: Option<lumislice_supports::SupportLevel>,
     support_structure: Option<lumislice_supports::SupportStructure>,
+    support_overhang_angle_degrees: Option<f32>,
     crosslinks: bool,
     format: Option<OutputFormat>,
     encryption_material: Option<PathBuf>,
@@ -329,6 +334,7 @@ fn run_shared(config: Config) -> Result<(), String> {
         orientation,
         supports: config.supports,
         support_structure: Some(config.support_structure),
+        support_overhang_angle_degrees: config.support_overhang_angle_degrees,
         crosslinks: config.crosslinks,
         hollow: config.hollow,
         drain: config.drain_holes,
@@ -560,6 +566,17 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Config>, 
                             .map_err(|error: lumislice_core::Error| error.to_string())?,
                     );
                 }
+                "--support-overhang-angle" => {
+                    let angle = value.parse::<f32>().map_err(|_| {
+                        "--support-overhang-angle requires a number".to_owned()
+                    })?;
+                    if !angle.is_finite() || !(0.0..90.0).contains(&angle) {
+                        return Err(
+                            "--support-overhang-angle must be between 0 and 90 degrees".into()
+                        );
+                    }
+                    overrides.support_overhang_angle_degrees = Some(angle);
+                }
                 "--printer" => overrides.printer = Some(value),
                 "--printer-file" => overrides.printer_file = Some(PathBuf::from(value)),
                 "--format" => {
@@ -691,6 +708,9 @@ fn resolve_profiles(config: &mut Config, overrides: ArgumentOverrides) -> Result
     }
     if let Some(value) = overrides.support_structure {
         config.support_structure = value;
+    }
+    if overrides.support_overhang_angle_degrees.is_some() {
+        config.support_overhang_angle_degrees = overrides.support_overhang_angle_degrees;
     }
     if overrides.crosslinks {
         config.crosslinks = true;
@@ -1093,6 +1113,8 @@ mod tests {
             "medium".into(),
             "--support-structure".into(),
             "tree".into(),
+            "--support-overhang-angle".into(),
+            "60".into(),
             "--crosslinks".into(),
         ])
         .unwrap()
@@ -1102,6 +1124,7 @@ mod tests {
             lumislice_supports::SupportStructure::Tree
         );
         assert!(configured.crosslinks);
+        assert_eq!(configured.support_overhang_angle_degrees, Some(60.0));
     }
 
     #[test]

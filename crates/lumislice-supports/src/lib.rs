@@ -346,7 +346,14 @@ fn welded_edge(a: [f32; 3], b: [f32; 3]) -> ([u32; 3], [u32; 3]) {
 }
 
 fn sample_patch_xy(mesh: &Mesh, patch: &[usize], spacing_mm: f32) -> Vec<ContactPoint> {
-    let spacing = f64::from(spacing_mm);
+    let downward = patch
+        .iter()
+        .filter_map(|&index| triangle_normal(&mesh.tris[index]))
+        .map(|normal| -normal[2])
+        .sum::<f32>()
+        / patch.len() as f32;
+    let downward = (downward * 1000.0).round() / 1000.0;
+    let spacing = f64::from(spacing_mm * (1.0 + downward * 0.5));
     let mut cells: HashMap<[i64; 2], Vec<usize>> = HashMap::new();
     for &index in patch {
         let triangle = &mesh.tris[index];
@@ -502,6 +509,11 @@ pub fn auto_support_points_with_profile(
             .then_with(|| left.position[1].total_cmp(&right.position[1]))
             .then_with(|| left.position[2].total_cmp(&right.position[2]))
     });
+    let supported = SupportedGeometryIndex::new(mesh, profile.overhang_angle_degrees, spacing);
+    contacts = contacts
+        .into_par_iter()
+        .filter(|contact| !supported.is_bridged(contact.position, layer_height_mm))
+        .collect();
     let mut selected = select_spaced(islands, contacts, spacing);
     let index = VerticalTriangleIndex::new(mesh);
     let build_plate_z = mesh.bounds().0[2];
@@ -561,14 +573,74 @@ pub fn auto_support_points_with_profile_and_machine_control(
         (50.0 / profile.density_percent).sqrt()
     };
     let spacing = profile.xy_contact_spacing_mm * density_scale;
-    Ok(select_spaced(
-        layer_islands
-            .into_iter()
-            .map(|island| island.contact)
-            .collect(),
-        existing,
+    let mut islands = consolidate_layer_islands(
+        layer_islands,
         spacing,
-    ))
+        profile.contact_tip_length_mm,
+        layer_height_mm,
+    );
+    let (component_islands, overhangs): (Vec<_>, Vec<_>) = existing
+        .into_iter()
+        .partition(|contact| contact.kind == ContactKind::Island);
+    islands.extend(component_islands);
+    Ok(select_spaced(islands, overhangs, spacing))
+}
+
+/// Thins repeated layer-island sightings without leaving an island uncovered.
+/// A retained contact covers an earlier sighting only within the profile's XY
+/// spacing and a bounded Z window, so vertically separated bodies stay supported.
+fn consolidate_layer_islands(
+    mut islands: Vec<LayerIsland>,
+    spacing: f32,
+    tip_length_mm: f32,
+    layer_height_mm: f32,
+) -> Vec<ContactPoint> {
+    if !spacing.is_finite() || spacing <= 0.0 {
+        return islands.into_iter().map(|island| island.contact).collect();
+    }
+    islands.sort_by(|left, right| {
+        left.contact.position[2]
+            .total_cmp(&right.contact.position[2])
+            .then_with(|| left.contact.position[0].total_cmp(&right.contact.position[0]))
+            .then_with(|| left.contact.position[1].total_cmp(&right.contact.position[1]))
+            .then_with(|| left.layer.cmp(&right.layer))
+    });
+    let cell = f64::from(spacing);
+    let merge_z = tip_length_mm.min(1.0).max(layer_height_mm);
+    let key = |position: [f32; 3]| {
+        [
+            (f64::from(position[0]) / cell).floor() as i64,
+            (f64::from(position[1]) / cell).floor() as i64,
+        ]
+    };
+    let mut cells = HashMap::<[i64; 2], Vec<usize>>::new();
+    let mut selected = Vec::<ContactPoint>::new();
+    for island in islands {
+        let candidate = island.contact;
+        let [x, y] = key(candidate.position);
+        let mut covered = false;
+        'cells: for kx in x - 1..=x + 1 {
+            for ky in y - 1..=y + 1 {
+                if let Some(existing) = cells.get(&[kx, ky]) {
+                    for &index in existing {
+                        let other = selected[index].position;
+                        let dz = (candidate.position[2] - other[2]).abs();
+                        if dz <= merge_z
+                            && !far_enough(other, candidate.position, spacing)
+                        {
+                            covered = true;
+                            break 'cells;
+                        }
+                    }
+                }
+            }
+        }
+        if !covered {
+            cells.entry([x, y]).or_default().push(selected.len());
+            selected.push(candidate);
+        }
+    }
+    selected
 }
 
 /// Keeps every island contact, then greedily accepts each overhang contact (in
@@ -678,6 +750,62 @@ impl SpacingGrid {
             }
         }
         true
+    }
+}
+
+struct SupportedGeometryIndex {
+    distance: f32,
+    cell: f64,
+    cells: HashMap<[i64; 2], Vec<[f32; 3]>>,
+}
+
+impl SupportedGeometryIndex {
+    fn new(mesh: &Mesh, overhang_angle_degrees: f32, spacing: f32) -> Self {
+        let threshold = -overhang_angle_degrees.to_radians().cos();
+        let distance = (spacing * 0.5).clamp(0.5, 2.0);
+        let cell = f64::from(distance);
+        let supported: Vec<_> = mesh
+            .tris
+            .par_iter()
+            .filter_map(|triangle| {
+                let normal = triangle_normal(triangle)?;
+                (normal[2] >= threshold).then(|| triangle_centroid(triangle))
+            })
+            .collect();
+        let mut cells = HashMap::<[i64; 2], Vec<[f32; 3]>>::new();
+        for position in supported {
+            let key = [
+                (f64::from(position[0]) / cell).floor() as i64,
+                (f64::from(position[1]) / cell).floor() as i64,
+            ];
+            cells.entry(key).or_default().push(position);
+        }
+        Self {
+            distance,
+            cell,
+            cells,
+        }
+    }
+
+    fn is_bridged(&self, position: [f32; 3], layer_height_mm: f32) -> bool {
+        let vertical_tolerance = (layer_height_mm * 2.0).max(0.2);
+        let x = (f64::from(position[0]) / self.cell).floor() as i64;
+        let y = (f64::from(position[1]) / self.cell).floor() as i64;
+        for kx in x - 1..=x + 1 {
+            for ky in y - 1..=y + 1 {
+                if let Some(supported) = self.cells.get(&[kx, ky]) {
+                    for &other in supported {
+                        let dz = (position[2] - other[2]).abs();
+                        if dz <= vertical_tolerance
+                            && !far_enough(other, position, self.distance)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 }
 
@@ -1610,7 +1738,9 @@ mod tests {
         let coarse = auto_support_points(&sloped_sheet(1, 1), SupportLevel::Medium, 0.05).unwrap();
         let fine = auto_support_points(&sloped_sheet(24, 16), SupportLevel::Medium, 0.05).unwrap();
         assert_eq!(coarse.len(), fine.len());
-        assert!(coarse.len() >= 8);
+        // Angle-scaled sparse sampling may place fewer contacts, but tessellation
+        // of the same surface must not change its density.
+        assert!(coarse.len() >= 2);
         for (coarse, fine) in coarse.iter().zip(&fine) {
             assert_eq!(coarse.position[..2], fine.position[..2]);
             assert!((coarse.position[2] - fine.position[2]).abs() < 1.0e-5);
@@ -1725,6 +1855,119 @@ mod tests {
         let raft = mesh_at(changed, contact);
         assert!(radius_at(&raft, contact, 0.0) > base.pillar_diameter_mm * 0.5);
         assert!((raft.bounds().0[2]).abs() < 0.0001);
+    }
+
+    #[test]
+    fn slope_threshold_skips_self_supporting_faces() {
+        let self_supporting = [[0.0, 0.0, 3.0], [0.0, 2.0, 23.0], [2.0, 0.0, 23.0]];
+        let needs_support = [[4.0, 0.0, 3.0], [4.0, 2.0, 2.0], [6.0, 0.0, 2.0]];
+        let mesh = Mesh {
+            tris: vec![self_supporting, needs_support],
+        };
+        let contacts = detect_overhangs(&mesh, 45.0);
+        assert_eq!(contacts.len(), 1);
+        assert_eq!(contacts[0].position, triangle_centroid(&needs_support));
+        assert_eq!(detect_overhangs(&mesh, 89.0).len(), 2);
+    }
+
+    #[test]
+    fn bridging_index_rejects_only_nearby_same_height_geometry() {
+        let mesh = Mesh {
+            tris: vec![[[0.0, 0.0, 2.0], [2.0, 0.0, 2.0], [0.0, 2.0, 2.0]]],
+        };
+        let index = SupportedGeometryIndex::new(&mesh, 45.0, 3.0);
+        assert!(index.is_bridged([0.2, 0.2, 2.05], 0.05));
+        assert!(!index.is_bridged([4.0, 4.0, 2.05], 0.05));
+        assert!(!index.is_bridged([0.2, 0.2, 2.5], 0.05));
+    }
+
+    #[test]
+    fn tiny_area_next_to_an_existing_contact_is_covered() {
+        let island = ContactPoint {
+            position: [0.0, 0.0, 5.0],
+            kind: ContactKind::Island,
+        };
+        let tiny = ContactPoint {
+            position: [0.3, 0.0, 5.0],
+            kind: ContactKind::Overhang,
+        };
+        let distant = ContactPoint {
+            position: [5.0, 0.0, 5.0],
+            kind: ContactKind::Overhang,
+        };
+        let selected = select_spaced(vec![island], vec![tiny, distant], 3.0);
+        assert_eq!(selected.len(), 2);
+        assert!(selected.contains(&distant));
+    }
+
+    #[test]
+    fn layer_island_consolidation_is_sparse_and_covers_every_island() {
+        let island = |x, y, z, layer| LayerIsland {
+            layer,
+            bounds_px: [0, 0, 1, 1],
+            area_px: 1,
+            contact: ContactPoint {
+                position: [x, y, z],
+                kind: ContactKind::Island,
+            },
+        };
+        let input = vec![
+            island(0.0, 0.0, 5.0, 1),
+            island(0.3, 0.0, 5.05, 2),
+            island(0.0, 0.0, 8.0, 60),
+            island(4.0, 0.0, 5.1, 3),
+        ];
+        let selected = consolidate_layer_islands(input.clone(), 3.0, 2.5, 0.05);
+        assert_eq!(selected.len(), 3);
+        assert!(selected.iter().all(|contact| contact.kind == ContactKind::Island));
+        for original in input {
+            assert!(selected.iter().any(|kept| {
+                (original.contact.position[2] - kept.position[2]).abs() <= 1.0
+                    && !far_enough(original.contact.position, kept.position, 3.0)
+            }));
+        }
+        let mut reversed = consolidate_layer_islands(
+            vec![
+                island(4.0, 0.0, 5.1, 3),
+                island(0.0, 0.0, 8.0, 60),
+                island(0.3, 0.0, 5.05, 2),
+                island(0.0, 0.0, 5.0, 1),
+            ],
+            3.0,
+            2.5,
+            0.05,
+        );
+        let mut expected = selected;
+        let order = |contacts: &mut Vec<ContactPoint>| {
+            contacts.sort_by(|left, right| {
+                left.position[0]
+                    .total_cmp(&right.position[0])
+                    .then_with(|| left.position[1].total_cmp(&right.position[1]))
+                    .then_with(|| left.position[2].total_cmp(&right.position[2]))
+            })
+        };
+        order(&mut reversed);
+        order(&mut expected);
+        assert_eq!(reversed, expected);
+    }
+
+    #[test]
+    fn flatter_overhangs_use_wider_sampling_than_steep_ones() {
+        let flat = Mesh {
+            tris: vec![
+                [[0.0, 0.0, 4.0], [0.0, 8.0, 4.0], [12.0, 0.0, 4.0]],
+                [[12.0, 0.0, 4.0], [0.0, 8.0, 4.0], [12.0, 8.0, 4.0]],
+            ],
+        };
+        let steep = Mesh {
+            tris: vec![
+                [[0.0, 0.0, 16.0], [0.0, 8.0, 8.0], [12.0, 0.0, 16.0]],
+                [[12.0, 0.0, 16.0], [0.0, 8.0, 8.0], [12.0, 8.0, 8.0]],
+            ],
+        };
+        let flat_samples = sample_patch_xy(&flat, &[0, 1], 1.0);
+        let steep_samples = sample_patch_xy(&steep, &[0, 1], 1.0);
+        assert!(steep_samples.len() > flat_samples.len());
     }
 
     #[test]

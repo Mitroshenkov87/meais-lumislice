@@ -64,7 +64,7 @@ Add medium supports using the embedded support profiles:
 cargo run --release -p lumislice-cli -- model.stl supported.ctb --supports medium
 ```
 
-`light` and `heavy` select the corresponding profile dimensions.
+`light` and `heavy` select the corresponding profile dimensions. `--support-overhang-angle <degrees>` overrides the profile threshold: downward-facing surfaces within that angle from vertical are supported, while shallower overhangs are skipped. The same value is exposed in the GUI's advanced support profile and through `supports.get_settings` / `supports.set_settings` in control and MCP.
 
 Auto-orient before support generation with `--orientation-objective <objective>`. Objectives are `balanced` (default), `support_area`, `minimum_height`, `minimum_cross_section`, `protected_face`, `weighted`, and `support_aware` (`support-aware` is also accepted). For example:
 
@@ -82,7 +82,7 @@ Time support contacts, branch routing, and optional solid generation independent
 cargo run -p lumislice-cli -- bench-supports model.stl --level medium --layer-height 0.05 --structure pillars --geometry
 ```
 
-`--skip-layer-islands` measures only connected-component/overhang contacts. `--structure branches` or `tree` exercises collision-indexed routing. The output includes the contact and segment counts so performance comparisons can also verify that they measure equivalent work.
+`--skip-layer-islands` measures only connected-component/overhang contacts. `--structure branches` or `tree` exercises collision-indexed routing. `--printer <id>` selects the printer's display geometry, and `--world` applies the production center/drop-on-plate preparation. The output includes contact mix, close-pair statistics, and segment counts so comparisons can verify equivalent coverage work.
 
 ## Encrypted CTB
 
