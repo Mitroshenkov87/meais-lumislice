@@ -723,7 +723,10 @@ impl HeadlessSession {
                     ));
                 }
                 let machine = self.printer().machine_profile();
-                let settings = self.settings.clone();
+                let mut settings = self.settings.clone();
+                if let Some(slicer) = args.slicer {
+                    settings.slicer_backend = slicer;
+                }
                 let options = engine::SliceOptions {
                     support_structure: self.scene.support_profile().structure,
                     crosslinks: self.scene.support_profile().crosslinks,
@@ -732,7 +735,7 @@ impl HeadlessSession {
                 Box::new(move |cancel, progress| {
                     progress.report(0, None);
                     progress.check(&cancel)?;
-                    let job = engine::slice_models_with_options_and_progress(
+                    let outcome = engine::slice_models_outcome_with_options_and_progress(
                         &models,
                         &machine,
                         &settings,
@@ -741,8 +744,12 @@ impl HeadlessSession {
                             progress.report(u64::from(completed), Some(u64::from(total)))
                         },
                     )?;
+                    let job = outcome.job;
                     progress.check(&cancel)?;
-                    let result = job_state(&job, starting_revision + 1);
+                    let mut result = job_state(&job, starting_revision + 1);
+                    result["slicer_backend"] = json!(outcome.backend);
+                    result["gpu_adapter"] = json!(outcome.gpu_adapter);
+                    result["gpu_fallback"] = json!(outcome.gpu_fallback);
                     Ok(WorkerOutcome {
                         result,
                         mutated: true,
@@ -1992,19 +1999,27 @@ impl HeadlessSession {
                     None | Some("all") => self.scene.models(),
                     _ => return Err("scope must be active or all".into()),
                 };
+                let mut settings = self.settings.clone();
+                if let Some(slicer) = args.slicer {
+                    settings.slicer_backend = slicer;
+                }
                 let options = engine::SliceOptions {
                     support_structure: self.scene.support_profile().structure,
                     crosslinks: self.scene.support_profile().crosslinks,
                     support_parameters: Some(self.scene.support_profile()),
                 };
-                let job = engine::slice_models_with_options_and_progress(
+                let outcome = engine::slice_models_outcome_with_options_and_progress(
                     models,
                     &self.printer().machine_profile(),
-                    &self.settings,
+                    &settings,
                     options,
                     |_, _| {},
                 )?;
-                let result = job_state(&job, self.revision + 1);
+                let job = outcome.job;
+                let mut result = job_state(&job, self.revision + 1);
+                result["slicer_backend"] = json!(outcome.backend);
+                result["gpu_adapter"] = json!(outcome.gpu_adapter);
+                result["gpu_fallback"] = json!(outcome.gpu_fallback);
                 self.job = Some(job);
                 Ok((result, true))
             }
@@ -2963,6 +2978,7 @@ struct DeleteSupportRegionArgs {
 #[serde(deny_unknown_fields)]
 struct SliceArgs {
     scope: Option<String>,
+    slicer: Option<lumislice_slice::SlicerBackend>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3792,6 +3808,22 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn slice_accepts_a_per_run_slicer_backend_and_reports_execution() {
+        let (mut session, _) = small_session();
+        let started = execute(
+            &mut session,
+            "job.slice",
+            json!({"scope": "all", "slicer": "cpu"}),
+            "cpu-slicer",
+        );
+        let sliced = wait(&mut session, &started);
+        assert_eq!(sliced.result["slicer_backend"], "cpu");
+        assert_eq!(sliced.result["gpu_fallback"], serde_json::Value::Null);
+        let settings = execute(&mut session, "settings.get", json!({}), "cpu-settings");
+        assert_eq!(settings.result["settings"]["slicer_backend"], "auto");
     }
 
     #[test]

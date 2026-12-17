@@ -520,7 +520,8 @@ fn default_bindings(command: Command) -> &'static [KeyBinding] {
         | Command::FitToPlate
         | Command::Pack3D
         | Command::ImageLabel
-        | Command::OuterWrap => &[],
+        | Command::OuterWrap
+        | Command::CycleSlicerBackend => &[],
     }
 }
 
