@@ -166,8 +166,10 @@ mod tests {
     #[test]
     fn save_rename_delete_and_built_in_lookup_are_validated() {
         let mut store = SupportPresetStore::default();
-        let mut profile = SupportProfile::default();
-        profile.contact_diameter_mm = 1.25;
+        let profile = SupportProfile {
+            contact_diameter_mm: 1.25,
+            ..SupportProfile::default()
+        };
         store.save("Flexible resin", profile).unwrap();
         assert_eq!(store.profile("flexible RESIN"), Some(profile));
         assert!(store.save("Light", profile).is_err());

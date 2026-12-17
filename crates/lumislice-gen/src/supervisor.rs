@@ -184,7 +184,9 @@ impl Sidecar {
             .env_remove("HUGGING_FACE_HUB_TOKEN")
             .env_remove("HUGGINGFACE_TOKEN");
         command.envs(config.env.iter().cloned());
-        let mut process = ProcessCleanup::configure(&mut command)?;
+        let process = ProcessCleanup::configure(&mut command)?;
+        #[cfg(unix)]
+        let mut process = process;
         let mut child = command
             .spawn()
             .map_err(|error| SupervisorError::crashed(format!("cannot spawn sidecar: {error}")))?;

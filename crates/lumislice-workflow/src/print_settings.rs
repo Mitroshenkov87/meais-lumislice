@@ -788,8 +788,10 @@ mod tests {
 
     #[test]
     fn grayscale_gamma_transform_precedes_range_and_display_correction() {
-        let mut range = GrayscaleRange::default();
-        range.gamma = 2.0;
+        let mut range = GrayscaleRange {
+            gamma: 2.0,
+            ..GrayscaleRange::default()
+        };
         assert_eq!(range.map(0), 0);
         assert_eq!(range.map(128), 64);
         assert_eq!(range.map(255), 255);

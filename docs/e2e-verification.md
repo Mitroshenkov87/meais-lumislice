@@ -66,6 +66,22 @@ lumislice-gui --open assets/overhang.stl --printer elegoo-mars-3-pro --lay-flat 
 UVtoolsCmd --no-progress print-issues overhang.ctb    # Issues: 0
 ```
 
+## Wave 8: Windows GNU, packaging и повторный аудит parity
+
+На Linux с `CARGO_TARGET_DIR=/workspace/bots/lumislice/target-w8-parity` и `-j2` успешно выполнены:
+
+```bash
+cargo check --workspace --all-targets --target x86_64-pc-windows-gnu -j2
+cargo build --target x86_64-pc-windows-gnu -p lumislice-gui -p lumislice-cli -j2
+bash packaging/tests/run-static.sh
+cargo test -p lumislice-fileformats -j2
+cargo test -p lumislice-supports -j2
+```
+
+Windows check завершился без предупреждений; GUI и CLI успешно слинкованы как PE32+ для x86-64. В GUI присутствуют `.rsrc`, MEAIS product/description, версия `10.11.0` и staged filename. Packaging suite включает 12 тестов, fileformats — 175, supports — 30. Проверенный registry по-прежнему даёт 196 реализованных native defaults и ровно 2 блокировки CXLINE. В parity checklist нет строк partial/gap; физическая приёмка Carima CRMASLICE, Phrozen SLC и реальных принтеров остаётся отдельным gate.
+
+Inno Setup, PowerShell и Wine на Linux-машине отсутствуют, поэтому компиляция установщика и запуск Windows smoke scripts здесь не выполнялись. Физические fresh/upgrade install, per-user/all-users scopes, shortcuts, `.lmsproj` association, Vulkan startup, sidecars и clean uninstall остаются обязательными проверками по `packaging/windows/ROG-CHECKLIST.md` и `docs/m7-rog-validation.md`.
+
 ## M5/M7: реальный текстовый запрос на ROG (не выполнялось на Linux)
 
 Проверка выполняется на Windows 11 / RTX 4090 Laptop 16 GB после интеграции M3 и сборки реальных M4-sidecar. Все пути моделей должны быть MDL-проверенными blob-файлами из закреплённого runtime-манифеста. Сначала отдельно проверяется тот же запрос, который передаёт адаптер:

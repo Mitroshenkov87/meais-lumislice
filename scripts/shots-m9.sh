@@ -7,7 +7,7 @@ OUT=${SHOTS_DIR:-/workspace/bots/lumislice/shots-m9}
 GUI=${LUMISLICE_GUI:-/workspace/bots/lumislice/target-integrate/debug/lumislice-gui}
 WORK=${LUMISLICE_M9_WORK:-/tmp/lumislice-m9-work}
 RUNTIME=/tmp/lumislice-m9-runtime-$$
-MODEL="$ROOT/assets/cube.stl"
+MODEL=${LUMISLICE_M9_MODEL:-/workspace/bots/lumislice/test-models/scorpion-glam/scorpion-glam.stl}
 LANGS=${LANGS:-en}
 SCENARIOS=${SCENARIOS:-base repair print_layers collisions}
 

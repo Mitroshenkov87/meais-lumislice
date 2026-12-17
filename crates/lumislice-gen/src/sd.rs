@@ -255,12 +255,14 @@ impl SdCli {
             .env_remove("HF_HUB_TOKEN")
             .env_remove("HUGGING_FACE_HUB_TOKEN")
             .env_remove("HUGGINGFACE_TOKEN");
-        let mut cleanup = ProcessCleanup::configure(&mut command).map_err(|error| {
+        let cleanup = ProcessCleanup::configure(&mut command).map_err(|error| {
             SdError::new(
                 ErrorCode::SidecarCrashed,
                 format!("cannot configure sd process cleanup: {error}"),
             )
         })?;
+        #[cfg(unix)]
+        let mut cleanup = cleanup;
         let mut child = command.spawn().map_err(|error| {
             SdError::new(
                 ErrorCode::SidecarCrashed,

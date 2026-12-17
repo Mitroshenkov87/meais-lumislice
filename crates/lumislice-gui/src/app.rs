@@ -3394,6 +3394,17 @@ impl LumisliceApp {
         });
     }
 
+    fn command_label(&self, command: Command) -> String {
+        match command {
+            Command::Rotate90(axis) => format!(
+                "{} {} +90°",
+                self.t(command.label()),
+                ["X", "Y", "Z"].get(axis).copied().unwrap_or("?")
+            ),
+            _ => self.t(command.label()).to_owned(),
+        }
+    }
+
     fn command_hint(&self, command: Command, default: Text) -> String {
         if matches!(command, Command::Slice | Command::Export) {
             let output = if command == Command::Export {
@@ -6640,14 +6651,13 @@ impl LumisliceApp {
                 localized(self.language, "Paint regions", "Раскраска областей"),
             )
             .changed()
+            && self.support_region_painting
         {
-            if self.support_region_painting {
-                self.manual_supports = false;
-                self.drain_placement = false;
-                self.base_face_placement = false;
-                self.measurement.set_kind(None);
-                self.set_workspace_tab(WorkspaceTab::Prepare);
-            }
+            self.manual_supports = false;
+            self.drain_placement = false;
+            self.base_face_placement = false;
+            self.measurement.set_kind(None);
+            self.set_workspace_tab(WorkspaceTab::Prepare);
         }
         ui.label(
             RichText::new(localized(
@@ -8892,14 +8902,7 @@ impl LumisliceApp {
                     .max_height(420.0)
                     .show(ui, |ui| {
                         for command in matching.iter().copied() {
-                            let axis = match command {
-                                Command::Rotate90(axis) => ["X", "Y", "Z"].get(axis).copied(),
-                                _ => None,
-                            };
-                            let label = axis.map_or_else(
-                                || self.t(command.label()).to_owned(),
-                                |axis| format!("{} {axis} +90°", self.t(command.label())),
-                            );
+                            let label = self.command_label(command);
                             let response = ui
                                 .add_enabled(
                                     self.command_enabled(command),
@@ -9010,7 +9013,7 @@ impl LumisliceApp {
                     .show(ui, |ui| {
                         for command in Command::INVENTORY {
                             ui.horizontal(|ui| {
-                                ui.label(self.t(command.label()));
+                                ui.label(self.command_label(*command));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
