@@ -111,6 +111,7 @@ pub struct SceneModel {
     pub labels: Vec<ModelLabel>,
     pub transform: Transform,
     pub supports: Vec<SceneSupport>,
+    pub support_regions: Vec<crate::support_regions::SupportRegion>,
     pub hidden: bool,
 }
 
@@ -135,7 +136,6 @@ impl SceneModel {
             .collect()
     }
 
-    #[cfg(test)]
     pub fn world_point(&self, point: Vec3) -> Vec3 {
         transform_point(point, self.pivot(), self.transform)
     }
@@ -159,6 +159,7 @@ struct ModelGeometry {
     preparation_base_mesh: Arc<Mesh>,
     hollowing_recipe: Option<crate::project::HollowingRecipe>,
     labels: Vec<ModelLabel>,
+    support_regions: Vec<crate::support_regions::SupportRegion>,
     source: Option<PathBuf>,
 }
 
@@ -196,6 +197,11 @@ enum Action {
         before: Vec<SceneSupport>,
         after: Vec<SceneSupport>,
         moved_support: Option<SupportId>,
+    },
+    SetSupportRegions {
+        id: ModelId,
+        before: Vec<crate::support_regions::SupportRegion>,
+        after: Vec<crate::support_regions::SupportRegion>,
     },
     ReplaceModels {
         before: Vec<SceneModel>,
@@ -238,6 +244,7 @@ pub struct Scene {
     next_id: ModelId,
     next_support_id: SupportId,
     next_label_id: LabelId,
+    next_region_id: crate::support_regions::SupportRegionId,
     support_profile: SupportProfile,
     undo: Vec<HistoryEntry>,
     redo: Vec<HistoryEntry>,
@@ -499,6 +506,7 @@ impl Scene {
                 ..Transform::default()
             },
             supports: Vec::new(),
+            support_regions: Vec::new(),
             hidden: false,
         };
         let index = self.models.len();
@@ -541,6 +549,10 @@ impl Scene {
             }
             for label in &mut model.labels {
                 label.id = self.allocate_label_id();
+            }
+            for region in &mut model.support_regions {
+                self.next_region_id += 1;
+                region.id = self.next_region_id;
             }
             duplicate_ids.insert(id);
             duplicates.push(model);
@@ -631,6 +643,7 @@ impl Scene {
         after.label_base_mesh = Arc::clone(&mesh);
         after.preparation_base_mesh = Arc::clone(&mesh);
         after.hollowing_recipe = None;
+        after.support_regions.clear();
         after.source = None;
         if after.labels.is_empty() {
             after.mesh = mesh;
@@ -672,6 +685,63 @@ impl Scene {
         }
         let mesh = model.preparation_base_mesh.clone();
         self.set_hollowing_geometry(id, mesh, None)
+    }
+
+    pub fn update_hollowing_recipe(
+        &mut self,
+        id: ModelId,
+        recipe: crate::project::HollowingRecipe,
+    ) -> Result<bool, String> {
+        crate::project::validate_recipe(&recipe)?;
+        let Some(model) = self.model(id) else {
+            return Ok(false);
+        };
+        let mesh = crate::engine::evaluate_hollowing_recipe(&model.preparation_base_mesh, &recipe)?;
+        Ok(self.apply_hollowing(id, Arc::new(mesh), recipe))
+    }
+
+    pub fn add_recipe_drain(
+        &mut self,
+        id: ModelId,
+        drain: crate::project::DrainRecipe,
+    ) -> Result<usize, String> {
+        let mut recipe = self
+            .model(id)
+            .and_then(|model| model.hollowing_recipe.clone())
+            .ok_or("The model has no hollowing recipe")?;
+        let index = recipe.drains.len();
+        recipe.drains.push(drain);
+        self.update_hollowing_recipe(id, recipe)?;
+        Ok(index)
+    }
+
+    pub fn update_recipe_drain(
+        &mut self,
+        id: ModelId,
+        drain_index: usize,
+        drain: crate::project::DrainRecipe,
+    ) -> Result<bool, String> {
+        let mut recipe = self
+            .model(id)
+            .and_then(|model| model.hollowing_recipe.clone())
+            .ok_or("The model has no hollowing recipe")?;
+        let Some(existing) = recipe.drains.get_mut(drain_index) else {
+            return Ok(false);
+        };
+        *existing = drain;
+        self.update_hollowing_recipe(id, recipe)
+    }
+
+    pub fn delete_recipe_drain(&mut self, id: ModelId, drain_index: usize) -> Result<bool, String> {
+        let mut recipe = self
+            .model(id)
+            .and_then(|model| model.hollowing_recipe.clone())
+            .ok_or("The model has no hollowing recipe")?;
+        if drain_index >= recipe.drains.len() {
+            return Ok(false);
+        }
+        recipe.drains.remove(drain_index);
+        self.update_hollowing_recipe(id, recipe)
     }
 
     fn set_hollowing_geometry(
@@ -808,6 +878,7 @@ impl Scene {
                     ..Transform::default()
                 },
                 supports,
+                support_regions: Vec::new(),
                 hidden: false,
             });
         }
@@ -840,6 +911,7 @@ impl Scene {
             preparation_base_mesh: Arc::clone(&model.preparation_base_mesh),
             hollowing_recipe: model.hollowing_recipe.clone(),
             labels: model.labels.clone(),
+            support_regions: model.support_regions.clone(),
             source: model.source.clone(),
         }
     }
@@ -866,6 +938,7 @@ impl Scene {
             model.preparation_base_mesh = Arc::clone(&geometry.preparation_base_mesh);
             model.hollowing_recipe = geometry.hollowing_recipe.clone();
             model.labels = geometry.labels.clone();
+            model.support_regions = geometry.support_regions.clone();
             model.source = geometry.source.clone();
         }
     }
@@ -1170,6 +1243,164 @@ impl Scene {
             selection_after: selection,
         });
         self.redo.clear();
+    }
+
+    pub fn paint_support_region(
+        &mut self,
+        model_id: ModelId,
+        mut region: crate::support_regions::SupportRegion,
+        triangles: &[u32],
+        erase: bool,
+    ) -> Result<crate::support_regions::SupportRegionId, String> {
+        let Some(model) = self.model(model_id) else {
+            return Err("Unknown model_id".into());
+        };
+        let triangle_count = model.mesh.tris.len();
+        let mut regions = model.support_regions.clone();
+        if region.id == 0 {
+            if erase {
+                return Err("Select a support region before erasing".into());
+            }
+            self.next_region_id += 1;
+            region.id = self.next_region_id;
+            let mut triangles = triangles.to_vec();
+            triangles.sort_unstable();
+            triangles.dedup();
+            region.triangles = triangles;
+            region.validate(triangle_count)?;
+            regions.push(region.clone());
+        } else {
+            let existing = regions
+                .iter_mut()
+                .find(|existing| existing.id == region.id)
+                .ok_or("Unknown support region ID")?;
+            let mut updated = region.clone();
+            if erase {
+                updated.triangles.retain(|index| !triangles.contains(index));
+            } else {
+                updated.triangles.extend_from_slice(triangles);
+            }
+            updated.triangles.sort_unstable();
+            updated.triangles.dedup();
+            updated.validate(triangle_count)?;
+            *existing = updated;
+            if !erase {
+                for other in regions
+                    .iter_mut()
+                    .filter(|other| other.id != region.id && other.kind != region.kind)
+                {
+                    other.triangles.retain(|index| !triangles.contains(index));
+                }
+            }
+        }
+        self.set_support_regions(model_id, regions)?;
+        Ok(region.id)
+    }
+
+    pub fn update_support_region(
+        &mut self,
+        model_id: ModelId,
+        region: crate::support_regions::SupportRegion,
+    ) -> Result<bool, String> {
+        let Some(model) = self.model(model_id) else {
+            return Ok(false);
+        };
+        let mut regions = model.support_regions.clone();
+        let Some(existing) = regions.iter_mut().find(|existing| existing.id == region.id) else {
+            return Ok(false);
+        };
+        region.validate(model.mesh.tris.len())?;
+        *existing = region;
+        self.set_support_regions(model_id, regions)
+    }
+
+    pub fn delete_support_region(
+        &mut self,
+        model_id: ModelId,
+        region_id: crate::support_regions::SupportRegionId,
+    ) -> Result<bool, String> {
+        let Some(model) = self.model(model_id) else {
+            return Ok(false);
+        };
+        let mut regions = model.support_regions.clone();
+        let before = regions.len();
+        regions.retain(|region| region.id != region_id);
+        if regions.len() == before {
+            return Ok(false);
+        }
+        self.set_support_regions(model_id, regions)
+    }
+
+    pub fn set_support_regions(
+        &mut self,
+        model_id: ModelId,
+        after: Vec<crate::support_regions::SupportRegion>,
+    ) -> Result<bool, String> {
+        let Some(model) = self.models.iter().find(|model| model.id == model_id) else {
+            return Ok(false);
+        };
+        let mut ids = BTreeSet::new();
+        for region in &after {
+            region.validate(model.mesh.tris.len())?;
+            if !ids.insert(region.id) {
+                return Err("Support region IDs must be unique within a model".into());
+            }
+        }
+        let before = model.support_regions.clone();
+        if before == after {
+            return Ok(false);
+        }
+        let selection = self.selection_snapshot();
+        self.models
+            .iter_mut()
+            .find(|model| model.id == model_id)
+            .unwrap()
+            .support_regions = after.clone();
+        self.undo.push(HistoryEntry {
+            action: Action::SetSupportRegions {
+                id: model_id,
+                before,
+                after,
+            },
+            selection_before: selection.clone(),
+            selection_after: selection,
+        });
+        self.redo.clear();
+        Ok(true)
+    }
+
+    pub fn regenerate_auto_supports_with_regions_from_world(
+        &mut self,
+        id: ModelId,
+        contacts: Vec<crate::support_regions::RegionalContact>,
+        level: SupportLevel,
+    ) -> bool {
+        let Some(model) = self.model(id) else {
+            return false;
+        };
+        let pivot = {
+            let (lo, hi) = model.mesh.bounds();
+            [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, lo[2]]
+        };
+        let transform = model.transform;
+        let mut supports: Vec<_> = model
+            .supports
+            .iter()
+            .copied()
+            .filter(|support| support.origin == SupportOrigin::Manual)
+            .collect();
+        for regional in contacts {
+            supports.push(SceneSupport {
+                id: self.allocate_support_id(),
+                position: inverse_transform_point(regional.contact.position, pivot, transform),
+                level,
+                origin: SupportOrigin::Auto,
+                parameters: regional.parameters,
+                link_to: None,
+            });
+        }
+        self.set_supports(id, supports, None);
+        true
     }
 
     pub fn set_transform(&mut self, id: ModelId, transform: Transform) -> Result<(), String> {
@@ -1571,9 +1802,11 @@ impl Scene {
         let mut model_ids = std::collections::HashSet::new();
         let mut support_ids = std::collections::HashSet::new();
         let mut label_ids = std::collections::HashSet::new();
+        let mut region_ids = std::collections::HashSet::new();
         let mut next_id = 0;
         let mut next_support_id = 0;
         let mut next_label_id = 0;
+        let mut next_region_id = 0;
         for model in &models {
             if model.id == 0 || !model_ids.insert(model.id) {
                 return Err("Project model IDs must be unique and greater than zero".into());
@@ -1624,6 +1857,13 @@ impl Scene {
                 }
                 next_support_id = next_support_id.max(support.id);
             }
+            for region in &model.support_regions {
+                region.validate(model.mesh.tris.len())?;
+                if !region_ids.insert(region.id) {
+                    return Err("Project support region IDs must be unique".into());
+                }
+                next_region_id = next_region_id.max(region.id);
+            }
             next_id = next_id.max(model.id);
         }
         if selected.is_some_and(|id| !model_ids.contains(&id))
@@ -1649,6 +1889,7 @@ impl Scene {
         self.next_id = next_id;
         self.next_support_id = next_support_id;
         self.next_label_id = next_label_id;
+        self.next_region_id = next_region_id;
         self.undo.clear();
         self.redo.clear();
         Ok(())
@@ -1818,6 +2059,11 @@ impl Scene {
                 self.apply_transforms(before)
             }
             Action::SetSupports { id, before, .. } => self.apply_supports(*id, before),
+            Action::SetSupportRegions { id, before, .. } => {
+                if let Some(model) = self.models.iter_mut().find(|model| model.id == *id) {
+                    model.support_regions = before.clone();
+                }
+            }
             Action::ReplaceModels { before, .. } => self.models = before.clone(),
             Action::SetSupportProfile { before, .. } => self.support_profile = *before,
         }
@@ -1846,6 +2092,11 @@ impl Scene {
                 self.apply_transforms(after)
             }
             Action::SetSupports { id, after, .. } => self.apply_supports(*id, after),
+            Action::SetSupportRegions { id, after, .. } => {
+                if let Some(model) = self.models.iter_mut().find(|model| model.id == *id) {
+                    model.support_regions = after.clone();
+                }
+            }
             Action::ReplaceModels { after, .. } => self.models = after.clone(),
             Action::SetSupportProfile { after, .. } => self.support_profile = *after,
         }
@@ -1888,6 +2139,7 @@ impl Scene {
             | Action::SetTransform { .. }
             | Action::GroupTransform { .. }
             | Action::SetSupports { .. }
+            | Action::SetSupportRegions { .. }
             | Action::SetSupportProfile { .. } => unreachable!(),
         }
         self.undo.push(HistoryEntry {
@@ -2768,6 +3020,140 @@ mod tests {
         assert!(scene.model(id).unwrap().hollowing_recipe.is_some());
         assert!(scene.redo());
         assert!(scene.model(id).unwrap().hollowing_recipe.is_none());
+    }
+
+    #[test]
+    fn recipe_drain_add_edit_delete_are_validated_and_undoable() {
+        let mut scene = Scene::default();
+        let id = add_cube(&mut scene, "Cube");
+        let mut recipe = crate::project::HollowingRecipe::default();
+        recipe.settings.drain = false;
+        recipe.settings.infill_density_percent = 0.0;
+        assert!(scene.update_hollowing_recipe(id, recipe).unwrap());
+        let drain = crate::project::DrainRecipe {
+            center_mm: [1.0, 5.0, 5.0],
+            direction_xyz: [1.0, 0.0, 0.0],
+            diameter_mm: 2.0,
+            length_mm: 6.0,
+        };
+        assert_eq!(scene.add_recipe_drain(id, drain).unwrap(), 0);
+        assert_eq!(
+            scene
+                .model(id)
+                .unwrap()
+                .hollowing_recipe
+                .as_ref()
+                .unwrap()
+                .drains
+                .len(),
+            1
+        );
+
+        let mut moved = drain;
+        moved.center_mm[1] = 7.0;
+        assert!(scene.update_recipe_drain(id, 0, moved).unwrap());
+        assert_eq!(
+            scene
+                .model(id)
+                .unwrap()
+                .hollowing_recipe
+                .as_ref()
+                .unwrap()
+                .drains[0],
+            moved
+        );
+        assert!(scene.undo());
+        assert_eq!(
+            scene
+                .model(id)
+                .unwrap()
+                .hollowing_recipe
+                .as_ref()
+                .unwrap()
+                .drains[0],
+            drain
+        );
+        assert!(scene.redo());
+
+        let mut invalid = moved;
+        invalid.direction_xyz = [0.0; 3];
+        assert!(scene.update_recipe_drain(id, 0, invalid).is_err());
+        assert_eq!(
+            scene
+                .model(id)
+                .unwrap()
+                .hollowing_recipe
+                .as_ref()
+                .unwrap()
+                .drains[0],
+            moved
+        );
+        assert!(scene.delete_recipe_drain(id, 0).unwrap());
+        assert!(scene
+            .model(id)
+            .unwrap()
+            .hollowing_recipe
+            .as_ref()
+            .unwrap()
+            .drains
+            .is_empty());
+        assert!(scene.undo());
+        assert_eq!(
+            scene
+                .model(id)
+                .unwrap()
+                .hollowing_recipe
+                .as_ref()
+                .unwrap()
+                .drains[0],
+            moved
+        );
+        assert!(!scene.update_recipe_drain(id, 9, moved).unwrap());
+    }
+
+    #[test]
+    fn support_region_paint_edit_erase_and_delete_are_undoable() {
+        let mut scene = Scene::default();
+        let id = add_cube(&mut scene, "Cube");
+        let region = crate::support_regions::SupportRegion {
+            id: 0,
+            name: "Heavy overhang".into(),
+            kind: crate::support_regions::SupportRegionKind::Enforcer,
+            preset_name: "Heavy".into(),
+            profile: SupportProfile::load(SupportLevel::Heavy).unwrap(),
+            triangles: Vec::new(),
+        };
+        let region_id = scene
+            .paint_support_region(id, region, &[0, 2, 2], false)
+            .unwrap();
+        assert_eq!(scene.model(id).unwrap().support_regions[0].id, region_id);
+        assert_eq!(
+            scene.model(id).unwrap().support_regions[0].triangles,
+            vec![0, 2]
+        );
+        assert!(scene.undo());
+        assert!(scene.model(id).unwrap().support_regions.is_empty());
+        assert!(scene.redo());
+        assert_eq!(
+            scene.model(id).unwrap().support_regions[0].triangles,
+            vec![0, 2]
+        );
+
+        let mut updated = scene.model(id).unwrap().support_regions[0].clone();
+        updated.name = "Renamed".into();
+        updated.preset_name = "Custom".into();
+        assert!(scene.update_support_region(id, updated.clone()).unwrap());
+        assert_eq!(scene.model(id).unwrap().support_regions[0], updated);
+        let region_id = scene.paint_support_region(id, updated, &[0], true).unwrap();
+        assert_eq!(
+            scene.model(id).unwrap().support_regions[0].triangles,
+            vec![2]
+        );
+        assert_eq!(region_id, 1);
+        assert!(scene.delete_support_region(id, region_id).unwrap());
+        assert!(scene.model(id).unwrap().support_regions.is_empty());
+        assert!(scene.undo());
+        assert_eq!(scene.model(id).unwrap().support_regions.len(), 1);
     }
 
     #[test]

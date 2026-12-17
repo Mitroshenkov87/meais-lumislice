@@ -108,6 +108,20 @@ pub enum Text {
     NoMatchingCommands,
     ShortcutMap,
     ShortcutMapHint,
+    AgentControl,
+    AgentEnabled,
+    AgentReadOnly,
+    AgentEndpoint,
+    AgentApply,
+    AgentSessions,
+    AgentNoSessions,
+    AgentActive,
+    AgentInactive,
+    DisconnectAgent,
+    AgentConfirmTitle,
+    AgentApprove,
+    AgentDeny,
+    AgentConfirmPrompt,
     PrepareWorkflowHint,
     HideSelected,
     HideSelectedHint,
@@ -693,6 +707,20 @@ impl Text {
         Self::NoMatchingCommands,
         Self::ShortcutMap,
         Self::ShortcutMapHint,
+        Self::AgentControl,
+        Self::AgentEnabled,
+        Self::AgentReadOnly,
+        Self::AgentEndpoint,
+        Self::AgentApply,
+        Self::AgentSessions,
+        Self::AgentNoSessions,
+        Self::AgentActive,
+        Self::AgentInactive,
+        Self::DisconnectAgent,
+        Self::AgentConfirmTitle,
+        Self::AgentApprove,
+        Self::AgentDeny,
+        Self::AgentConfirmPrompt,
         Self::PrepareWorkflowHint,
         Self::HideSelected,
         Self::HideSelectedHint,
@@ -1277,6 +1305,20 @@ impl Text {
             Self::NoMatchingCommands => "Команды не найдены",
             Self::ShortcutMap => "Сочетания клавиш",
             Self::ShortcutMapHint => "Показать все команды и их сочетания клавиш",
+            Self::AgentControl => "Управление агентом",
+            Self::AgentEnabled => "Разрешить локальное управление интерфейсом",
+            Self::AgentReadOnly => "Только чтение для всех подключений",
+            Self::AgentEndpoint => "Адрес локального IPC",
+            Self::AgentApply => "Применить настройки агента",
+            Self::AgentSessions => "Подключённые сеансы",
+            Self::AgentNoSessions => "Нет подключённых агентов",
+            Self::AgentActive => "Агент подключён",
+            Self::AgentInactive => "Агент отключён",
+            Self::DisconnectAgent => "Отключить агента",
+            Self::AgentConfirmTitle => "Подтверждение действия агента",
+            Self::AgentApprove => "Разрешить",
+            Self::AgentDeny => "Отклонить",
+            Self::AgentConfirmPrompt => "Подключённый агент запросил изменение сцены. Проверьте действие перед разрешением.",
             Self::PrepareWorkflowHint => "Модели > ориентация > поддержки > полость > нарезка > экспорт или печать",
             Self::HideSelected => "Скрыть выбранное",
             Self::HideSelectedHint => "Скрыть выбранные модели в сцене и исключить их из нарезки",
@@ -1878,6 +1920,20 @@ impl Text {
             Self::NoMatchingCommands => "No matching commands",
             Self::ShortcutMap => "Keyboard shortcuts",
             Self::ShortcutMapHint => "Show every command and its keyboard shortcut",
+            Self::AgentControl => "Agent control",
+            Self::AgentEnabled => "Allow local GUI control",
+            Self::AgentReadOnly => "Read-only for every connection",
+            Self::AgentEndpoint => "Local IPC endpoint",
+            Self::AgentApply => "Apply agent settings",
+            Self::AgentSessions => "Connected sessions",
+            Self::AgentNoSessions => "No agents connected",
+            Self::AgentActive => "Agent connected",
+            Self::AgentInactive => "Agent disconnected",
+            Self::DisconnectAgent => "Disconnect agent",
+            Self::AgentConfirmTitle => "Approve agent action",
+            Self::AgentApprove => "Approve",
+            Self::AgentDeny => "Deny",
+            Self::AgentConfirmPrompt => "A connected agent requested a scene mutation. Review the action before approving it.",
             Self::PrepareWorkflowHint => "Models > orient > supports > hollow > slice > export or print",
             Self::HideSelected => "Hide selected",
             Self::HideSelectedHint => "Hide selected models in the scene and exclude them from slicing",
@@ -2385,6 +2441,47 @@ mod tests {
             }
         }
         assert_eq!(keys.len(), Text::ALL.len());
+    }
+
+    #[test]
+    fn inline_localized_messages_have_complete_russian_and_english_strings() {
+        fn literal(input: &str) -> Option<(String, &str)> {
+            if !input.starts_with('"') {
+                return None;
+            }
+            let mut escaped = false;
+            for (index, character) in input.char_indices().skip(1) {
+                if escaped {
+                    escaped = false;
+                } else if character == '\\' {
+                    escaped = true;
+                } else if character == '"' {
+                    let encoded = &input[..=index];
+                    let decoded = serde_json::from_str(encoded).ok()?;
+                    return Some((decoded, &input[index + 1..]));
+                }
+            }
+            None
+        }
+
+        let source = include_str!("app.rs");
+        let mut checked = 0;
+        for (index, _) in source.match_indices("localized(") {
+            let arguments = &source[index + "localized(".len()..];
+            let Some(comma) = arguments.find(',') else {
+                continue;
+            };
+            let arguments = arguments[comma + 1..].trim_start();
+            let Some((english, rest)) = literal(arguments) else {
+                continue;
+            };
+            let rest = rest.trim_start().strip_prefix(',').unwrap().trim_start();
+            let (russian, _) = literal(rest).expect("localized call needs a Russian literal");
+            assert!(!english.trim().is_empty());
+            assert!(!russian.trim().is_empty());
+            checked += 1;
+        }
+        assert!(checked > 20, "inline localization calls were not inspected");
     }
 
     #[test]

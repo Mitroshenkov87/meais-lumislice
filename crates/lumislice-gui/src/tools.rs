@@ -199,6 +199,47 @@ impl Command {
         }
     }
 
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::OpenProject => "open_project",
+            Self::SaveProject => "save_project",
+            Self::SaveProjectAs => "save_project_as",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+            Self::Duplicate => "duplicate",
+            Self::Delete => "delete",
+            Self::SelectAll => "select_all",
+            Self::HideSelected => "hide_selected",
+            Self::UnhideAll => "unhide_all",
+            Self::Move => "move",
+            Self::Rotate => "rotate",
+            Self::Scale => "scale",
+            Self::DropOnPlate => "drop_on_plate",
+            Self::AutoOrient => "auto_orient",
+            Self::Rotate90(0) => "rotate_90_x",
+            Self::Rotate90(1) => "rotate_90_y",
+            Self::Rotate90(_) => "rotate_90_z",
+            Self::FitToPlate => "fit_to_plate",
+            Self::AutoArrange => "auto_arrange",
+            Self::Hollow => "hollow",
+            Self::Supports => "supports",
+            Self::ManualSupports => "manual_supports",
+            Self::Slice => "slice",
+            Self::Export => "export",
+            Self::ResetView => "reset_view",
+            Self::FrameSelection => "frame_selection",
+            Self::ViewFront => "view_front",
+            Self::ViewRight => "view_right",
+            Self::ViewTop => "view_top",
+            Self::CyclePanel(false) => "next_panel",
+            Self::CyclePanel(true) => "previous_panel",
+            Self::OpenPalette => "open_palette",
+            Self::ShowShortcuts => "show_shortcuts",
+            Self::Exit => "exit",
+        }
+    }
+
     pub fn shortcut(self) -> &'static str {
         match self {
             Self::Open => "Ctrl+Shift+O",

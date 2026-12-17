@@ -188,6 +188,8 @@ struct ProjectModel {
     transform: ProjectTransform,
     supports: Vec<ProjectSupport>,
     #[serde(default)]
+    support_regions: Vec<crate::support_regions::SupportRegion>,
+    #[serde(default)]
     hidden: bool,
 }
 
@@ -411,6 +413,7 @@ fn project_models(scene: &Scene, prefix: &str) -> Vec<ProjectModel> {
             labels: model.labels.clone(),
             transform: model.transform.into(),
             hidden: model.hidden,
+            support_regions: model.support_regions.clone(),
             supports: model
                 .supports
                 .iter()
@@ -744,6 +747,7 @@ fn load_scene(
             labels: model.labels,
             transform: model.transform.into(),
             supports,
+            support_regions: model.support_regions,
             hidden: model.hidden,
         });
     }
@@ -758,11 +762,14 @@ fn validate_scene_recipes(scene: &Scene) -> Result<(), String> {
         if let Some(recipe) = &model.hollowing_recipe {
             validate_recipe(recipe)?;
         }
+        for region in &model.support_regions {
+            region.validate(model.mesh.tris.len())?;
+        }
     }
     Ok(())
 }
 
-fn validate_recipe(recipe: &HollowingRecipe) -> Result<(), String> {
+pub fn validate_recipe(recipe: &HollowingRecipe) -> Result<(), String> {
     validate_hollowing(recipe.settings)?;
     for drain in &recipe.drains {
         if !drain
@@ -958,6 +965,7 @@ mod tests {
             min: 0,
             mid: 96,
             max: 220,
+            gamma: 1.0,
             display_correction: 1.2,
         };
         settings.printer_mask = crate::printer_mask::PrinterMask::new(64, 64).unwrap();
@@ -980,6 +988,21 @@ mod tests {
             }],
         };
         assert!(scene.apply_hollowing(id, cube(), recipe.clone()));
+        let region_id = scene
+            .paint_support_region(
+                id,
+                crate::support_regions::SupportRegion {
+                    id: 0,
+                    name: "Heavy island".into(),
+                    kind: crate::support_regions::SupportRegionKind::Enforcer,
+                    preset_name: "Heavy".into(),
+                    profile: support_parameters,
+                    triangles: Vec::new(),
+                },
+                &[0, 1],
+                false,
+            )
+            .unwrap();
         save(
             &path,
             &scene,
@@ -1012,6 +1035,11 @@ mod tests {
         assert_eq!(restored.supports, scene.model(id).unwrap().supports);
         assert_eq!(restored.source, Some(PathBuf::from("cube.stl")));
         assert_eq!(restored.hollowing_recipe, Some(recipe));
+        assert_eq!(
+            restored.support_regions,
+            scene.model(id).unwrap().support_regions
+        );
+        assert_eq!(restored.support_regions[0].id, region_id);
         assert_eq!(
             restored.preparation_base_mesh.tris,
             scene.model(id).unwrap().preparation_base_mesh.tris

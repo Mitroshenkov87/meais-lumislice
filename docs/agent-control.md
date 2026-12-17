@@ -1,6 +1,6 @@
 # AI-agent control: MCP, CLI and live GUI automation
 
-MEAIS Lumislice exposes structured local control through the Model Context Protocol (MCP), equivalent `lumislice control` commands, and an opt-in running-GUI backend. The control registry contains 90 tools. Headless MCP advertises 82 of them; the 8 `gui.*` tools require a GUI backend. All eight GUI operations are implemented through the existing egui-thread envelope, while discovery of other operations is limited to the GUI's implemented subset. Read-only GUI attachment advertises only read-only tools.
+MEAIS Lumislice exposes structured local control through the Model Context Protocol (MCP), equivalent `lumislice control` commands, and an opt-in running-GUI backend. The control registry contains 98 tools. Headless MCP advertises 90 of them; the 8 `gui.*` tools require a GUI backend. All eight GUI operations are implemented through the existing egui-thread envelope, while discovery of other operations is limited to the GUI's implemented subset. Read-only GUI attachment advertises only read-only tools.
 
 The protocol uses newline-delimited JSON-RPC 2.0 over stdin/stdout with MCP protocol version `2025-06-18`. Logs go to stderr; stdout carries protocol messages only. Tool discovery includes JSON input/output schemas and read-only, destructive, and long-running annotations.
 
@@ -55,6 +55,8 @@ lumislice-gui --agent-ipc /tmp/lumislice-agent.sock --agent-read-only
 
 The default Unix endpoint is `$XDG_RUNTIME_DIR/lumislice/agent.sock`, or the corresponding path under the system temporary directory when `XDG_RUNTIME_DIR` is unset. The default Windows endpoint is `\\.\pipe\lumislice-agent`. Use explicit endpoints for multiple GUI instances.
 
+The status bar exposes **Agent control**, localized in Russian and English. Its settings persist IPC enablement, endpoint, and read-only mode in GUI preferences. Disabling IPC stops the listener and rejects a pending approval; changing the endpoint starts the replacement listener before dropping the old one. Read-only changes apply immediately to new and already connected sessions. The session list shows the active instance ID, endpoint, and effective access mode, with **Disconnect agent** available both there and in the status bar.
+
 ## Backends
 
 ### Headless
@@ -77,7 +79,9 @@ Unix transport has these protections:
 - Maximum 1 MiB requests and 16 MiB responses.
 - UI wakeups for every request and a 30-second response timeout.
 - Read-only enforcement in both discovery and command dispatch.
-- Visible **Agent active** status and **Disconnect agent** action.
+- Visible localized **Agent connected** status, session list, and **Disconnect agent** action.
+- Immediate server-side read-only enforcement, including after a client has connected.
+- Localized approve/deny prompts for destructive attached-GUI `model.delete` and `supports.clear` requests; denial returns `confirmation_denied` without dispatching the mutation.
 
 The GUI event queue holds 2,048 entries. `events.read` returns ordered events, reports a gap after overflow, and includes a fresh state snapshot for recovery. Agent-started GUI slicing has operation IDs and progress; a canceled completion is ignored. Disconnecting cancels agent-started work without closing the GUI.
 
@@ -114,8 +118,8 @@ A successful scene mutation is applied only if its starting revision is still cu
 | Session and operations | `session.info`, `session.capabilities`, `operation.status`, `operation.wait`, `operation.cancel`, `events.read`, `audit.read` |
 | Project | `project.new`, `project.open`, `project.save`, `project.save_as`, `project.close`, `project.get_state`, `project.undo`, `project.redo` |
 | Models and scene | `model.import`, `model.list`, `model.select`, `model.duplicate`, `model.delete`, `model.transform`, `model.mirror`, `model.rotate_90`, `model.lay_on_plate`, `model.auto_orient`, `model.fit_to_plate`, `model.export`, `scene.arrange`, `scene.bounds` |
-| Mesh | `mesh.analyze`, `mesh.repair`, `mesh.prepare`, `mesh.thickness`, `mesh.hollow`, `mesh.auto_drain`, `mesh.add_drain`, `mesh.clear_analysis` |
-| Supports | `supports.auto`, `supports.list`, `supports.add`, `supports.move`, `supports.delete`, `supports.clear`, `supports.get_settings`, `supports.set_settings` |
+| Mesh | `mesh.analyze`, `mesh.repair`, `mesh.prepare`, `mesh.thickness`, `mesh.hollow`, `mesh.auto_drain`, `mesh.add_drain`, `mesh.list_recipe_drains`, `mesh.add_recipe_drain`, `mesh.update_recipe_drain`, `mesh.delete_recipe_drain`, `mesh.clear_analysis` |
+| Supports | `supports.auto`, `supports.list`, `supports.add`, `supports.move`, `supports.delete`, `supports.clear`, `supports.get_settings`, `supports.set_settings`, `supports.list_regions`, `supports.paint_region`, `supports.update_region`, `supports.delete_region` |
 | Configuration | `settings.get`, `settings.update`, `settings.reset`, `printer.list`, `printer.get`, `printer.select`, `printer.import_from_file`, `printer.save_custom`, `resin.list`, `resin.select`, `resin.save_custom`, `resin.delete_custom` |
 | Slice and export | `job.slice`, `job.get_state`, `job.estimate`, `job.export`, `job.inspect_file`, `calibration.generate` |
 | Layers | `layer.list`, `layer.get`, `layer.render`, `layer.get_params`, `layer.set_params`, `layer.analyze`, `layer.list_issues`, `layer.edit`, `layer.import_png`, `layer.export_png` |
@@ -124,6 +128,10 @@ A successful scene mutation is applied only if its starting revision is still cu
 | Live GUI | `gui.get_state`, `gui.screenshot`, `gui.set_tab`, `gui.set_view`, `gui.set_camera`, `gui.focus_model`, `gui.focus_layer`, `gui.show_notification` |
 
 Layer numbers in agent arguments are one-based. Pixel strokes support `add`, `subtract`, and `replace`, a grayscale value, a radius up to 256 pixels, and up to 1,024 points. PNG import checks the inclusive range, resolution, and grayscale data before changing the job. PNG export uses atomic writes.
+
+Recipe-drain indices and support-region triangle indices are zero-based. Drain recipe edits use model-local coordinates, validate the complete recipe, reevaluate the retained source mesh, and create undoable history. Support-region paint/update/delete calls carry stable nonzero region IDs after creation, validated complete profiles, and named presets; blockers filter automatic contacts and enforcers apply their regional profile.
+
+`settings.get` returns the complete print profile including `grayscale.gamma`; `settings.update` accepts and validates the same field through both MCP and the CLI control path.
 
 Photo generation uses the installed `lumislice-gen` sidecar and its real protocol, progress, cancellation, crash handling, and artifact verification. `model_path` identifies the local reconstruction model required by that backend. `backend: "mock"` verifies that the installed sidecar is actually the mock backend. `generation.insert_artifact` imports the validated result as one undoable model. Preparation can scale, repair, hollow, and drain the artifact before insertion.
 
@@ -150,7 +158,7 @@ Existing project/output files require `overwrite: true` and a fresh confirmation
 
 The response contains a short-lived, single-use `confirmation_token`. Retry the original operation with that token. Expired, reused, mismatched, denied, and changed-target confirmations fail without the requested side effect. This method is not a model-callable tool.
 
-An attached GUI mediates every operation annotated as destructive. The first call returns `confirmation_required` with `approval_method: "gui"` and places the operation in the GUI's bounded **Agent approval required** queue; no mutation runs at this stage. The GUI user must approve or deny it within 60 seconds. After approval, call `lumislice/confirm` to obtain the token, then retry the original operation with that token. Calling it while the queue entry is still pending returns `gui_approval_pending`. The token is bound to the command, exact arguments, GUI revision, and GUI session, and is consumed on use. Disconnecting clears pending approvals. Read-only connections cannot request approval or dispatch mutations.
+Attached-GUI deletion of a model or clearing of its supports instead waits for a local GUI decision. The request remains pending while the dialog is open; approval performs the normal validated egui-thread dispatch, while denial or disabling IPC returns an error and leaves the scene unchanged. Read-only connections cannot open this mutation path.
 
 `printer.send` always requires confirmation. The challenge is bound to printer ID, canonical address/port, file name, byte count, and SHA-256. The file is hashed before connection; a hash mismatch sends nothing. Upload does not grant permission to start or control physical printing.
 
@@ -180,7 +188,7 @@ lumislice control gui.set_tab '{"tab":"preview"}' --backend gui
 lumislice control gui.screenshot --backend gui --endpoint /tmp/lumislice-agent.sock
 ```
 
-CLI and MCP calls share `ControlBackend`, tool specifications, result envelopes, and error DTOs. Headless CLI calls open an optional project; GUI CLI calls attach to the same endpoint and advertised/read-only operation set as MCP. CLI automatically waits for worker completion. `--json` emits one compact result object on stdout; failures exit nonzero and emit a JSON error object on stderr. `--approve` is the user's explicit approval for a returned headless challenge; it adds the resulting token and the required overwrite/discard/confirm flag. For an attached GUI, approve the queued operation in the GUI and then rerun the same command with `--approve`; the CLI cannot click or bypass the GUI approval.
+CLI and MCP calls share `ControlBackend`, tool specifications, result envelopes, and error DTOs. Headless CLI calls open an optional project; GUI CLI calls attach to the same endpoint and advertised/read-only operation set as MCP. CLI automatically waits for worker completion. `--json` emits one compact result object on stdout; failures exit nonzero and emit a JSON error object on stderr. `--approve` is the user's explicit approval for a returned headless challenge; it adds the resulting token and the required overwrite/discard/confirm flag. Attached-GUI `model.delete` and `supports.clear` calls instead wait for the GUI user's approve/deny decision.
 
 Parity tests compare every registry operation with CLI discovery and actual MCP discovery, verify that attached-GUI discovery includes every `gui.*` tool with identical serialized schemas, and check mappings for legacy slicing, printer listing, MCP hosting, and generic control.
 
@@ -193,10 +201,12 @@ The automated suites cover:
 - Real MCP import/transform/support/slice/estimate/export/save/reopen.
 - Layer pixel edits, issue analysis, PNG round-trips, and job revisions.
 - Single-use overwrite confirmation and unchanged output before approval.
-- GUI approval pending/approved/denied states, argument/revision binding, single-use tokens, and confirmation forwarding.
 - Machine-readable CLI success/error output and exact MCP registry/resource discovery.
 - Mock generation progress, cancellation, retry, validated insertion, and undo/redo.
 - Same-user GUI handshake and command forwarding.
+- GUI session snapshots, disconnect state, live read-only changes, destructive-command approval classification, and RU/EN string completeness.
+- Recipe-drain and support-region control round-trips, validation, stable IDs, and undo/redo.
+- Grayscale gamma migration, control updates/validation, and native-format midtone readback.
 - Signed-catalog listing, confirmation binding, real verified model download/view installation, and shared references.
 - CLI/MCP registry parity and complete attached-GUI `gui.*` schema coverage.
 - Windows GNU compile-check for named-pipe client/server transport.

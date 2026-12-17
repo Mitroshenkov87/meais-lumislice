@@ -91,7 +91,7 @@ cargo run -p lumislice-cli -- mcp --backend gui --endpoint /tmp/lumislice-agent.
 cargo run -p lumislice-cli -- mcp --backend gui --endpoint /tmp/lumislice-agent.sock --read-only
 ```
 
-The server uses newline-delimited JSON-RPC over stdin/stdout and supports MCP `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, progress/cancellation notifications, and the `lumislice://session/state` resource. The global registry has 90 tools; headless discovery advertises 82, while GUI discovery is scoped to live operations and read-only mode. Coverage includes project/model/settings, mesh preparation, supports, slicing/export, layer editing and PNG I/O, custom profiles, calibration, network devices, and photo generation. Revisions and request IDs protect against stale or repeated mutations.
+The server uses newline-delimited JSON-RPC over stdin/stdout and supports MCP `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, progress/cancellation notifications, and the `lumislice://session/state` resource. The global registry has 98 tools; headless discovery advertises 90, while GUI discovery is scoped to live operations and read-only mode. Coverage includes project/model/settings, mesh preparation, supports, slicing/export, layer editing and PNG I/O, custom profiles, calibration, network devices, and photo generation. Revisions and request IDs protect against stale or repeated mutations.
 
 A typical MCP client configuration is:
 
@@ -108,7 +108,7 @@ A typical MCP client configuration is:
 
 Add `"--project", "/path/to/scene.lmsproj"` to open a project, or replace the backend arguments with `"--backend", "gui", "--endpoint", "/path/to/lumislice-gui.sock"` for a running GUI.
 
-Long operations return an `operation_id`. Use `operation.wait`, `operation.status`, and `operation.cancel`. Existing output, printer upload, and model installation require fresh single-use approval through the `lumislice/confirm` JSON-RPC method. With an attached GUI, every destructive operation first enters the GUI approval queue; approve it there, call `lumislice/confirm`, and retry with the issued token. `generation.list_models` exposes the signed catalog and installed state; `generation.download_model` performs confirmed, hash-verified installation through the shared MDL store. See `agent-control.md` for the exact safety contract and the explicitly unavailable text-generation capability.
+Long operations return an `operation_id`. Use `operation.wait`, `operation.status`, and `operation.cancel`. Existing output, printer upload, and model installation require fresh single-use approval through the `lumislice/confirm` JSON-RPC method. Attached-GUI `model.delete` and `supports.clear` calls wait for an approve/deny decision in the running GUI. `generation.list_models` exposes the signed catalog and installed state; `generation.download_model` performs confirmed, hash-verified installation through the shared MDL store. See `agent-control.md` for the exact safety contract and the explicitly unavailable text-generation capability.
 
 Every MCP tool has an equivalent one-shot CLI command through the shared headless dispatcher:
 
@@ -123,7 +123,7 @@ cargo run -p lumislice-cli -- control gui.get_state --backend gui
 cargo run -p lumislice-cli -- control gui.set_tab '{"tab":"preview"}' --backend gui
 ```
 
-`control` waits for supervised workers automatically. `--project` opens an existing headless project, `--backend gui --endpoint <path>` attaches to a running GUI, and `--read-only` restricts discovery and dispatch to read-only tools. `--wait-ms` changes the wait limit. `--json` emits a compact result on stdout and JSON errors on stderr with a nonzero exit status. `--approve` explicitly approves a returned headless overwrite/destructive-action challenge. For a GUI challenge, approve the operation in the running GUI and rerun the same command with `--approve`. MCP and CLI share backend dispatch, tool schemas, result envelopes, and errors. Registry tests fail if an MCP tool loses its CLI mapping or an attached GUI omits a `gui.*` tool/schema.
+`control` waits for supervised workers automatically. `--project` opens an existing headless project, `--backend gui --endpoint <path>` attaches to a running GUI, and `--read-only` restricts discovery and dispatch to read-only tools. `--wait-ms` changes the wait limit. `--json` emits a compact result on stdout and JSON errors on stderr with a nonzero exit status. `--approve` explicitly approves a returned headless overwrite/destructive-action challenge; attached-GUI deletion and support clearing use the GUI approval dialog instead. MCP and CLI share backend dispatch, tool schemas, result envelopes, and errors. Registry tests fail if an MCP tool loses its CLI mapping or an attached GUI omits a `gui.*` tool/schema.
 
 ## Desktop GUI from the command line
 

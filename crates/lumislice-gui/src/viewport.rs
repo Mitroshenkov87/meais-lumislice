@@ -84,6 +84,8 @@ pub struct ViewportOptions<'a> {
     pub settings: &'a ViewSettings,
     pub select_base_face: bool,
     pub thickness_heatmap: &'a Option<Arc<ThicknessHeatMap>>,
+    pub selected_drain: Option<DrainSelection>,
+    pub paint_support_regions: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -121,6 +123,31 @@ pub struct SupportSurfaceEdit {
     pub position: [f32; 3],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DrainSelection {
+    pub model_id: ModelId,
+    pub drain_index: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DrainSurfaceEdit {
+    pub selection: DrainSelection,
+    pub position: [f32; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionPaintAction {
+    Enforce,
+    Block,
+    Erase,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RegionPaintEdit {
+    pub hit: SurfaceHit,
+    pub action: RegionPaintAction,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ModelSelection {
     pub id: ModelId,
@@ -142,6 +169,10 @@ pub struct ViewportEvent {
     pub support_selected: Option<SupportSelection>,
     pub measurement_hit: Option<SurfaceSample>,
     pub base_face_hit: Option<SurfaceHit>,
+    pub drain_selected: Option<DrainSelection>,
+    pub drain_moved: Option<DrainSurfaceEdit>,
+    pub drain_drag_finished: bool,
+    pub region_stroke: Vec<RegionPaintEdit>,
 }
 
 impl Default for ViewportEvent {
@@ -158,6 +189,10 @@ impl Default for ViewportEvent {
             support_selected: None,
             measurement_hit: None,
             base_face_hit: None,
+            drain_selected: None,
+            drain_moved: None,
+            drain_drag_finished: false,
+            region_stroke: Vec::new(),
         }
     }
 }
@@ -196,7 +231,9 @@ enum GizmoDrag {
 pub struct GizmoState {
     drag: Option<GizmoDrag>,
     support_drag: Option<SupportSelection>,
+    drain_drag: Option<DrainSelection>,
     support_stroke: Vec<SupportSurfaceEdit>,
+    region_stroke: Vec<RegionPaintEdit>,
 }
 
 #[repr(C)]
@@ -377,7 +414,7 @@ pub fn show(
         aspect,
     );
     let drag = response.drag_motion();
-    if response.dragged_by(egui::PointerButton::Secondary) {
+    if response.dragged_by(egui::PointerButton::Secondary) && !options.paint_support_regions {
         orbit.yaw += drag.x * 0.008;
         orbit.pitch = (orbit.pitch - drag.y * 0.008).clamp(0.12, 1.45);
     }
@@ -442,7 +479,7 @@ pub fn show(
         .and_then(|position| pick_model(scene.models(), &camera, rect, position))
         .is_some_and(|id| scene.is_selected(id));
     let show_gizmo = should_show_gizmo(
-        manual_supports,
+        manual_supports || options.paint_support_regions,
         surface_picking,
         pointer_over_selected,
         state.drag.is_some(),
@@ -451,7 +488,41 @@ pub fn show(
         .then(|| GizmoGeometry::new(scene, &camera, rect, mode, modifiers.shift))
         .flatten();
     let markers = manual_supports.then(|| support_markers(scene, &camera, rect));
-    if manual_supports {
+    let drain_markers = drain_markers(scene, &camera, rect);
+    if options.paint_support_regions {
+        let primary = response.drag_started_by(egui::PointerButton::Primary);
+        let secondary = response.drag_started_by(egui::PointerButton::Secondary);
+        if primary || secondary {
+            if let Some(position) = response.interact_pointer_pos() {
+                let action = if modifiers.shift {
+                    RegionPaintAction::Erase
+                } else if secondary {
+                    RegionPaintAction::Block
+                } else {
+                    RegionPaintAction::Enforce
+                };
+                state.region_stroke = pick_surface(scene.models(), &camera, rect, position)
+                    .map(|hit| vec![RegionPaintEdit { hit, action }])
+                    .unwrap_or_default();
+            }
+        }
+        if (response.dragged_by(egui::PointerButton::Primary)
+            || response.dragged_by(egui::PointerButton::Secondary))
+            && !state.region_stroke.is_empty()
+        {
+            if let Some(position) = response.interact_pointer_pos() {
+                let first = state.region_stroke[0];
+                if let Some(hit) = pick_surface(scene.models(), &camera, rect, position)
+                    .filter(|hit| hit.model_id == first.hit.model_id)
+                {
+                    state.region_stroke.push(RegionPaintEdit {
+                        hit,
+                        action: first.action,
+                    });
+                }
+            }
+        }
+    } else if manual_supports {
         let hovered = response.hover_pos().and_then(|position| {
             markers
                 .as_deref()
@@ -546,47 +617,76 @@ pub fn show(
                 event.measurement_hit = hit.map(|hit| SurfaceSample {
                     position: hit.position,
                     normal: hit.normal,
+                    model_id: Some(hit.model_id),
                 });
             }
         }
     } else {
         if response.drag_started_by(egui::PointerButton::Primary) {
             if let Some(position) = response.interact_pointer_pos() {
-                begin_gizmo_drag(
-                    scene,
-                    &camera,
-                    rect,
-                    mode,
-                    modifiers.shift,
-                    gizmo.as_ref(),
-                    position,
-                    state,
-                    &mut event,
-                );
+                state.drain_drag = pick_drain(&drain_markers, position);
+                if state.drain_drag.is_some() {
+                    event.drain_selected = state.drain_drag;
+                } else {
+                    begin_gizmo_drag(
+                        scene,
+                        &camera,
+                        rect,
+                        mode,
+                        modifiers.shift,
+                        gizmo.as_ref(),
+                        position,
+                        state,
+                        &mut event,
+                    );
+                }
             }
         }
         if response.dragged_by(egui::PointerButton::Primary) {
-            if let (Some(drag), Some(position)) = (state.drag, response.interact_pointer_pos()) {
+            if let (Some(selection), Some(position)) =
+                (state.drain_drag, response.interact_pointer_pos())
+            {
+                if let Some(hit) = pick_surface(scene.models(), &camera, rect, position)
+                    .filter(|hit| hit.model_id == selection.model_id)
+                {
+                    event.drain_moved = Some(DrainSurfaceEdit {
+                        selection,
+                        position: hit.position,
+                    });
+                }
+            } else if let (Some(drag), Some(position)) =
+                (state.drag, response.interact_pointer_pos())
+            {
                 event.transform = update_gizmo_drag(drag, &camera, rect, position);
             }
         }
         if response.clicked() {
-            event.selected = response
-                .interact_pointer_pos()
-                .and_then(|position| pick_model(scene.models(), &camera, rect, position))
-                .map(|id| ModelSelection {
-                    id,
-                    ctrl: modifiers.ctrl,
-                    shift: modifiers.shift,
-                    keep_selection: false,
-                });
+            let position = response.interact_pointer_pos();
+            event.drain_selected =
+                position.and_then(|position| pick_drain(&drain_markers, position));
+            if event.drain_selected.is_none() {
+                event.selected = position
+                    .and_then(|position| pick_model(scene.models(), &camera, rect, position))
+                    .map(|id| ModelSelection {
+                        id,
+                        ctrl: modifiers.ctrl,
+                        shift: modifiers.shift,
+                        keep_selection: false,
+                    });
+            }
         }
     }
-    if response.drag_stopped_by(egui::PointerButton::Primary) {
+    if response.drag_stopped_by(egui::PointerButton::Primary)
+        || response.drag_stopped_by(egui::PointerButton::Secondary)
+    {
         state.drag = None;
         state.support_drag = None;
+        event.drain_drag_finished = state.drain_drag.take().is_some();
         if !state.support_stroke.is_empty() {
             event.support_stroke = std::mem::take(&mut state.support_stroke);
+        }
+        if !state.region_stroke.is_empty() {
+            event.region_stroke = std::mem::take(&mut state.region_stroke);
         }
     }
 
@@ -624,6 +724,7 @@ pub fn show(
             event.support_selected.or(selected_support),
         );
     }
+    paint_drain_markers(ui.painter(), &drain_markers, options.selected_drain);
     paint_measurement(ui.painter(), &camera, rect, options.measurement);
     event
 }
@@ -874,6 +975,78 @@ fn paint_support_markers(
         painter.circle_stroke(
             marker.position,
             if is_selected { 9.0 } else { 6.0 },
+            egui::Stroke::new(1.0, theme::ACCENT_DARK),
+        );
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ProjectedDrain {
+    selection: DrainSelection,
+    position: egui::Pos2,
+    depth: f32,
+}
+
+fn drain_markers(scene: &Scene, camera: &Camera, rect: egui::Rect) -> Vec<ProjectedDrain> {
+    scene
+        .models()
+        .iter()
+        .filter(|model| !model.hidden)
+        .flat_map(|model| {
+            model
+                .hollowing_recipe
+                .as_ref()
+                .into_iter()
+                .flat_map(|recipe| recipe.drains.iter().enumerate())
+                .filter_map(move |(drain_index, drain)| {
+                    let world = model.world_point(drain.center_mm);
+                    Some(ProjectedDrain {
+                        selection: DrainSelection {
+                            model_id: model.id,
+                            drain_index,
+                        },
+                        position: camera.project(rect, world)?,
+                        depth: camera.depth(world),
+                    })
+                })
+        })
+        .collect()
+}
+
+fn pick_drain(markers: &[ProjectedDrain], pointer: egui::Pos2) -> Option<DrainSelection> {
+    markers
+        .iter()
+        .filter_map(|marker| {
+            let distance = marker.position.distance(pointer);
+            (distance <= 14.0).then_some((distance, marker.depth, marker.selection))
+        })
+        .min_by(|left, right| {
+            left.0
+                .total_cmp(&right.0)
+                .then_with(|| left.1.total_cmp(&right.1))
+        })
+        .map(|(_, _, selection)| selection)
+}
+
+fn paint_drain_markers(
+    painter: &egui::Painter,
+    markers: &[ProjectedDrain],
+    selected: Option<DrainSelection>,
+) {
+    for marker in markers {
+        let selected = selected == Some(marker.selection);
+        painter.circle_filled(
+            marker.position,
+            if selected { 6.0 } else { 4.0 },
+            if selected {
+                theme::TEXT
+            } else {
+                egui::Color32::from_rgb(0x70, 0xC8, 0xD8)
+            },
+        );
+        painter.circle_stroke(
+            marker.position,
+            if selected { 9.0 } else { 6.0 },
             egui::Stroke::new(1.0, theme::ACCENT_DARK),
         );
     }
@@ -1652,10 +1825,19 @@ fn build_vertices(
                     continue;
                 }
             }
+            let region = model
+                .support_regions
+                .iter()
+                .find(|region| region.triangles.contains(&(index as u32)));
             let color = if outside {
                 base_color
             } else if colliding {
                 [1.0, 0.12, 0.48, 1.0]
+            } else if let Some(region) = region {
+                match region.kind {
+                    crate::support_regions::SupportRegionKind::Enforcer => [0.10, 0.82, 0.42, 1.0],
+                    crate::support_regions::SupportRegionKind::Blocker => [0.92, 0.16, 0.28, 1.0],
+                }
             } else {
                 match highlights
                     .get(&model.id)
@@ -2158,6 +2340,7 @@ mod tests {
                 ..Transform::default()
             },
             supports: Vec::new(),
+            support_regions: Vec::new(),
             hidden: false,
         };
         let models = [model];
@@ -2225,6 +2408,7 @@ mod tests {
             labels: Vec::new(),
             transform: Transform::default(),
             supports: Vec::new(),
+            support_regions: Vec::new(),
             hidden: false,
         };
         let models = [model];
