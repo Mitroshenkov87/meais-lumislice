@@ -24,7 +24,7 @@ impl LumisliceApp {
             else {
                 break;
             };
-            self.status = "Agent active".into();
+            self.status = self.t(Text::AgentActive).to_owned();
             self.status_is_error = false;
             if request.envelope.command == "gui.screenshot" {
                 self.capture_agent_screenshot(ctx, request);

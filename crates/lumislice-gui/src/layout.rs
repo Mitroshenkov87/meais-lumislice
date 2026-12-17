@@ -28,12 +28,25 @@ pub fn toolbar() -> egui::Panel {
         .frame(bar_frame(4))
 }
 
-pub fn models() -> egui::Panel {
-    egui::Panel::left("models-panel")
+pub fn models<R>(
+    ui: &mut egui::Ui,
+    expanded: &mut bool,
+    add_contents: impl FnOnce(&mut egui::Ui, bool) -> R,
+) -> egui::InnerResponse<R> {
+    let panel_frame = egui::Frame::NONE
+        .fill(theme::PANEL)
+        .inner_margin(egui::Margin::same(8));
+    let collapsed = egui::Panel::left("models-panel-collapsed")
+        .resizable(true)
+        .exact_size(COLLAPSED_PANEL_WIDTH)
+        .max_size(COLLAPSED_PANEL_WIDTH + 8.0)
+        .frame(panel_frame);
+    let expanded_panel = egui::Panel::left("models-panel")
         .resizable(true)
         .default_size(MODELS_PANEL_WIDTH)
         .size_range(180.0..=340.0)
-        .frame(bar_frame(6))
+        .frame(panel_frame);
+    egui::Panel::show_switched(ui, expanded, collapsed, expanded_panel, add_contents)
 }
 
 pub fn status_bar() -> egui::Panel {
@@ -52,6 +65,7 @@ fn bar_frame(vertical_margin: i8) -> egui::Frame {
 #[serde(default)]
 pub struct EditorPanels {
     pub right_open: bool,
+    pub models_open: bool,
     pub advanced_open: bool,
     pub exact_values_open: bool,
     pub sections: BTreeMap<String, bool>,
@@ -61,6 +75,7 @@ impl Default for EditorPanels {
     fn default() -> Self {
         Self {
             right_open: true,
+            models_open: true,
             advanced_open: false,
             exact_values_open: false,
             sections: BTreeMap::new(),
@@ -130,15 +145,23 @@ pub fn section<R>(
             .unwrap_or(default_open)
     });
     let effective_open = open.or(persisted_open);
-    let response = egui::CollapsingHeader::new(title)
-        .id_salt(id)
-        .default_open(default_open)
-        .open(effective_open)
-        .show_background(true)
+    let response = egui::Frame::NONE
+        .fill(theme::FIELD)
+        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
-            add_contents(ui)
-        });
+            egui::CollapsingHeader::new(title)
+                .id_salt(id)
+                .default_open(default_open)
+                .open(effective_open)
+                .show_background(false)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    add_contents(ui)
+                })
+        })
+        .inner;
     if let Some(was_open) = persisted_open {
         if response.header_response.clicked() {
             ui.ctx().data_mut(|data| {
@@ -243,6 +266,7 @@ mod tests {
     fn advanced_and_exact_sections_start_closed_and_close_together() {
         let mut panels = EditorPanels::default();
         assert!(panels.right_open);
+        assert!(panels.models_open);
         assert!(!panels.advanced_open);
         assert!(!panels.exact_values_open);
         panels.toggle_advanced();
@@ -300,6 +324,28 @@ mod tests {
     }
 
     #[test]
+    fn models_panel_supports_expanded_and_collapsed_states() {
+        for expanded in [false, true] {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                let mut state = expanded;
+                models(ui, &mut state, |ui, shown| {
+                    assert_eq!(shown, expanded);
+                    ui.label("Models");
+                });
+            });
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
     fn shell_layout_does_not_panic_at_target_and_small_sizes() {
         for size in [
             egui::vec2(1280.0, 800.0),
@@ -338,9 +384,12 @@ mod tests {
                     ui.label("ЛКМ — модель, ПКМ — орбита, СКМ — сдвиг");
                 });
                 let mut expanded = true;
-                models().show(ui, |ui| {
-                    ui.label("Models");
+                models(ui, &mut expanded, |ui, expanded| {
+                    if expanded {
+                        ui.label("Models");
+                    }
                 });
+                let mut expanded = true;
                 controls(ui, &mut expanded, |ui, expanded| {
                     if expanded {
                         egui::ScrollArea::vertical().show(ui, |ui| {

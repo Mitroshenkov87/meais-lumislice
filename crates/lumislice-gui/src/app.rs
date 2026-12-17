@@ -13,8 +13,8 @@ use crate::platform::{Platform, PlatformId, PlatformRevision, Platforms, SliceCo
 use crate::print_settings::{LayerEdit, PrintSettings, ProjectPrintProfile, VariableLayerHeight};
 use crate::scene::{ModelId, Scene, SceneModel, SupportOrigin};
 use crate::tools::{
-    command_for_key, tool_is_visible, Command, ToolbarTool, ViewMode, WorkspaceTab, TOOLBAR_GROUPS,
-    VIEWPORT_TOOLS,
+    command_for_key, palette_query_matches, palette_selection, tool_is_visible, Command,
+    ToolbarTool, ViewMode, WorkspaceTab, TOOLBAR_GROUPS, VIEWPORT_TOOLS,
 };
 use crate::viewport::SupportSelection;
 use crate::{branding, custom_printer, custom_resin, engine, icons, layout, theme, viewport};
@@ -295,6 +295,7 @@ pub struct LumisliceApp {
     show_about: bool,
     show_command_palette: bool,
     command_palette_query: String,
+    command_palette_selected: usize,
     show_shortcuts: bool,
     busy: Option<Operation>,
     slice_progress: Option<(u32, u32)>,
@@ -604,6 +605,7 @@ impl LumisliceApp {
             show_about: false,
             show_command_palette: false,
             command_palette_query: String::new(),
+            command_palette_selected: 0,
             show_shortcuts: false,
             busy: None,
             slice_progress: None,
@@ -1614,6 +1616,7 @@ impl LumisliceApp {
             Command::OpenPalette => {
                 self.show_command_palette = true;
                 self.command_palette_query.clear();
+                self.command_palette_selected = 0;
                 ctx.memory_mut(|memory| {
                     memory.request_focus(egui::Id::unique("command-palette-search"))
                 });
@@ -3408,19 +3411,49 @@ impl LumisliceApp {
         if self.workspace_tab != WorkspaceTab::Prepare {
             return;
         }
-        layout::models().show(ui, |ui| {
-            ui.label(
-                RichText::new(self.t(Text::Models))
-                    .size(14.0)
-                    .color(theme::TEXT)
-                    .strong(),
-            );
+        let mut panel_open = self.panels.models_open;
+        let mut toggle_panel = false;
+        layout::models(ui, &mut panel_open, |ui, expanded| {
+            if !expanded {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(4.0);
+                    let response =
+                        theme::secondary_button(ui, "", true, Some(egui::vec2(24.0, 24.0)))
+                            .on_hover_text(self.t(Text::ShowModelsPanel));
+                    icons::chevron(ui.painter(), response.rect, theme::TEXT, true);
+                    if response.clicked() {
+                        toggle_panel = true;
+                    }
+                });
+                return;
+            }
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(self.t(Text::Models))
+                        .size(14.0)
+                        .color(theme::TEXT)
+                        .strong(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let response =
+                        theme::secondary_button(ui, "", true, Some(egui::vec2(24.0, 24.0)))
+                            .on_hover_text(self.t(Text::HideModelsPanel));
+                    icons::chevron(ui.painter(), response.rect, theme::TEXT, false);
+                    if response.clicked() {
+                        toggle_panel = true;
+                    }
+                });
+            });
             ui.separator();
             egui::ScrollArea::vertical()
                 .id_salt("models-sidebar-scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| self.scene_controls(ui));
         });
+        if toggle_panel {
+            panel_open = !panel_open;
+        }
+        self.panels.models_open = panel_open;
     }
 
     fn controls(&mut self, ui: &mut egui::Ui) {
@@ -8127,43 +8160,79 @@ impl LumisliceApp {
         let mut open = self.show_command_palette;
         let mut selected = None;
         let mut matching = Vec::new();
+        let mut navigated = false;
         egui::Window::new(self.t(Text::CommandPalette))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 120.0))
             .show(ctx, |ui| {
+                let (direction, execute) = ui.input_mut(|input| {
+                    let direction =
+                        if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                            Some(false)
+                        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                            Some(true)
+                        } else {
+                            None
+                        };
+                    let execute = input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                    (direction, execute)
+                });
                 ui.set_min_width(440.0);
                 let palette_hint = self.t(Text::CommandPaletteHint);
-                ui.add(
+                let search = ui.add(
                     egui::TextEdit::singleline(&mut self.command_palette_query)
                         .id(egui::Id::unique("command-palette-search"))
                         .hint_text(palette_hint)
                         .desired_width(ui.available_width()),
                 );
+                if !search.has_focus() {
+                    search.request_focus();
+                }
+                if search.changed() {
+                    self.command_palette_selected = 0;
+                }
                 let query = self.command_palette_query.trim().to_lowercase();
                 matching = Command::INVENTORY
                     .iter()
                     .copied()
                     .filter(|command| {
-                        query.is_empty()
-                            || self.t(command.label()).to_lowercase().contains(&query)
-                            || self.t(command.hint()).to_lowercase().contains(&query)
+                        palette_query_matches(
+                            &query,
+                            &self.command_label(*command),
+                            self.t(command.hint()),
+                        )
                     })
                     .collect();
+                if let Some(reverse) = direction {
+                    self.command_palette_selected =
+                        palette_selection(self.command_palette_selected, matching.len(), reverse);
+                    navigated = true;
+                } else {
+                    self.command_palette_selected = self
+                        .command_palette_selected
+                        .min(matching.len().saturating_sub(1));
+                }
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .max_height(420.0)
                     .show(ui, |ui| {
-                        for command in matching.iter().copied() {
+                        for (index, command) in matching.iter().copied().enumerate() {
                             let label = self.command_label(command);
                             let response = ui
                                 .add_enabled(
                                     self.command_enabled(command),
-                                    egui::Button::new(label)
-                                        .shortcut_text(command.shortcut_display()),
+                                    egui::Button::selectable(
+                                        index == self.command_palette_selected,
+                                        label,
+                                    )
+                                    .shortcut_text(command.shortcut_display()),
                                 )
                                 .on_hover_text(self.command_hint(command, command.hint()));
+                            if navigated && index == self.command_palette_selected {
+                                response.scroll_to_me(None);
+                            }
                             if response.clicked() {
                                 selected = Some(command);
                             }
@@ -8172,8 +8241,8 @@ impl LumisliceApp {
                 if matching.is_empty() {
                     ui.label(RichText::new(self.t(Text::NoMatchingCommands)).color(theme::MUTED));
                 }
-                if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-                    if let Some(command) = matching.iter().copied().next() {
+                if execute {
+                    if let Some(command) = matching.get(self.command_palette_selected).copied() {
                         selected = Some(command);
                     }
                 }
@@ -8184,6 +8253,7 @@ impl LumisliceApp {
         self.show_command_palette = open;
         if let Some(command) = selected {
             self.show_command_palette = false;
+            self.command_palette_selected = 0;
             self.execute_command(command, ctx);
         }
     }
@@ -8315,8 +8385,8 @@ impl eframe::App for LumisliceApp {
                 ui.label(RichText::new(&self.status).color(color));
                 if self.agent_ipc.as_ref().is_some_and(|ipc| ipc.is_active()) {
                     ui.separator();
-                    ui.label(RichText::new("Agent active").color(theme::ACCENT));
-                    if ui.button("Disconnect agent").clicked() {
+                    ui.label(RichText::new(self.t(Text::AgentActive)).color(theme::ACCENT));
+                    if ui.button(self.t(Text::DisconnectAgent)).clicked() {
                         if let Some(ipc) = &self.agent_ipc {
                             ipc.disconnect();
                         }

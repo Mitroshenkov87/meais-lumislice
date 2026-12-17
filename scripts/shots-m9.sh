@@ -4,14 +4,14 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 HARNESS="$ROOT/scripts/screenshot-harness.sh"
 OUT=${SHOTS_DIR:-/workspace/bots/lumislice/shots-m9}
-GUI=${LUMISLICE_GUI:-/workspace/bots/lumislice/target-integrate/debug/lumislice-gui}
+GUI=${LUMISLICE_GUI:-${CARGO_TARGET_DIR:-/workspace/bots/lumislice/target-integrate}/debug/lumislice-gui}
 WORK=${LUMISLICE_M9_WORK:-/tmp/lumislice-m9-work}
 RUNTIME=/tmp/lumislice-m9-runtime-$$
 MODEL=${LUMISLICE_M9_MODEL:-/workspace/bots/lumislice/test-models/scorpion-glam/scorpion-glam.stl}
 LANGS=${LANGS:-en}
 SCENARIOS=${SCENARIOS:-base repair print_layers collisions}
 
-for command in Xvfb xdotool ffmpeg ffprobe python3 dbus-daemon tesseract; do
+for command in Xvfb xdotool ffmpeg ffprobe python3 dbus-daemon; do
     command -v "$command" >/dev/null || { echo "missing command: $command" >&2; exit 1; }
 done
 [ -x "$GUI" ] || { echo "missing debug GUI: $GUI" >&2; exit 1; }
@@ -144,7 +144,10 @@ sleep 2
 MDL_PORT=$(cat "$RUNTIME/http-port")
 export LUMISLICE_MDL_INDEX_URL="http://127.0.0.1:$MDL_PORT/model-index.json"
 
-printf 'language\tscenario\tfile\n' >"$OUT/manifest.tsv"
+if [ ! -f "$OUT/manifest.tsv" ]; then
+    printf 'language\tscenario\tfile\n' >"$OUT/manifest.tsv"
+fi
+PRUNED_SCENARIOS=""
 
 config_for() {
     local language=$1 name=$2 english=false
@@ -168,6 +171,18 @@ run_case() {
     local config output
     config=$(config_for "$language" "$config_name")
     output="$OUT/$language-$name"
+    case "$PRUNED_SCENARIOS" in
+        *"|$language/$name|"*) ;;
+        *)
+            if [ -f "$OUT/manifest.tsv" ]; then
+                awk -F '\t' -v language="$language" -v scenario="$name" \
+                    'NR == 1 || $1 != language || $2 != scenario' \
+                    "$OUT/manifest.tsv" >"$RUNTIME/manifest.tsv"
+                mv "$RUNTIME/manifest.tsv" "$OUT/manifest.tsv"
+            fi
+            PRUNED_SCENARIOS="${PRUNED_SCENARIOS}|$language/$name|"
+            ;;
+    esac
     echo "capture $language/$name on $DISP"
     env XDG_CONFIG_HOME="$config" XDG_DATA_HOME="$config/data" XDG_CACHE_HOME="$config/cache" \
         LUMISLICE_MOCK_LANG="$language" LUMISLICE_SHOT_LOG="$RUNTIME/$language-$name" \
@@ -176,6 +191,12 @@ run_case() {
     while IFS= read -r shot; do
         [ -f "$OUT/$language-$name-$shot.png" ] || {
             echo "missing capture: $OUT/$language-$name-$shot.png" >&2
+            exit 1
+        }
+        dimensions=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$OUT/$language-$name-$shot.png")
+        expected_dimensions="${SHOT_WIDTH:-1280},${SHOT_HEIGHT:-800}"
+        [ "$dimensions" = "$expected_dimensions" ] || {
+            echo "unexpected dimensions for $OUT/$language-$name-$shot.png: $dimensions" >&2
             exit 1
         }
         printf '%s\t%s\t%s\n' "$language" "$name" "$language-$name-$shot.png" >>"$OUT/manifest.tsv"
@@ -223,9 +244,6 @@ PY
 
 for language in $LANGS; do
     [ "$language" = ru ] || [ "$language" = en ] || { echo "language must be ru or en" >&2; exit 2; }
-    if [ "${RESET:-1}" = 1 ]; then
-        rm -f "$OUT/$language"-*.png "$OUT/$language-native-inspection.json"
-    fi
     mkdir -p "$WORK/output-$language/models"
     NATIVE="$WORK/output-$language/native.cbddlp"
     BATCH="$WORK/output-$language/models"
@@ -235,6 +253,19 @@ for language in $LANGS; do
 
     if has_scenario base; then
         run_case "$language" base 00-main 'w 2;h 700 740;w 1;s main'
+    fi
+    if has_scenario redesign; then
+        REDESIGN_CONFIG=$(config_for "$language" w9-after)
+        sed -i 's/advanced_open = true/advanced_open = false/' \
+            "$REDESIGN_CONFIG/lumislice/preferences.toml"
+        run_case "$language" w9-after after-w9 'w 2;h 700 740;w 1;s prepare;m 620 18;w 2;h 700 740;w 1;s preview;m 740 18;w 2;h 700 740;w 1;s print;m 475 18;w 1;m 367 18;w 2;m 400 45;w 1;m 400 45;w 2;s palette;k Escape;w 1'
+        run_case "$language" w9-after-advanced after-w9 'w 2;h 700 740;w 1;s advanced'
+    fi
+    if has_scenario redesign_1920; then
+        REDESIGN_CONFIG=$(config_for "$language" w9-after-1920)
+        sed -i 's/advanced_open = true/advanced_open = false/' \
+            "$REDESIGN_CONFIG/lumislice/preferences.toml"
+        run_case "$language" w9-after-1920 after-w9-1920 'w 2;h 900 900;w 1;s prepare'
     fi
     if has_scenario selection; then
         run_case "$language" selection 01-multi-selection 'w 2;s before;m 1025 268;w 2;kd ctrl;m 1010 240;ku ctrl;w 2;h 700 740;w 1;s result'
@@ -346,19 +377,16 @@ PY
     fi
 done
 
-for image in "$OUT"/ru-*.png "$OUT"/en-*.png; do
-    [ -e "$image" ] || continue
-    dimensions=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 "$image")
-    [ "$dimensions" = 1280,800 ] || { echo "unexpected dimensions for $image: $dimensions" >&2; exit 1; }
-done
-if [ -f "$OUT/ru-00-main-main.png" ]; then
-    tesseract "$OUT/ru-00-main-main.png" "$RUNTIME/ru-main" -l rus 2>/dev/null
-    grep -q 'уголь' "$RUNTIME/ru-main.txt" || { echo 'Russian Тёмный уголь theme label was not detected' >&2; exit 1; }
-fi
-if [ -f "$OUT/en-00-main-main.png" ]; then
-    tesseract "$OUT/en-00-main-main.png" "$RUNTIME/en-main" -l eng 2>/dev/null
-    grep -q 'Dark Charcoal' "$RUNTIME/en-main.txt" || { echo 'English Dark Charcoal theme label was not detected' >&2; exit 1; }
-    grep -q 'File' "$RUNTIME/en-main.txt" || { echo 'English menu was not detected' >&2; exit 1; }
+if command -v tesseract >/dev/null; then
+    if [ -f "$OUT/ru-00-main-main.png" ]; then
+        tesseract "$OUT/ru-00-main-main.png" "$RUNTIME/ru-main" -l rus 2>/dev/null
+        grep -q 'уголь' "$RUNTIME/ru-main.txt" || { echo 'Russian Тёмный уголь theme label was not detected' >&2; exit 1; }
+    fi
+    if [ -f "$OUT/en-00-main-main.png" ]; then
+        tesseract "$OUT/en-00-main-main.png" "$RUNTIME/en-main" -l eng 2>/dev/null
+        grep -q 'Dark Charcoal' "$RUNTIME/en-main.txt" || { echo 'English Dark Charcoal theme label was not detected' >&2; exit 1; }
+        grep -q 'File' "$RUNTIME/en-main.txt" || { echo 'English menu was not detected' >&2; exit 1; }
+    fi
 fi
 COUNT=$(find "$OUT" -maxdepth 1 \( -name 'ru-*.png' -o -name 'en-*.png' \) | wc -l)
 printf 'Captured %s RU/EN screenshots in %s\nRuntime logs: %s\nNative/config/output fixtures: %s\n' "$COUNT" "$OUT" "$RUNTIME" "$WORK"

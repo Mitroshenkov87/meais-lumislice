@@ -92,6 +92,7 @@ struct LegacyUiPreferences {
     auto_orient_on_import: Option<bool>,
     english: Option<bool>,
     right_open: Option<bool>,
+    models_open: Option<bool>,
     advanced_open: Option<bool>,
     exact_values_open: Option<bool>,
 }
@@ -111,6 +112,7 @@ pub fn load_preferences(config_dir: &Path) -> Preferences {
                     },
                     panels: crate::layout::EditorPanels {
                         right_open: legacy.right_open.unwrap_or(true),
+                        models_open: legacy.models_open.unwrap_or(true),
                         advanced_open: legacy.advanced_open.unwrap_or(false),
                         exact_values_open: legacy.exact_values_open.unwrap_or(false),
                         sections: Default::default(),
@@ -225,13 +227,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join(PREFERENCES_FILE),
-            "auto_orient_on_import = false\nenglish = true\nright_open = false\nadvanced_open = true\nexact_values_open = true\n",
+            "auto_orient_on_import = false\nenglish = true\nright_open = false\nmodels_open = false\nadvanced_open = true\nexact_values_open = true\n",
         )
         .unwrap();
         let loaded = load_preferences(&dir);
         assert!(!loaded.auto_orient_on_import);
         assert_eq!(loaded.language, crate::i18n::Language::English);
         assert!(!loaded.panels.right_open);
+        assert!(!loaded.panels.models_open);
         assert!(loaded.panels.advanced_open);
         assert!(loaded.panels.exact_values_open);
         save_preferences(&dir, &loaded).unwrap();
@@ -272,6 +275,7 @@ mod tests {
             },
             panels: crate::layout::EditorPanels {
                 right_open: false,
+                models_open: false,
                 advanced_open: true,
                 exact_values_open: true,
                 sections: [

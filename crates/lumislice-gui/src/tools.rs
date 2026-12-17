@@ -245,6 +245,24 @@ impl Command {
     }
 }
 
+pub fn palette_query_matches(query: &str, label: &str, hint: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty()
+        || label.to_lowercase().contains(&query)
+        || hint.to_lowercase().contains(&query)
+}
+
+pub fn palette_selection(selected: usize, command_count: usize, reverse: bool) -> usize {
+    if command_count == 0 {
+        return 0;
+    }
+    if reverse {
+        selected.checked_sub(1).unwrap_or(command_count - 1)
+    } else {
+        (selected + 1) % command_count
+    }
+}
+
 pub fn command_for_key(
     key: egui::Key,
     mut modifiers: egui::Modifiers,
@@ -576,7 +594,36 @@ mod tests {
     }
 
     #[test]
-    fn tab_cycles_tool_panels_in_both_directions() {
+    fn palette_search_uses_displayed_labels_and_hints() {
+        assert!(palette_query_matches("", "Открыть проект", "Загрузить"));
+        assert!(palette_query_matches(
+            " z ",
+            "Вращение Z +90°",
+            "Повернуть выбранное"
+        ));
+        assert!(palette_query_matches(
+            "ЗАГРУЗИТЬ",
+            "Открыть проект",
+            "Загрузить сцену"
+        ));
+        assert!(!palette_query_matches(
+            "печать",
+            "Открыть проект",
+            "Загрузить сцену"
+        ));
+    }
+
+    #[test]
+    fn palette_arrow_selection_wraps_and_handles_empty_results() {
+        assert_eq!(palette_selection(0, 0, false), 0);
+        assert_eq!(palette_selection(0, 3, false), 1);
+        assert_eq!(palette_selection(2, 3, false), 0);
+        assert_eq!(palette_selection(0, 3, true), 2);
+        assert_eq!(palette_selection(2, 3, true), 1);
+    }
+
+    #[test]
+    fn tab_cycles_workspaces_in_both_directions() {
         assert_eq!(WorkspaceTab::Prepare.cycled(false), WorkspaceTab::Preview);
         assert_eq!(WorkspaceTab::Preview.cycled(false), WorkspaceTab::Print);
         assert_eq!(WorkspaceTab::Print.cycled(false), WorkspaceTab::Prepare);
