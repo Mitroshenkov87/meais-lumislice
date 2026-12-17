@@ -3,6 +3,7 @@ pub mod custom_printer;
 pub mod custom_resin;
 pub mod engine;
 pub mod headless;
+pub mod image_labels;
 pub mod labels;
 pub mod layer_analysis;
 pub mod layer_io;

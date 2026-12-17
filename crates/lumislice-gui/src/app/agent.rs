@@ -312,6 +312,73 @@ impl LumisliceApp {
                     json!({"model_id": id, "rotation_deg": rotation}),
                 ))
             }
+            "mesh.add_image_label" => {
+                let model_id = required_u64(&arguments, "model_id")?;
+                let path = arguments
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| self.agent_error("invalid_arguments", "path is required"))?;
+                let threshold = arguments
+                    .get("threshold")
+                    .map(|value| {
+                        value
+                            .as_u64()
+                            .and_then(|value| u8::try_from(value).ok())
+                            .ok_or_else(|| {
+                                self.agent_error(
+                                    "invalid_arguments",
+                                    "threshold must be from 0 to 255",
+                                )
+                            })
+                    })
+                    .transpose()?
+                    .unwrap_or(128);
+                let image = crate::image_labels::ImageLabelOptions::from_path(
+                    std::path::Path::new(path),
+                    [
+                        optional_f32(&arguments, "width_mm")?.unwrap_or(10.0),
+                        optional_f32(&arguments, "height_mm")?.unwrap_or(10.0),
+                    ],
+                    threshold,
+                    arguments
+                        .get("invert")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                )
+                .map_err(|error| self.agent_error("invalid_arguments", error))?;
+                let mut options = crate::labels::LabelOptions {
+                    text: String::new(),
+                    depth_mm: optional_f32(&arguments, "depth_mm")?.unwrap_or(0.6),
+                    offset_mm: arguments
+                        .get("offset_mm")
+                        .map(parse_vector2)
+                        .transpose()?
+                        .unwrap_or([0.0; 2]),
+                    rotation_deg: optional_f32(&arguments, "rotation_deg")?.unwrap_or(0.0),
+                    image: Some(image),
+                    ..crate::labels::LabelOptions::default()
+                };
+                if let Some(value) = arguments.get("mode") {
+                    options.mode = serde_json::from_value(value.clone()).map_err(|error| {
+                        self.agent_error("invalid_arguments", error.to_string())
+                    })?;
+                }
+                if let Some(value) = arguments.get("face") {
+                    options.face = serde_json::from_value(value.clone()).map_err(|error| {
+                        self.agent_error("invalid_arguments", error.to_string())
+                    })?;
+                }
+                let label_id = self
+                    .scene
+                    .add_label(model_id, options)
+                    .map_err(|error| self.agent_error("operation_failed", error))?;
+                self.invalidate_job();
+                self.agent_event("image_label_added", None);
+                Ok(agent_success(
+                    self.revision,
+                    json!({"model_id": model_id, "label_id": label_id}),
+                ))
+            }
             "scene.arrange" => {
                 let spacing = optional_f32(&arguments, "spacing_mm")?.unwrap_or(2.0);
                 let rotation_step = arguments
@@ -911,6 +978,22 @@ fn parse_vector(value: &Value) -> Result<[f32; 3], ControlError> {
             ControlError::new(0, "invalid_arguments", "Expected a three-element vector")
         })?;
     let mut result = [0.0; 3];
+    for (index, value) in values.iter().enumerate() {
+        result[index] = finite_f32(value.as_f64().ok_or_else(|| {
+            ControlError::new(0, "invalid_arguments", "Vector values must be numbers")
+        })?)?;
+    }
+    Ok(result)
+}
+
+fn parse_vector2(value: &Value) -> Result<[f32; 2], ControlError> {
+    let values = value
+        .as_array()
+        .filter(|values| values.len() == 2)
+        .ok_or_else(|| {
+            ControlError::new(0, "invalid_arguments", "Expected a two-element vector")
+        })?;
+    let mut result = [0.0; 2];
     for (index, value) in values.iter().enumerate() {
         result[index] = finite_f32(value.as_f64().ok_or_else(|| {
             ControlError::new(0, "invalid_arguments", "Vector values must be numbers")

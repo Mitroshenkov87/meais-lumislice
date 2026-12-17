@@ -235,6 +235,10 @@ pub struct LumisliceApp {
     scene: Scene,
     geometry: crate::geometry::GeometryState,
     label_draft: LabelOptions,
+    image_label_path: Option<PathBuf>,
+    image_label_size: [f32; 2],
+    image_label_threshold: u8,
+    image_label_invert: bool,
     slice_scope: SliceScope,
     transform_edit_active: bool,
     transform_mode: viewport::GizmoMode,
@@ -585,6 +589,10 @@ impl LumisliceApp {
             scene: Scene::with_support_profile(preferences.support_parameters),
             geometry: crate::geometry::GeometryState::default(),
             label_draft: LabelOptions::default(),
+            image_label_path: None,
+            image_label_size: [10.0, 10.0],
+            image_label_threshold: 128,
+            image_label_invert: false,
             slice_scope: if preferences.slice_active_only {
                 SliceScope::Active
             } else {
@@ -1560,6 +1568,43 @@ impl LumisliceApp {
         self.orbit.zoom = (scene_size * 2.1 / (selection_size * 2.5)).clamp(0.35, 4.0);
     }
 
+    fn apply_image_label(&mut self, choose_file: bool) {
+        let Some(model_id) = self.scene.selected() else {
+            self.set_error(self.t(Text::NoModel).into());
+            return;
+        };
+        if choose_file || self.image_label_path.is_none() {
+            self.image_label_path = rfd::FileDialog::new()
+                .add_filter(self.t(Text::ImageFiles), &["png", "svg"])
+                .pick_file();
+        }
+        let Some(path) = self.image_label_path.clone() else {
+            return;
+        };
+        let image = match crate::image_labels::ImageLabelOptions::from_path(
+            &path,
+            self.image_label_size,
+            self.image_label_threshold,
+            self.image_label_invert,
+        ) {
+            Ok(image) => image,
+            Err(error) => {
+                self.set_error(error);
+                return;
+            }
+        };
+        let mut options = self.label_draft.clone();
+        options.image = Some(image);
+        match self.scene.add_label(model_id, options) {
+            Ok(_) => {
+                self.invalidate_job();
+                self.status = self.t(Text::LabelAdded).to_owned();
+                self.status_is_error = false;
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
     fn auto_arrange(&mut self) {
         let plate = self.machine_profile().display_mm;
         match self.scene.auto_arrange_with_options(
@@ -1609,6 +1654,7 @@ impl LumisliceApp {
             | Command::AutoOrient
             | Command::Rotate90(_)
             | Command::FitToPlate
+            | Command::ImageLabel
             | Command::Hollow
             | Command::Supports => idle && has_active,
             Command::ManualSupports => idle && (has_active || self.manual_supports),
@@ -1678,6 +1724,7 @@ impl LumisliceApp {
             Command::Rotate90(axis) => self.rotate_selected_90(axis),
             Command::FitToPlate => self.fit_selected_to_plate(),
             Command::AutoArrange => self.auto_arrange(),
+            Command::ImageLabel => self.apply_image_label(true),
             Command::Hollow => self.start_mesh_operation(Operation::Hollow, ctx),
             Command::Supports => self.start_support_generation(ctx),
             Command::ManualSupports => {
@@ -4514,7 +4561,13 @@ impl LumisliceApp {
         let existing: Vec<_> = model
             .labels
             .iter()
-            .map(|label| (label.id, label.options.text.clone(), label.options.mode))
+            .map(|label| {
+                (
+                    label.id,
+                    label.display_name().to_owned(),
+                    label.options.mode,
+                )
+            })
             .collect();
         let mut remove_label = None;
         for (id, text, mode) in existing {
@@ -4542,6 +4595,7 @@ impl LumisliceApp {
         ui.label(RichText::new(self.t(Text::TextLabelsHint)).color(theme::MUTED));
         let enabled = self.busy.is_none();
         let mut apply = false;
+        let mut apply_image = false;
         ui.add_enabled_ui(enabled, |ui| {
             ui.label(self.t(Text::LabelText));
             ui.add(
@@ -4646,6 +4700,63 @@ impl LumisliceApp {
             {
                 apply = true;
             }
+            ui.separator();
+            if theme::secondary_button(
+                ui,
+                self.t(Text::ChooseImage),
+                true,
+                Some(egui::vec2(ui.available_width(), 26.0)),
+            )
+            .clicked()
+            {
+                self.image_label_path = rfd::FileDialog::new()
+                    .add_filter(self.t(Text::ImageFiles), &["png", "svg"])
+                    .pick_file();
+            }
+            if let Some(path) = &self.image_label_path {
+                ui.label(
+                    RichText::new(path.display().to_string())
+                        .color(theme::MUTED)
+                        .small(),
+                );
+            }
+            layout::property_grid(ui, "image-label-properties", |ui| {
+                ui.label(self.t(Text::ImageSize));
+                layout::property_cell(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (axis, label) in ["W", "H"].into_iter().enumerate() {
+                            ui.add(
+                                egui::DragValue::new(&mut self.image_label_size[axis])
+                                    .prefix(format!("{label} "))
+                                    .range(0.1..=500.0)
+                                    .speed(0.1),
+                            );
+                        }
+                    });
+                });
+                ui.end_row();
+                ui.label(self.t(Text::ImageThreshold));
+                layout::property_value(
+                    ui,
+                    egui::Slider::new(&mut self.image_label_threshold, 1..=255),
+                );
+                ui.end_row();
+                ui.label(self.t(Text::Invert));
+                layout::property_cell(ui, |ui| {
+                    ui.checkbox(&mut self.image_label_invert, "");
+                });
+                ui.end_row();
+            });
+            if theme::primary_button(
+                ui,
+                self.t(Text::ApplyImage),
+                self.image_label_path.is_some(),
+                Some(egui::vec2(ui.available_width(), 26.0)),
+            )
+            .clicked()
+            {
+                apply_image = true;
+            }
         });
         if apply {
             match self.scene.add_label(model_id, self.label_draft.clone()) {
@@ -4657,6 +4768,9 @@ impl LumisliceApp {
                 }
                 Err(error) => self.set_error(error),
             }
+        }
+        if apply_image {
+            self.apply_image_label(false);
         }
         if let Some(label_id) = remove_label {
             match self.scene.remove_label(model_id, label_id) {

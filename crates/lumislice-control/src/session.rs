@@ -1452,6 +1452,27 @@ impl HeadlessSession {
                 let bytes = engine::export_prepared_model(&mesh, &args.path)?;
                 Ok((json!({"path": args.path, "bytes": bytes}), false))
             }
+            "mesh.add_image_label" => {
+                let args: ImageLabelArgs = parse(arguments)?;
+                let image = lumislice_workflow::image_labels::ImageLabelOptions::from_path(
+                    &args.path,
+                    [args.width_mm.unwrap_or(10.0), args.height_mm.unwrap_or(10.0)],
+                    args.threshold.unwrap_or(128),
+                    args.invert.unwrap_or(false),
+                )?;
+                let options = lumislice_workflow::labels::LabelOptions {
+                    text: String::new(),
+                    depth_mm: args.depth_mm.unwrap_or(0.6),
+                    mode: args.mode.unwrap_or(lumislice_workflow::labels::LabelMode::Emboss),
+                    face: args.face.unwrap_or(lumislice_workflow::labels::LabelFace::Top),
+                    offset_mm: args.offset_mm.unwrap_or([0.0; 2]),
+                    rotation_deg: args.rotation_deg.unwrap_or(0.0),
+                    image: Some(image),
+                    ..lumislice_workflow::labels::LabelOptions::default()
+                };
+                let label_id = self.scene.add_label(args.model_id, options)?;
+                Ok((json!({"model_id": args.model_id, "label_id": label_id}), true))
+            }
             "scene.arrange" => {
                 let args: ArrangeArgs = parse(arguments)?;
                 self.scene.auto_arrange_with_options(
@@ -2801,6 +2822,22 @@ struct ArrangeArgs {
     spacing_mm: Option<f32>,
     rotation_step_degrees: Option<u32>,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageLabelArgs {
+    model_id: ModelId,
+    path: PathBuf,
+    width_mm: Option<f32>,
+    height_mm: Option<f32>,
+    depth_mm: Option<f32>,
+    mode: Option<lumislice_workflow::labels::LabelMode>,
+    face: Option<lumislice_workflow::labels::LabelFace>,
+    offset_mm: Option<[f32; 2]>,
+    rotation_deg: Option<f32>,
+    threshold: Option<u8>,
+    invert: Option<bool>,
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SettingsArgs {
@@ -3224,6 +3261,37 @@ mod tests {
             "small-import",
         );
         (session, imported.result["model_id"].as_u64().unwrap())
+    }
+
+    #[test]
+    fn image_label_control_applies_persistent_undoable_geometry() {
+        let (mut session, model_id) = small_session();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("label.svg");
+        std::fs::write(
+            &path,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><path d="M0 0h4v4H0z"/></svg>"#,
+        )
+        .unwrap();
+        let original = session.scene.model(model_id).unwrap().mesh.tris.clone();
+        let result = execute(
+            &mut session,
+            "mesh.add_image_label",
+            json!({"model_id": model_id, "path": path, "width_mm": 4.0, "height_mm": 4.0, "depth_mm": 0.4, "mode": "emboss", "face": "top"}),
+            "image-label",
+        );
+        assert_eq!(result.result["label_id"], 1);
+        let model = session.scene.model(model_id).unwrap();
+        assert_ne!(model.mesh.tris, original);
+        assert_eq!(model.labels[0].display_name(), "label.svg");
+        assert!(model.labels[0].options.image.is_some());
+        execute(&mut session, "project.undo", json!({}), "image-label-undo");
+        assert_eq!(session.scene.model(model_id).unwrap().mesh.tris, original);
+        execute(&mut session, "project.redo", json!({}), "image-label-redo");
+        assert!(session.scene.model(model_id).unwrap().labels[0]
+            .options
+            .image
+            .is_some());
     }
 
     #[test]

@@ -297,6 +297,15 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         false,
     );
     add(
+        "mesh.add_image_label",
+        "Add image label",
+        "Emboss or engrave a thresholded PNG/SVG image on an axis-aligned model face.",
+        json!({"model_id": integer(), "path": string(), "width_mm": number(), "height_mm": number(), "depth_mm": number(), "mode": {"type": "string", "enum": ["emboss", "engrave"]}, "face": {"type": "string", "enum": ["top", "bottom", "front", "back", "left", "right"]}, "offset_mm": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "rotation_deg": number(), "threshold": integer(), "invert": boolean()}),
+        vec!["model_id", "path"],
+        false,
+        false,
+    );
+    add(
         "mesh.repair",
         "Repair mesh",
         "Repair topology on a supervised worker.",
@@ -986,6 +995,7 @@ pub fn gui_tool_specs() -> Vec<ToolSpec> {
                     | "model.auto_orient"
                     | "model.fit_to_plate"
                     | "scene.arrange"
+                    | "mesh.add_image_label"
                     | "scene.bounds"
                     | "supports.clear"
                     | "job.slice"
