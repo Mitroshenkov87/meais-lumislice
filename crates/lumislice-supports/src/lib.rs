@@ -2,6 +2,7 @@ use lumislice_core::{Error, Result};
 use lumislice_mesh_ops::{check_manifold, from_manifold, to_manifold};
 use lumislice_slice::{Mesh, Tri};
 use manifold_rust::{csg_tree::CsgNode, linalg::Vec3, manifold::Manifold, types::OpType};
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
@@ -17,7 +18,10 @@ pub use advanced::{
 };
 pub use authoring::{contacts_in_contour, mirrored_positions, resample_stroke, SymmetryAxis};
 pub use estimate::{estimate_supports, estimate_supports_for_faces, SupportEstimate};
-pub use islands::{detect_layer_islands, LayerIsland};
+pub use islands::{
+    detect_layer_islands, detect_layer_islands_with_control, LayerIsland,
+    SUPPORT_GENERATION_CANCELLED,
+};
 
 const PROFILE_DATA: &str = include_str!("../../lumislice-core/data/supports/profiles.toml");
 
@@ -233,7 +237,7 @@ pub fn detect_overhangs(mesh: &Mesh, overhang_angle_degrees: f32) -> Vec<Contact
     let threshold = -overhang_angle_degrees.to_radians().cos();
     let platform_z = mesh.bounds().0[2] + 0.05;
     mesh.tris
-        .iter()
+        .par_iter()
         .filter_map(|triangle| {
             let normal = triangle_normal(triangle)?;
             if normal[2] >= threshold || triangle_centroid(triangle)[2] <= platform_z {
@@ -290,7 +294,7 @@ fn connected_overhang_patches(
     let platform_z = mesh.bounds().0[2] + 0.05;
     let qualifying: Vec<bool> = mesh
         .tris
-        .iter()
+        .par_iter()
         .enumerate()
         .map(|(index, triangle)| {
             !excluded.contains(&index)
@@ -486,8 +490,8 @@ pub fn auto_support_points_with_profile(
         Vec::new()
     } else {
         patches
-            .iter()
-            .flat_map(|patch| sample_patch_xy(mesh, patch, spacing))
+            .par_iter()
+            .flat_map_iter(|patch| sample_patch_xy(mesh, patch, spacing).into_iter())
             .collect()
     };
     contacts.sort_by(|left, right| {
@@ -499,10 +503,13 @@ pub fn auto_support_points_with_profile(
     let mut selected = select_spaced(islands, contacts, spacing);
     let index = VerticalTriangleIndex::new(mesh);
     let build_plate_z = mesh.bounds().0[2];
-    selected.retain(|contact| {
-        contact.kind == ContactKind::Island
-            || index.column_is_clear(mesh, build_plate_z, contact.position)
-    });
+    selected = selected
+        .into_par_iter()
+        .filter(|contact| {
+            contact.kind == ContactKind::Island
+                || index.column_is_clear(mesh, build_plate_z, contact.position)
+        })
+        .collect();
     Ok(selected)
 }
 
@@ -512,9 +519,40 @@ pub fn auto_support_points_with_profile_and_machine(
     machine: &lumislice_core::MachineProfile,
     layer_height_mm: f32,
 ) -> Result<Vec<ContactPoint>> {
+    auto_support_points_with_profile_and_machine_control(
+        mesh,
+        profile,
+        machine,
+        layer_height_mm,
+        |_, _| {},
+        || false,
+    )
+}
+
+pub fn auto_support_points_with_profile_and_machine_control(
+    mesh: &Mesh,
+    profile: SupportProfile,
+    machine: &lumislice_core::MachineProfile,
+    layer_height_mm: f32,
+    progress: impl Fn(u32, u32) + Sync,
+    cancelled: impl Fn() -> bool + Sync,
+) -> Result<Vec<ContactPoint>> {
     profile.validate()?;
+    if cancelled() {
+        return Err(Error::Invalid(SUPPORT_GENERATION_CANCELLED.into()));
+    }
     let existing = auto_support_points_with_profile(mesh, profile, layer_height_mm)?;
-    let layer_islands = detect_layer_islands(mesh, machine, layer_height_mm, 1)?;
+    let layer_islands = detect_layer_islands_with_control(
+        mesh,
+        machine,
+        layer_height_mm,
+        1,
+        progress,
+        &cancelled,
+    )?;
+    if cancelled() {
+        return Err(Error::Invalid(SUPPORT_GENERATION_CANCELLED.into()));
+    }
     let density_scale = if profile.density_percent <= 0.0 {
         f32::INFINITY
     } else {
@@ -807,10 +845,7 @@ fn add_support_points_impl(
             .total_cmp(&points[right].position[0])
             .then(left.cmp(&right))
     });
-    let workers = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .clamp(1, 16)
-        .min(points.len());
+    let workers = 16.min(points.len());
     let chunk = points.len().div_ceil(workers);
     let profiles = &profiles;
     let profile_of_point = &profile_of_point;
@@ -855,7 +890,23 @@ fn add_support_points_impl(
     check_manifold(&supports, "support union")?;
     let result = mesh.union(&supports);
     check_manifold(&result, "support union")?;
-    from_manifold(&result, "support union")
+    let mut mesh = from_manifold(&result, "support union")?;
+    canonicalize_mesh(&mut mesh);
+    Ok(mesh)
+}
+
+fn canonicalize_mesh(mesh: &mut Mesh) {
+    mesh.tris.sort_by(|left, right| {
+        for (left_vertex, right_vertex) in left.iter().zip(right) {
+            for axis in 0..3 {
+                let ordering = left_vertex[axis].total_cmp(&right_vertex[axis]);
+                if ordering != std::cmp::Ordering::Equal {
+                    return ordering;
+                }
+            }
+        }
+        std::cmp::Ordering::Equal
+    });
 }
 
 pub fn add_supports(mesh: &Mesh, level: SupportLevel) -> Result<Mesh> {
@@ -899,7 +950,7 @@ fn connected_components(mesh: &Mesh) -> Vec<Component> {
         members[component].push(index);
     }
     members
-        .iter()
+        .par_iter()
         .map(|indices| component_from(mesh, indices))
         .collect()
 }
@@ -1526,6 +1577,37 @@ mod tests {
                 .len()
                 < baseline.len()
         );
+    }
+
+    #[test]
+    fn automatic_contacts_are_identical_across_thread_counts() {
+        let mesh = noisy_mesh(19, 24);
+        let detect = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| auto_support_points(&mesh, SupportLevel::Medium, 0.05).unwrap())
+        };
+        assert_eq!(detect(1), detect(4));
+    }
+
+    #[test]
+    fn support_geometry_is_identical_across_thread_counts() {
+        let mesh = cube(4.0, 0.0);
+        let points = [
+            SupportPoint::new([5.0, 5.0, 6.0], SupportLevel::Medium),
+            SupportPoint::new([8.0, 2.0, 4.0], SupportLevel::Light),
+            SupportPoint::new([-2.0, 1.0, 5.0], SupportLevel::Heavy),
+        ];
+        let generate = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| add_support_points(&mesh, &points).unwrap())
+        };
+        assert_eq!(generate(1).tris, generate(4).tris);
     }
 
     #[test]

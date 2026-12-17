@@ -86,11 +86,33 @@ pub fn automatic_supports_with_regions(
     machine: &MachineProfile,
     layer_height_mm: f32,
 ) -> Result<Vec<RegionalContact>, String> {
-    let global = crate::engine::automatic_supports_with_profile_and_machine(
+    automatic_supports_with_regions_control(
+        mesh,
+        regions,
+        profile,
+        machine,
+        layer_height_mm,
+        |_, _| {},
+        || false,
+    )
+}
+
+pub fn automatic_supports_with_regions_control(
+    mesh: &Mesh,
+    regions: &[SupportRegion],
+    profile: SupportProfile,
+    machine: &MachineProfile,
+    layer_height_mm: f32,
+    progress: impl Fn(u32, u32) + Sync,
+    cancelled: impl Fn() -> bool + Sync,
+) -> Result<Vec<RegionalContact>, String> {
+    let global = crate::engine::automatic_supports_with_profile_and_machine_control(
         mesh,
         profile,
         machine,
         layer_height_mm,
+        &progress,
+        &cancelled,
     )?;
     let blocker_triangles: Vec<_> = regions
         .iter()
@@ -130,11 +152,13 @@ pub fn automatic_supports_with_regions(
                 .filter_map(|index| mesh.tris.get(*index as usize).copied())
                 .collect(),
         };
-        let enforced = crate::engine::automatic_supports_with_profile_and_machine(
+        let enforced = crate::engine::automatic_supports_with_profile_and_machine_control(
             &regional_mesh,
             region.profile,
             machine,
             layer_height_mm,
+            &progress,
+            &cancelled,
         )?;
         for contact in enforced {
             if let Some(existing) = contacts.iter_mut().find(|existing| {

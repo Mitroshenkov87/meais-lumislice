@@ -27,6 +27,7 @@ use lumislice_slice::Mesh;
 use lumislice_supports::{SupportLevel, SupportProfile, SupportStructure};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -122,6 +123,10 @@ enum WorkerResult {
         id: ModelId,
         contacts: Vec<crate::support_regions::RegionalContact>,
         level: SupportLevel,
+    },
+    SupportProgress {
+        completed: u32,
+        total: u32,
     },
     SliceProgress {
         platform_id: PlatformId,
@@ -363,6 +368,7 @@ pub struct LumisliceApp {
     shortcut_error: Option<String>,
     busy: Option<Operation>,
     slice_progress: Option<(u32, u32)>,
+    support_cancel: Option<Arc<AtomicBool>>,
     worker_rx: Option<Receiver<WorkerResult>>,
     status: String,
     status_is_error: bool,
@@ -733,6 +739,7 @@ impl LumisliceApp {
             shortcut_error: None,
             busy: None,
             slice_progress: None,
+            support_cancel: None,
             worker_rx: None,
             status: Text::Ready.get(language).to_owned(),
             status_is_error: false,
@@ -2379,16 +2386,33 @@ impl LumisliceApp {
         let layer_height = self.print_profile.settings().layer_height_mm;
         let machine = self.machine_profile();
         let (sender, receiver) = std::sync::mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result =
-                run_support_generation(id, mesh, regions, level, profile, machine, layer_height);
+            let progress_sender = sender.clone();
+            let progress_ctx = ctx.clone();
+            let result = run_support_generation_with_control(
+                id,
+                mesh,
+                regions,
+                level,
+                profile,
+                machine,
+                layer_height,
+                move |completed, total| {
+                    let _ = progress_sender.send(WorkerResult::SupportProgress { completed, total });
+                    progress_ctx.request_repaint();
+                },
+                move || worker_cancel.load(Ordering::Relaxed),
+            );
             let _ = sender.send(result);
             ctx.request_repaint();
         });
         self.worker_rx = Some(receiver);
+        self.support_cancel = Some(cancel);
         self.busy = Some(Operation::Supports);
-        self.slice_progress = None;
+        self.slice_progress = Some((0, 0));
         self.status = self.t(Text::Working).to_owned();
         self.status_is_error = false;
     }
@@ -2860,6 +2884,12 @@ impl LumisliceApp {
                         self.agent_slice_progress(completed, total);
                     }
                 }
+                Ok(WorkerResult::SupportProgress { completed, total }) => {
+                    let completed = self
+                        .slice_progress
+                        .map_or(completed, |(previous, _)| previous.max(completed));
+                    self.slice_progress = Some((completed, total));
+                }
                 Ok(result) => break result,
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
@@ -2872,6 +2902,7 @@ impl LumisliceApp {
         };
         self.busy = None;
         self.slice_progress = None;
+        self.support_cancel = None;
         self.worker_rx = None;
         match result {
             WorkerResult::Mesh {
@@ -3234,10 +3265,17 @@ impl LumisliceApp {
                 }
             }
             WorkerResult::Failed { error } => {
-                self.fail_agent_slice(&error);
-                self.set_error(error);
+                if error == lumislice_supports::SUPPORT_GENERATION_CANCELLED {
+                    self.status = self.t(Text::GenerationCancelled).to_owned();
+                    self.status_is_error = false;
+                } else {
+                    self.fail_agent_slice(&error);
+                    self.set_error(error);
+                }
             }
-            WorkerResult::SliceProgress { .. } | WorkerResult::SectionCaps { .. } => {
+            WorkerResult::SupportProgress { .. }
+            | WorkerResult::SliceProgress { .. }
+            | WorkerResult::SectionCaps { .. } => {
                 unreachable!()
             }
         }
@@ -8333,11 +8371,27 @@ impl LumisliceApp {
                             .text(format!("{}: {completed}/{total}", self.t(Text::Slice))),
                     );
                 }
+                (Operation::Supports, Some((completed, total))) if total > 0 => {
+                    let progress = completed as f32 / total as f32;
+                    ui.add(
+                        egui::ProgressBar::new(progress)
+                            .desired_width(ui.available_width())
+                            .text(format!("{}: {completed}/{total}", self.t(Text::Supports))),
+                    );
+                }
                 _ => {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(self.t(Text::Working));
                     });
+                }
+            }
+            if operation == Operation::Supports
+                && theme::secondary_button(ui, self.t(Text::Cancel), true, None).clicked()
+            {
+                if let Some(cancel) = &self.support_cancel {
+                    cancel.store(true, Ordering::Relaxed);
+                    self.status = self.t(Text::Cancelling).to_owned();
                 }
             }
             ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -11102,6 +11156,7 @@ fn support_regeneration_target(
         .then_some(model.id)
 }
 
+#[cfg(test)]
 fn run_support_generation(
     id: ModelId,
     mesh: Mesh,
@@ -11111,19 +11166,53 @@ fn run_support_generation(
     machine: lumislice_core::MachineProfile,
     layer_height: f32,
 ) -> WorkerResult {
-    crate::support_regions::automatic_supports_with_regions(
+    run_support_generation_with_control(
+        id,
+        mesh,
+        regions,
+        level,
+        profile,
+        machine,
+        layer_height,
+        |_, _| {},
+        || false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_support_generation_with_control(
+    id: ModelId,
+    mesh: Mesh,
+    regions: Vec<crate::support_regions::SupportRegion>,
+    level: SupportLevel,
+    profile: SupportProfile,
+    machine: lumislice_core::MachineProfile,
+    layer_height: f32,
+    progress: impl Fn(u32, u32) + Sync,
+    cancelled: impl Fn() -> bool + Sync,
+) -> WorkerResult {
+    crate::support_regions::automatic_supports_with_regions_control(
         &mesh,
         &regions,
         profile,
         &machine,
         layer_height,
+        progress,
+        cancelled,
     )
     .map(|contacts| WorkerResult::SupportsGenerated {
         id,
         contacts,
         level,
     })
-    .unwrap_or_else(|error| WorkerResult::Failed { error })
+    .unwrap_or_else(|error| {
+        let error = if error.ends_with(lumislice_supports::SUPPORT_GENERATION_CANCELLED) {
+            lumislice_supports::SUPPORT_GENERATION_CANCELLED.to_owned()
+        } else {
+            error
+        };
+        WorkerResult::Failed { error }
+    })
 }
 
 fn command_button(
@@ -11310,6 +11399,27 @@ mod tests {
         assert!((pillar_diameter - 0.8).abs() < 0.0002);
         assert!((tip_diameter - 0.5).abs() < 0.0002);
         assert!((tip_end - tip_start - 2.5).abs() < 0.0001);
+    }
+
+    #[test]
+    fn support_generation_cancellation_returns_without_contacts() {
+        let result = run_support_generation_with_control(
+            1,
+            cube_at([0.0, 0.0, 0.0], 4.0),
+            Vec::new(),
+            SupportLevel::Medium,
+            SupportProfile::default(),
+            PrinterDatabase::built_in().unwrap().printers()[0].machine_profile(),
+            0.05,
+            |_, _| {},
+            || true,
+        );
+        match result {
+            WorkerResult::Failed { error } => {
+                assert_eq!(error, lumislice_supports::SUPPORT_GENERATION_CANCELLED)
+            }
+            _ => panic!("cancelled support generation returned a result"),
+        }
     }
 
     #[test]

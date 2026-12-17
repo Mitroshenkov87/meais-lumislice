@@ -13,6 +13,7 @@ use crate::{
 };
 use lumislice_core::{Error, Result};
 use lumislice_slice::Mesh;
+use rayon::prelude::*;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SupportEstimate {
@@ -42,7 +43,7 @@ pub fn estimate_supports_for_faces(
 fn estimate_filtered(
     mesh: &Mesh,
     profile: SupportProfile,
-    include: impl Fn(usize) -> bool,
+    include: impl Fn(usize) -> bool + Sync,
 ) -> Result<SupportEstimate> {
     profile.validate()?;
     if mesh.tris.is_empty() || profile.density_percent <= 0.0 {
@@ -56,7 +57,7 @@ fn estimate_filtered(
     let platform_z = mesh.bounds().0[2];
     let mut candidates: Vec<_> = mesh
         .tris
-        .iter()
+        .par_iter()
         .enumerate()
         .filter(|(index, _)| include(*index))
         .filter_map(|(_, triangle)| {

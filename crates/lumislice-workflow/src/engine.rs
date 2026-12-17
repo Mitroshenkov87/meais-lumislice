@@ -157,11 +157,31 @@ pub fn automatic_supports_with_profile_and_machine(
     machine: &MachineProfile,
     layer_height_mm: f32,
 ) -> Result<Vec<lumislice_supports::ContactPoint>, String> {
-    lumislice_supports::auto_support_points_with_profile_and_machine(
+    automatic_supports_with_profile_and_machine_control(
         mesh,
         profile,
         machine,
         layer_height_mm,
+        |_, _| {},
+        || false,
+    )
+}
+
+pub fn automatic_supports_with_profile_and_machine_control(
+    mesh: &Mesh,
+    profile: lumislice_supports::SupportProfile,
+    machine: &MachineProfile,
+    layer_height_mm: f32,
+    progress: impl Fn(u32, u32) + Sync,
+    cancelled: impl Fn() -> bool + Sync,
+) -> Result<Vec<lumislice_supports::ContactPoint>, String> {
+    lumislice_supports::auto_support_points_with_profile_and_machine_control(
+        mesh,
+        profile,
+        machine,
+        layer_height_mm,
+        progress,
+        cancelled,
     )
     .map_err(|error| error.to_string())
 }

@@ -14,5 +14,6 @@ lumislice-core = { path = "../lumislice-core" }
 lumislice-mesh-ops = { path = "../lumislice-mesh-ops" }
 lumislice-slice = { path = "../lumislice-slice" }
 manifold-rust.workspace = true
+rayon.workspace = true
 serde.workspace = true
 toml.workspace = true
