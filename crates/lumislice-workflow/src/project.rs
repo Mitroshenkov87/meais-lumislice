@@ -191,6 +191,8 @@ struct ProjectModel {
     support_regions: Vec<crate::support_regions::SupportRegion>,
     #[serde(default)]
     hidden: bool,
+    #[serde(default)]
+    stack_spacer: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -413,6 +415,7 @@ fn project_models(scene: &Scene, prefix: &str) -> Vec<ProjectModel> {
             labels: model.labels.clone(),
             transform: model.transform.into(),
             hidden: model.hidden,
+            stack_spacer: model.stack_spacer,
             support_regions: model.support_regions.clone(),
             supports: model
                 .supports
@@ -749,6 +752,7 @@ fn load_scene(
             supports,
             support_regions: model.support_regions,
             hidden: model.hidden,
+            stack_spacer: model.stack_spacer,
         });
     }
     let mut scene = Scene::default();

@@ -1484,6 +1484,23 @@ impl HeadlessSession {
                 )?;
                 Ok((self.scene_bounds(), true))
             }
+            "scene.pack_3d" => {
+                let args: Pack3dArgs = parse(arguments)?;
+                let report = self.scene.auto_pack_3d(
+                    self.printer().machine_profile().display_mm.into(),
+                    self.printer().machine_profile().build_height_mm,
+                    lumislice_workflow::packing::StackOptions {
+                        arrange: ArrangeOptions {
+                            spacing_mm: args.spacing_mm.unwrap_or(2.0),
+                            rotation_step_degrees: args.rotation_step_degrees.unwrap_or(90),
+                        },
+                        floor_gap_mm: args.floor_gap_mm.unwrap_or(5.0),
+                        spacer_diameter_mm: args.spacer_diameter_mm.unwrap_or(3.0),
+                        max_floors: args.max_floors.unwrap_or(4),
+                    },
+                )?;
+                Ok((json!({"packing": report, "bounds": self.scene_bounds()}), true))
+            }
             "scene.bounds" => Ok((self.scene_bounds(), false)),
             "mesh.list_recipe_drains" => {
                 let args: ModelArgs = parse(arguments)?;
@@ -2843,6 +2860,16 @@ struct ArrangeArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Pack3dArgs {
+    spacing_mm: Option<f32>,
+    rotation_step_degrees: Option<u32>,
+    floor_gap_mm: Option<f32>,
+    spacer_diameter_mm: Option<f32>,
+    max_floors: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ImageLabelArgs {
     model_id: ModelId,
     path: PathBuf,
@@ -3317,6 +3344,37 @@ mod tests {
             .options
             .image
             .is_some());
+    }
+
+    #[test]
+    fn pack_3d_control_stacks_only_when_flat_nesting_does_not_fit() {
+        let (mut session, first) = small_session();
+        let second = execute(
+            &mut session,
+            "model.import",
+            json!({"path": cube()}),
+            "stack-import",
+        )
+        .result["model_id"]
+            .as_u64()
+            .unwrap();
+        let printer = &mut session.printers[session.selected_printer];
+        printer.display_mm_x = 14.0;
+        printer.display_mm_y = 14.0;
+        printer.build_height_mm = 30.0;
+        let result = execute(
+            &mut session,
+            "scene.pack_3d",
+            json!({"max_floors": 2, "floor_gap_mm": 5.0, "spacer_diameter_mm": 2.0}),
+            "stack-pack",
+        );
+        assert_eq!(result.result["packing"]["floor_count"], 2);
+        assert_eq!(result.result["packing"]["spacer_count"], 1);
+        assert_eq!(session.scene.models().len(), 3);
+        assert!(session.scene.model(first).is_some());
+        assert!(session.scene.model(second).is_some());
+        execute(&mut session, "project.undo", json!({}), "stack-undo");
+        assert_eq!(session.scene.models().len(), 2);
     }
 
     #[test]

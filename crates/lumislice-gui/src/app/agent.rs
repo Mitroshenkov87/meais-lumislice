@@ -409,6 +409,61 @@ impl LumisliceApp {
                 self.agent_event("scene_arranged", None);
                 Ok(agent_success(self.revision, self.agent_bounds()))
             }
+            "scene.pack_3d" => {
+                let max_floors = arguments
+                    .get("max_floors")
+                    .map(|value| {
+                        value
+                            .as_u64()
+                            .and_then(|value| u32::try_from(value).ok())
+                            .ok_or_else(|| {
+                                self.agent_error(
+                                    "invalid_arguments",
+                                    "max_floors must be a nonnegative integer",
+                                )
+                            })
+                    })
+                    .transpose()?
+                    .unwrap_or(4);
+                let rotation_step = arguments
+                    .get("rotation_step_degrees")
+                    .map(|value| {
+                        value
+                            .as_u64()
+                            .and_then(|value| u32::try_from(value).ok())
+                            .ok_or_else(|| {
+                                self.agent_error(
+                                    "invalid_arguments",
+                                    "rotation_step_degrees must be a nonnegative integer",
+                                )
+                            })
+                    })
+                    .transpose()?
+                    .unwrap_or(90);
+                let report = self
+                    .scene
+                    .auto_pack_3d(
+                        self.machine_profile().display_mm.into(),
+                        self.machine_profile().build_height_mm,
+                        crate::packing::StackOptions {
+                            arrange: crate::scene::ArrangeOptions {
+                                spacing_mm: optional_f32(&arguments, "spacing_mm")?.unwrap_or(2.0),
+                                rotation_step_degrees: rotation_step,
+                            },
+                            floor_gap_mm: optional_f32(&arguments, "floor_gap_mm")?.unwrap_or(5.0),
+                            spacer_diameter_mm: optional_f32(&arguments, "spacer_diameter_mm")?
+                                .unwrap_or(3.0),
+                            max_floors,
+                        },
+                    )
+                    .map_err(|error| self.agent_error("operation_failed", error))?;
+                self.invalidate_job();
+                self.agent_event("scene_packed_3d", None);
+                Ok(agent_success(
+                    self.revision,
+                    json!({"packing": report, "bounds": self.agent_bounds()}),
+                ))
+            }
             "scene.bounds" => Ok(agent_success(self.revision, self.agent_bounds())),
             "job.slice" => {
                 self.slice_scope = match arguments.get("scope").and_then(Value::as_str) {

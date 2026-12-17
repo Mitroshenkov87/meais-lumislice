@@ -279,6 +279,15 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         false,
     );
     add(
+        "scene.pack_3d",
+        "Pack scene in 3D",
+        "Nest in 2D first, then add stacked floors with plate-anchored spacer supports.",
+        json!({"spacing_mm": number(), "rotation_step_degrees": integer(), "floor_gap_mm": number(), "spacer_diameter_mm": number(), "max_floors": integer()}),
+        vec![],
+        false,
+        false,
+    );
+    add(
         "scene.bounds",
         "Scene bounds",
         "Read world bounds and out-of-plate model IDs.",
@@ -1004,6 +1013,7 @@ pub fn gui_tool_specs() -> Vec<ToolSpec> {
                     | "model.auto_orient"
                     | "model.fit_to_plate"
                     | "scene.arrange"
+                    | "scene.pack_3d"
                     | "mesh.add_image_label"
                     | "scene.bounds"
                     | "supports.clear"

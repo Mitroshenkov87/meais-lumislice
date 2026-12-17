@@ -518,6 +518,7 @@ fn default_bindings(command: Command) -> &'static [KeyBinding] {
         Command::AutoOrient
         | Command::Rotate90(_)
         | Command::FitToPlate
+        | Command::Pack3D
         | Command::ImageLabel
         | Command::OuterWrap => &[],
     }

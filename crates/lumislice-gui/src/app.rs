@@ -247,6 +247,9 @@ pub struct LumisliceApp {
     panels: layout::EditorPanels,
     arrange_spacing: f32,
     arrange_rotation_step: u32,
+    stack_floor_gap: f32,
+    stack_spacer_diameter: f32,
+    stack_max_floors: u32,
     wall_thickness: f32,
     drain: bool,
     drain_diameter: f32,
@@ -605,6 +608,9 @@ impl LumisliceApp {
             panels: preferences.panels.clone(),
             arrange_spacing: 2.0,
             arrange_rotation_step: 90,
+            stack_floor_gap: 5.0,
+            stack_spacer_diameter: 3.0,
+            stack_max_floors: 4,
             wall_thickness: preferences.wall_thickness,
             drain: preferences.drain,
             drain_diameter: preferences.drain_diameter,
@@ -1620,6 +1626,35 @@ impl LumisliceApp {
         }
     }
 
+    fn auto_pack_3d(&mut self) {
+        let machine = self.machine_profile();
+        match self.scene.auto_pack_3d(
+            machine.display_mm.into(),
+            machine.build_height_mm,
+            crate::packing::StackOptions {
+                arrange: crate::scene::ArrangeOptions {
+                    spacing_mm: self.arrange_spacing,
+                    rotation_step_degrees: self.arrange_rotation_step,
+                },
+                floor_gap_mm: self.stack_floor_gap,
+                spacer_diameter_mm: self.stack_spacer_diameter,
+                max_floors: self.stack_max_floors,
+            },
+        ) {
+            Ok(report) => {
+                self.invalidate_job();
+                self.status = format!(
+                    "{}: {} · {}",
+                    self.t(Text::StackedDone),
+                    report.floor_count,
+                    report.spacer_count
+                );
+                self.status_is_error = false;
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
     fn slicing_out_of_bounds(&self) -> bool {
         self.models_for_slicing()
             .iter()
@@ -1662,7 +1697,7 @@ impl LumisliceApp {
             Command::ManualSupports => idle && (has_active || self.manual_supports),
             Command::SelectAll => idle && self.scene.models().iter().any(|model| !model.hidden),
             Command::UnhideAll => idle && self.scene.has_hidden(),
-            Command::AutoArrange => idle && !self.scene.models().is_empty(),
+            Command::AutoArrange | Command::Pack3D => idle && !self.scene.models().is_empty(),
             Command::Slice => {
                 idle && !self.models_for_slicing().is_empty()
                     && !self.slicing_out_of_bounds()
@@ -1726,6 +1761,7 @@ impl LumisliceApp {
             Command::Rotate90(axis) => self.rotate_selected_90(axis),
             Command::FitToPlate => self.fit_selected_to_plate(),
             Command::AutoArrange => self.auto_arrange(),
+            Command::Pack3D => self.auto_pack_3d(),
             Command::ImageLabel => self.apply_image_label(true),
             Command::OuterWrap => self.start_mesh_operation(Operation::OuterWrap, ctx),
             Command::Hollow => self.start_mesh_operation(Operation::Hollow, ctx),
@@ -4400,6 +4436,50 @@ impl LumisliceApp {
             });
             ui.end_row();
         });
+        layout::section(
+            ui,
+            "stacked-printing-section",
+            self.t(Text::StackedPrinting),
+            false,
+            None,
+            |ui| {
+                layout::property_grid(ui, "stacked-printing-grid", |ui| {
+                    ui.label(self.t(Text::FloorGap));
+                    layout::property_value(
+                        ui,
+                        egui::DragValue::new(&mut self.stack_floor_gap)
+                            .range(1.0..=100.0)
+                            .speed(0.5),
+                    );
+                    ui.end_row();
+                    ui.label(self.t(Text::SpacerDiameter));
+                    layout::property_value(
+                        ui,
+                        egui::DragValue::new(&mut self.stack_spacer_diameter)
+                            .range(0.5..=20.0)
+                            .speed(0.1),
+                    );
+                    ui.end_row();
+                    ui.label(self.t(Text::MaxFloors));
+                    layout::property_value(
+                        ui,
+                        egui::DragValue::new(&mut self.stack_max_floors).range(2..=16),
+                    );
+                    ui.end_row();
+                });
+                if theme::secondary_button(
+                    ui,
+                    self.t(Text::Pack3D),
+                    !self.scene.models().is_empty() && self.busy.is_none(),
+                    Some(egui::vec2(ui.available_width(), 26.0)),
+                )
+                .on_hover_text(self.t(Text::Pack3DHint))
+                .clicked()
+                {
+                    self.auto_pack_3d();
+                }
+            },
+        );
         let exact_open = self.panels.exact_values_open;
         let response = layout::section(
             ui,

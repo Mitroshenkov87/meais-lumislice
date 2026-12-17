@@ -71,6 +71,7 @@ pub enum Command {
     Rotate90(usize),
     FitToPlate,
     AutoArrange,
+    Pack3D,
     ImageLabel,
     OuterWrap,
     Hollow,
@@ -112,6 +113,7 @@ impl Command {
         Self::Rotate90(2),
         Self::FitToPlate,
         Self::AutoArrange,
+        Self::Pack3D,
         Self::ImageLabel,
         Self::OuterWrap,
         Self::Hollow,
@@ -151,6 +153,7 @@ impl Command {
             Self::Rotate90(_) => Text::Rotate90,
             Self::FitToPlate => Text::FitToPlate,
             Self::AutoArrange => Text::AutoArrange,
+            Self::Pack3D => Text::Pack3D,
             Self::ImageLabel => Text::ImageLabel,
             Self::OuterWrap => Text::OuterWrap,
             Self::Hollow => Text::Hollow,
@@ -190,6 +193,7 @@ impl Command {
             Self::Rotate90(_) => Text::Rotate90Hint,
             Self::FitToPlate => Text::FitToPlateHint,
             Self::AutoArrange => Text::AutoArrangeHint,
+            Self::Pack3D => Text::Pack3DHint,
             Self::ImageLabel => Text::ImageLabelHint,
             Self::OuterWrap => Text::OuterWrapHint,
             Self::Hollow => Text::HollowHint,
@@ -230,6 +234,7 @@ impl Command {
             Self::Rotate90(_) => "rotate_90_z",
             Self::FitToPlate => "fit_to_plate",
             Self::AutoArrange => "auto_arrange",
+            Self::Pack3D => "pack_3d",
             Self::ImageLabel => "image_label",
             Self::OuterWrap => "outer_wrap",
             Self::Hollow => "hollow",
@@ -270,6 +275,7 @@ impl Command {
             Self::AutoOrient
             | Self::Rotate90(_)
             | Self::FitToPlate
+            | Self::Pack3D
             | Self::ImageLabel
             | Self::OuterWrap => "",
             Self::AutoArrange => "Shift+A",
