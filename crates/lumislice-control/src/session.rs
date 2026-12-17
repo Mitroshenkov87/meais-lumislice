@@ -1438,8 +1438,17 @@ impl HeadlessSession {
                     Some(self.printer().machine_profile().build_volume_mm()),
                     settings,
                 )?;
+                let estimate = orientation.and_then(|orientation| orientation.support_estimate);
                 Ok((
-                    json!({"model_id": args.model_id, "rotation_deg": orientation.map(|orientation| orientation.rotation_deg)}),
+                    json!({
+                        "model_id": args.model_id,
+                        "rotation_deg": orientation.map(|orientation| orientation.rotation_deg),
+                        "height_mm": orientation.map(|orientation| orientation.height_mm),
+                        "support_contacts": estimate.map(|estimate| estimate.contact_count),
+                        "support_volume_mm3": estimate.map(|estimate| estimate.volume_mm3),
+                        "visible_support_contacts": estimate.map(|estimate| estimate.visible_contact_count),
+                        "protected_support_contacts": estimate.map(|estimate| estimate.protected_contact_count)
+                    }),
                     true,
                 ))
             }
@@ -3519,6 +3528,38 @@ mod tests {
             "small-import",
         );
         (session, imported.result["model_id"].as_u64().unwrap())
+    }
+
+    #[test]
+    fn support_aware_auto_orient_returns_sampled_support_diagnostics() {
+        let mut session = HeadlessSession::new().unwrap();
+        let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/overhang.stl");
+        let imported = execute(
+            &mut session,
+            "model.import",
+            json!({"path": model}),
+            "support-aware-import",
+        );
+        let model_id = imported.result["model_id"].as_u64().unwrap();
+        let oriented = execute(
+            &mut session,
+            "model.auto_orient",
+            json!({
+                "model_id": model_id,
+                "objective": "support_aware",
+                "protected_face_normal": [0.0, 0.0, 1.0],
+                "support_weight": 1.0,
+                "height_weight": 0.05,
+                "section_weight": 0.03
+            }),
+            "support-aware-orient",
+        );
+        assert!(oriented.result["rotation_deg"].is_array());
+        assert!(oriented.result["height_mm"].is_number());
+        assert!(oriented.result["support_contacts"].is_number());
+        assert!(oriented.result["support_volume_mm3"].is_number());
+        assert!(oriented.result["visible_support_contacts"].is_number());
+        assert!(oriented.result["protected_support_contacts"].is_number());
     }
 
     #[test]

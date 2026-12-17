@@ -91,7 +91,7 @@ Windows uses byte-mode named pipes behind `cfg(windows)`. The server obtains the
 
 ## Supervised operations
 
-Repair, preparation, thickness sampling, hollowing, automatic/directed drains, support generation, slicing, calibration, photo generation, and native/mesh export run on supervised workers.
+Repair, preparation, thickness sampling, hollowing, automatic/directed drains, support generation, slicing, calibration, photo generation, and native/mesh export run on supervised workers. Attached-GUI `model.auto_orient` also runs as a supervised operation with candidate progress; headless auto-orientation completes in the dispatch call. Both backends accept `objective: "support_aware"`, protected-face normal, and support/height/section weights, and return rotation, height, sampled support contacts/volume, visible contacts, and protected contacts.
 
 Long calls return immediately:
 
