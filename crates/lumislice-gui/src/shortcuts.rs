@@ -515,9 +515,11 @@ fn default_bindings(command: Command) -> &'static [KeyBinding] {
         Command::OpenPalette => PALETTE,
         Command::ShowShortcuts => SHORTCUTS,
         Command::Exit => EXIT,
-        Command::AutoOrient | Command::Rotate90(_) | Command::FitToPlate | Command::ImageLabel => {
-            &[]
-        }
+        Command::AutoOrient
+        | Command::Rotate90(_)
+        | Command::FitToPlate
+        | Command::ImageLabel
+        | Command::OuterWrap => &[],
     }
 }
 

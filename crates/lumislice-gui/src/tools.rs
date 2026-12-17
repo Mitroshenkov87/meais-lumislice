@@ -72,6 +72,7 @@ pub enum Command {
     FitToPlate,
     AutoArrange,
     ImageLabel,
+    OuterWrap,
     Hollow,
     Supports,
     ManualSupports,
@@ -112,6 +113,7 @@ impl Command {
         Self::FitToPlate,
         Self::AutoArrange,
         Self::ImageLabel,
+        Self::OuterWrap,
         Self::Hollow,
         Self::Supports,
         Self::ManualSupports,
@@ -150,6 +152,7 @@ impl Command {
             Self::FitToPlate => Text::FitToPlate,
             Self::AutoArrange => Text::AutoArrange,
             Self::ImageLabel => Text::ImageLabel,
+            Self::OuterWrap => Text::OuterWrap,
             Self::Hollow => Text::Hollow,
             Self::Supports => Text::Supports,
             Self::ManualSupports => Text::ManualSupports,
@@ -188,6 +191,7 @@ impl Command {
             Self::FitToPlate => Text::FitToPlateHint,
             Self::AutoArrange => Text::AutoArrangeHint,
             Self::ImageLabel => Text::ImageLabelHint,
+            Self::OuterWrap => Text::OuterWrapHint,
             Self::Hollow => Text::HollowHint,
             Self::Supports => Text::SupportsHint,
             Self::ManualSupports => Text::ManualSupportsHint,
@@ -227,6 +231,7 @@ impl Command {
             Self::FitToPlate => "fit_to_plate",
             Self::AutoArrange => "auto_arrange",
             Self::ImageLabel => "image_label",
+            Self::OuterWrap => "outer_wrap",
             Self::Hollow => "hollow",
             Self::Supports => "supports",
             Self::ManualSupports => "manual_supports",
@@ -262,7 +267,11 @@ impl Command {
             Self::Rotate => "R",
             Self::Scale => "S",
             Self::DropOnPlate => "B",
-            Self::AutoOrient | Self::Rotate90(_) | Self::FitToPlate | Self::ImageLabel => "",
+            Self::AutoOrient
+            | Self::Rotate90(_)
+            | Self::FitToPlate
+            | Self::ImageLabel
+            | Self::OuterWrap => "",
             Self::AutoArrange => "Shift+A",
             Self::Hollow => "Ctrl+H",
             Self::Supports => "T",

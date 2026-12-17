@@ -306,6 +306,15 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         false,
     );
     add(
+        "mesh.outer_wrap",
+        "Outer-wrap mesh",
+        "Build a watertight voxel outer shell around a broken mesh.",
+        json!({"model_id": integer(), "resolution": integer()}),
+        vec!["model_id"],
+        false,
+        true,
+    );
+    add(
         "mesh.repair",
         "Repair mesh",
         "Repair topology on a supervised worker.",

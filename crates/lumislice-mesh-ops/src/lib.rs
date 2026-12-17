@@ -4,10 +4,12 @@ mod operations;
 mod prepare;
 mod thickness;
 mod topology;
+mod wrap;
 
 pub use advanced::{
-    coat, detect_sharp_triangles, extract_shells, remove_sharp_triangles, repair, select_shell,
-    shell_selection_report, AdvancedRepairAction, AdvancedRepairReport, MeshShell, SharpTriangle,
+    coat, detect_sharp_triangles, extract_shells, outer_wrap, remove_sharp_triangles, repair,
+    select_shell, shell_selection_report, AdvancedRepairAction, AdvancedRepairReport, MeshShell,
+    SharpTriangle,
 };
 pub use intersections::MeshIntersection;
 pub use operations::{boolean, cut, split, BooleanOperation, Plane, SplitMesh};

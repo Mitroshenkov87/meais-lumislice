@@ -54,6 +54,7 @@ enum Operation {
     ExtractShells,
     KeepShell,
     Coat,
+    OuterWrap,
     DetectSharp,
     RemoveSharp,
     LayerAnalysis,
@@ -1655,6 +1656,7 @@ impl LumisliceApp {
             | Command::Rotate90(_)
             | Command::FitToPlate
             | Command::ImageLabel
+            | Command::OuterWrap
             | Command::Hollow
             | Command::Supports => idle && has_active,
             Command::ManualSupports => idle && (has_active || self.manual_supports),
@@ -1725,6 +1727,7 @@ impl LumisliceApp {
             Command::FitToPlate => self.fit_selected_to_plate(),
             Command::AutoArrange => self.auto_arrange(),
             Command::ImageLabel => self.apply_image_label(true),
+            Command::OuterWrap => self.start_mesh_operation(Operation::OuterWrap, ctx),
             Command::Hollow => self.start_mesh_operation(Operation::Hollow, ctx),
             Command::Supports => self.start_support_generation(ctx),
             Command::ManualSupports => {
@@ -1968,6 +1971,7 @@ impl LumisliceApp {
         let shell_index = self.geometry.selected_shell;
         let coating_thickness = self.geometry.coating_thickness;
         let sharp_angle = self.geometry.sharp_angle;
+        let wrap_resolution = self.geometry.wrap_resolution;
         let manual_hole = lumislice_mesh_ops::DirectedDrainHole::new(
             self.drain_center,
             self.drain_direction,
@@ -2076,6 +2080,11 @@ impl LumisliceApp {
                 Operation::Coat => lumislice_mesh_ops::coat(&world_mesh, coating_thickness)
                     .map(|(mesh, report)| world_result(vec![mesh], vec![id], Some(report)))
                     .map_err(|error| error.to_string()),
+                Operation::OuterWrap => {
+                    lumislice_mesh_ops::outer_wrap(&world_mesh, wrap_resolution)
+                        .map(|(mesh, report)| world_result(vec![mesh], vec![id], Some(report)))
+                        .map_err(|error| error.to_string())
+                }
                 Operation::DetectSharp => {
                     lumislice_mesh_ops::detect_sharp_triangles(&world_mesh, sharp_angle)
                         .map(|triangles| WorkerResult::SharpDetected { id, triangles })
@@ -5918,9 +5927,21 @@ impl LumisliceApp {
                     .speed(0.1),
             );
             ui.end_row();
+            ui.label(self.t(Text::WrapResolution));
+            layout::property_value(
+                ui,
+                egui::DragValue::new(&mut self.geometry.wrap_resolution).range(8..=256),
+            );
+            ui.end_row();
         });
         if theme::secondary_button(ui, self.t(Text::ApplyCoating), can_edit, full_width).clicked() {
             self.start_mesh_operation(Operation::Coat, ctx);
+        }
+        if theme::secondary_button(ui, self.t(Text::OuterWrap), can_edit, full_width)
+            .on_hover_text(self.t(Text::OuterWrapHint))
+            .clicked()
+        {
+            self.start_mesh_operation(Operation::OuterWrap, ctx);
         }
         ui.horizontal(|ui| {
             if ui

@@ -875,8 +875,8 @@ impl HeadlessSession {
                     })
                 })
             }
-            "mesh.repair" | "mesh.prepare" | "mesh.thickness" | "mesh.hollow"
-            | "mesh.auto_drain" | "mesh.add_drain" => {
+            "mesh.outer_wrap" | "mesh.repair" | "mesh.prepare" | "mesh.thickness"
+            | "mesh.hollow" | "mesh.auto_drain" | "mesh.add_drain" => {
                 let (model_id, mesh, operation) =
                     prepare_mesh_operation(command, arguments, &self.scene).map_err(|error| {
                         ControlError::new(self.revision, "invalid_arguments", error)
@@ -2432,6 +2432,7 @@ fn point_segment_distance(point: [u32; 2], start: [u32; 2], end: [u32; 2]) -> f6
 }
 
 enum MeshOperation {
+    OuterWrap(u32),
     Repair(lumislice_mesh_ops::RepairOptions),
     Prepare(lumislice_mesh_ops::PrepOptions),
     Thickness(lumislice_mesh_ops::ThicknessOptions),
@@ -2462,6 +2463,11 @@ fn prepare_mesh_operation(
         .as_ref()
         .clone();
     let operation = match command {
+        "mesh.outer_wrap" => {
+            let args: OuterWrapArgs = parse(arguments)?;
+            debug_assert_eq!(args.model_id, model_id);
+            MeshOperation::OuterWrap(args.resolution.unwrap_or(64))
+        }
         "mesh.repair" => {
             let args: MeshRepairArgs = parse(arguments)?;
             debug_assert_eq!(args.model_id, model_id);
@@ -2535,6 +2541,17 @@ fn execute_mesh_operation(
     operation: MeshOperation,
 ) -> Result<MeshExecution, String> {
     let (mesh, result, report) = match operation {
+        MeshOperation::OuterWrap(resolution) => {
+            let (mesh, report) = lumislice_mesh_ops::outer_wrap(mesh, resolution)
+                .map_err(|error| error.to_string())?;
+            let value = json!({
+                "action": "outer_wrapping",
+                "resolution": resolution,
+                "before": mesh_report_json(&report.before),
+                "after": mesh_report_json(&report.after),
+            });
+            (Some(mesh), value.clone(), value)
+        }
         MeshOperation::Repair(options) => {
             let (mesh, report) = engine::repair_model(mesh, options)?;
             let value = json!({
@@ -2639,6 +2656,7 @@ fn is_async_operation(command: &str) -> bool {
             | "job.slice"
             | "job.export"
             | "model.export"
+            | "mesh.outer_wrap"
             | "mesh.repair"
             | "mesh.prepare"
             | "mesh.thickness"
@@ -2928,6 +2946,13 @@ struct JobExportArgs {
     overwrite: bool,
     expected_job_revision: Option<u64>,
     confirmation_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OuterWrapArgs {
+    model_id: ModelId,
+    resolution: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -3292,6 +3317,24 @@ mod tests {
             .options
             .image
             .is_some());
+    }
+
+    #[test]
+    fn outer_wrap_control_returns_a_watertight_undoable_mesh() {
+        let (mut session, model_id) = small_session();
+        let original = session.scene.model(model_id).unwrap().mesh.tris.clone();
+        let started = execute(
+            &mut session,
+            "mesh.outer_wrap",
+            json!({"model_id": model_id, "resolution": 12}),
+            "outer-wrap",
+        );
+        let result = wait(&mut session, &started);
+        assert_eq!(result.result["action"], "outer_wrapping");
+        assert_eq!(result.result["after"]["boundary_edge_count"], 0);
+        assert_ne!(session.scene.model(model_id).unwrap().mesh.tris, original);
+        execute(&mut session, "project.undo", json!({}), "outer-wrap-undo");
+        assert_eq!(session.scene.model(model_id).unwrap().mesh.tris, original);
     }
 
     #[test]

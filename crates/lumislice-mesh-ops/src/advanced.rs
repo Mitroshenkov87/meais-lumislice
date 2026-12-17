@@ -11,6 +11,7 @@ pub enum AdvancedRepairAction {
     ShellSelection,
     Coating,
     SharpTriangleRemoval,
+    OuterWrapping,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +116,17 @@ pub fn coat(mesh: &Mesh, thickness_mm: f32) -> Result<(Mesh, AdvancedRepairRepor
         AdvancedRepairAction::Coating,
         mesh,
         coated,
+    ))
+}
+
+pub fn outer_wrap(mesh: &Mesh, resolution: u32) -> Result<(Mesh, AdvancedRepairReport)> {
+    let wrapped = crate::wrap::outer_shell(mesh, resolution)?;
+    to_manifold(&wrapped)
+        .map_err(|error| Error::Invalid(format!("outer wrapping validation failed: {error}")))?;
+    Ok(AdvancedRepairReport::new(
+        AdvancedRepairAction::OuterWrapping,
+        mesh,
+        wrapped,
     ))
 }
 
@@ -318,6 +330,22 @@ mod tests {
         let closed = cube(2.0, [0.0; 3]);
         assert!(remove_sharp_triangles(&closed, 50.0).is_err());
         assert!(coat(&closed, 0.0).is_err());
+    }
+
+    #[test]
+    fn outer_wrap_closes_broken_meshes_at_the_requested_resolution() {
+        let mut open = cube(2.0, [0.0; 3]);
+        open.tris.pop();
+        assert!(analyze_mesh(&open).boundary_edge_count > 0);
+        let (wrapped, report) = outer_wrap(&open, 16).unwrap();
+        assert_eq!(report.action, AdvancedRepairAction::OuterWrapping);
+        assert_eq!(report.after.boundary_edge_count, 0);
+        assert_eq!(report.after.non_manifold_edge_count, 0);
+        assert!(to_manifold(&wrapped).is_ok());
+        assert!(report.after.signed_volume_mm3 > 0.0);
+        let (coarse, _) = outer_wrap(&open, 8).unwrap();
+        assert!(coarse.bounds().1[0] >= wrapped.bounds().1[0]);
+        assert!(outer_wrap(&open, 7).is_err());
     }
 
     #[test]
