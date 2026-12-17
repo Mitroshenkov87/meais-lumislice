@@ -172,7 +172,7 @@ impl GpuSlicer {
             .checked_mul(size_of::<GpuSegment>() as u64)
             .ok_or_else(|| GpuError::TooLarge("segment buffer size overflow".into()))?;
         let limits = self.device.limits();
-        let storage_limit = u64::from(limits.max_storage_buffer_binding_size);
+        let storage_limit = limits.max_storage_buffer_binding_size;
         if output_bytes > storage_limit
             || crossing_bytes > storage_limit
             || segment_bytes > storage_limit
