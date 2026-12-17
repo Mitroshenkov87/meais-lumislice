@@ -74,6 +74,16 @@ cargo run -p lumislice-cli -- model.stl supported.ctb --orientation-objective su
 
 Support-aware search estimates contacts, coarse support-column volume, visible/protected contacts, peel cross-section, and height for the best 16 candidates from the existing heuristic. The output reports the chosen rotation and support estimate. The same objective is available through `model.auto_orient` with `objective: "support_aware"`, optional `protected_face_normal`, and support/height/section weights.
 
+### Support benchmark
+
+Time support contacts, branch routing, and optional solid generation independently of slicing and file export:
+
+```sh
+cargo run -p lumislice-cli -- bench-supports model.stl --level medium --layer-height 0.05 --structure pillars --geometry
+```
+
+`--skip-layer-islands` measures only connected-component/overhang contacts. `--structure branches` or `tree` exercises collision-indexed routing. The output includes the contact and segment counts so performance comparisons can also verify that they measure equivalent work.
+
 ## Encrypted CTB
 
 Use `--format ctb-encrypted` to write a self-contained encrypted CTB v5 file that

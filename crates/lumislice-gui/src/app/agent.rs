@@ -970,7 +970,7 @@ impl LumisliceApp {
                 command: "supports.auto".into(),
                 status: "running".into(),
                 completed: Some(0),
-                total: Some(1),
+                total: None,
                 result: None,
                 error: None,
             },
@@ -999,6 +999,19 @@ impl LumisliceApp {
         })
     }
 
+    pub(super) fn agent_support_progress(&mut self, completed: u32, total: u32) {
+        let Some(id) = self.agent_support_operation.clone() else {
+            return;
+        };
+        if let Some(operation) = self.agent_operations.get_mut(&id) {
+            if operation.status == "running" {
+                operation.completed = Some(u64::from(completed));
+                operation.total = Some(u64::from(total));
+                self.agent_event("progress", Some(&id));
+            }
+        }
+    }
+
     pub(super) fn finish_agent_support(
         &mut self,
         model_id: ModelId,
@@ -1010,7 +1023,7 @@ impl LumisliceApp {
         };
         if let Some(operation) = self.agent_operations.get_mut(&id) {
             if operation.status == "running" {
-                operation.completed = Some(1);
+                operation.completed = Some(operation.total.unwrap_or(1));
                 if applied {
                     operation.status = "succeeded".into();
                     operation.result = Some(ControlResult {
@@ -1171,6 +1184,10 @@ impl LumisliceApp {
             }
         }
         if self.agent_support_operation.as_deref() == Some(id) {
+            if let Some(cancel) = &self.support_cancel {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            self.support_cancel = None;
             self.agent_support_operation = None;
             self.support_generation_profile = None;
             self.support_generation_revision = None;

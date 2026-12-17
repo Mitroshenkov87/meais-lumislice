@@ -1,8 +1,11 @@
 use crate::{SupportPoint, SupportProfile};
 use lumislice_core::{Error, Result};
-use lumislice_mesh_ops::{check_manifold, from_manifold, to_manifold};
+use lumislice_mesh_ops::check_manifold;
+#[cfg(test)]
+use lumislice_mesh_ops::to_manifold;
 use lumislice_slice::{Mesh, Tri};
 use manifold_rust::{linalg::Vec3, manifold::Manifold, types::OpType};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::str::FromStr;
 
@@ -256,20 +259,19 @@ fn build_support_network_impl(
         groups.entry(key).or_default().push(index);
     }
 
-    let mut network = SupportNetwork::default();
-    let mut trunks = Vec::<usize>::new();
-    for (_, indices) in groups {
-        let before = network.segments.len();
-        let group_options = points[indices[0]]
-            .parameters
-            .map_or(options, |profile| profile.advanced_options());
-        let added = if group_options.structure == SupportStructure::Pillars {
-            let group_points: Vec<_> = indices.iter().map(|&index| points[index]).collect();
-            let group = pillar_network(&group_points, platform_z, global_profile)?;
-            let added = !group.segments.is_empty();
-            network.segments.extend(group.segments);
-            added
-        } else {
+    let routed: Vec<Result<SupportNetwork>> = groups
+        .into_iter()
+        .collect::<Vec<_>>()
+        .into_par_iter()
+        .map(|(_, indices)| {
+            let group_options = points[indices[0]]
+                .parameters
+                .map_or(options, |profile| profile.advanced_options());
+            if group_options.structure == SupportStructure::Pillars {
+                let group_points: Vec<_> = indices.iter().map(|&index| points[index]).collect();
+                return pillar_network(&group_points, platform_z, global_profile);
+            }
+            let mut group = SupportNetwork::default();
             add_group(
                 &avoidance,
                 points,
@@ -277,9 +279,19 @@ fn build_support_network_impl(
                 platform_z,
                 options,
                 global_profile,
-                &mut network,
-            )
-        };
+                &mut group,
+            );
+            Ok(group)
+        })
+        .collect();
+    let mut network = SupportNetwork::default();
+    let mut trunks = Vec::<usize>::new();
+    for group in routed {
+        let group = group?;
+        let before = network.segments.len();
+        let added = !group.segments.is_empty();
+        network.segments.extend(group.segments);
+        network.rejected_contacts.extend(group.rejected_contacts);
         if added {
             trunks.extend(
                 (before..network.segments.len())
@@ -571,34 +583,65 @@ fn add_crosslinks(
     options: AdvancedSupportOptions,
     network: &mut SupportNetwork,
 ) {
-    for left in 0..trunks.len() {
-        for right in left + 1..trunks.len() {
-            let a = network.segments[trunks[left]];
-            let b = network.segments[trunks[right]];
-            let xy_distance =
-                ((a.start[0] - b.start[0]).powi(2) + (a.start[1] - b.start[1]).powi(2)).sqrt();
-            if xy_distance <= f32::EPSILON || xy_distance > options.branch_spacing_mm * 1.5 {
-                continue;
-            }
-            let z = platform_z + (a.end[2].min(b.end[2]) - platform_z) * 0.45;
-            if z <= platform_z + 0.2 {
-                continue;
-            }
-            let start = point_on_vertical(a, z);
-            let end = point_on_vertical(b, z);
-            let radius = a.start_radius_mm.min(b.start_radius_mm) * 0.65;
-            if avoidance.segment_hits(start, end, radius + options.model_clearance_mm) {
-                continue;
-            }
-            network.segments.push(SupportSegment {
-                start,
-                end,
-                start_radius_mm: radius,
-                end_radius_mm: radius,
-                kind: SupportSegmentKind::Crosslink,
-            });
-        }
+    let maximum_distance = options.branch_spacing_mm * 1.5;
+    let cell = f64::from(maximum_distance);
+    let key = |position: [f32; 3]| {
+        [
+            (f64::from(position[0]) / cell).floor() as i64,
+            (f64::from(position[1]) / cell).floor() as i64,
+        ]
+    };
+    let mut cells = HashMap::<[i64; 2], Vec<usize>>::new();
+    for (index, &trunk) in trunks.iter().enumerate() {
+        cells
+            .entry(key(network.segments[trunk].start))
+            .or_default()
+            .push(index);
     }
+    let links: Vec<Vec<SupportSegment>> = (0..trunks.len())
+        .into_par_iter()
+        .map(|left| {
+            let a = network.segments[trunks[left]];
+            let [x, y] = key(a.start);
+            let mut candidates = Vec::new();
+            for kx in x - 1..=x + 1 {
+                for ky in y - 1..=y + 1 {
+                    if let Some(found) = cells.get(&[kx, ky]) {
+                        candidates.extend(found.iter().copied().filter(|&right| right > left));
+                    }
+                }
+            }
+            candidates.sort_unstable();
+            let mut links = Vec::new();
+            for right in candidates {
+                let b = network.segments[trunks[right]];
+                let xy_distance =
+                    ((a.start[0] - b.start[0]).powi(2) + (a.start[1] - b.start[1]).powi(2)).sqrt();
+                if xy_distance <= f32::EPSILON || xy_distance > maximum_distance {
+                    continue;
+                }
+                let z = platform_z + (a.end[2].min(b.end[2]) - platform_z) * 0.45;
+                if z <= platform_z + 0.2 {
+                    continue;
+                }
+                let start = point_on_vertical(a, z);
+                let end = point_on_vertical(b, z);
+                let radius = a.start_radius_mm.min(b.start_radius_mm) * 0.65;
+                if avoidance.segment_hits(start, end, radius + options.model_clearance_mm) {
+                    continue;
+                }
+                links.push(SupportSegment {
+                    start,
+                    end,
+                    start_radius_mm: radius,
+                    end_radius_mm: radius,
+                    kind: SupportSegmentKind::Crosslink,
+                });
+            }
+            links
+        })
+        .collect();
+    network.segments.extend(links.into_iter().flatten());
 }
 
 fn point_on_vertical(segment: SupportSegment, z: f32) -> [f32; 3] {
@@ -694,14 +737,15 @@ fn add_advanced_supports_impl(
     }
     let supports = Manifold::batch_boolean(&solids, OpType::Add);
     check_manifold(&supports, "advanced support union")?;
-    let result = to_manifold(mesh)?.union(&supports);
+    let result = crate::to_manifold_accelerated(mesh)?.union(&supports);
     check_manifold(&result, "model and advanced support union")?;
-    let mut mesh = from_manifold(&result, "advanced supports")?;
+    let mut mesh = crate::from_manifold_accelerated(&result, "advanced supports")?;
     for vertex in mesh.tris.iter_mut().flatten() {
         if (vertex[2] - platform_z).abs() <= 0.1 {
             vertex[2] = platform_z;
         }
     }
+    crate::canonicalize_mesh(&mut mesh);
     Ok(mesh)
 }
 
@@ -741,13 +785,26 @@ struct AvoidanceTriangle {
 
 struct ModelAvoidance {
     triangles: Vec<AvoidanceTriangle>,
+    order: Vec<usize>,
+    nodes: Vec<AvoidanceNode>,
+}
+
+struct AvoidanceNode {
+    lo: [f32; 3],
+    hi: [f32; 3],
+    left: usize,
+    right: usize,
+    start: usize,
+    len: usize,
 }
 
 impl ModelAvoidance {
+    const LEAF_SIZE: usize = 12;
+
     fn new(mesh: &Mesh) -> Self {
-        let triangles = mesh
+        let triangles: Vec<_> = mesh
             .tris
-            .iter()
+            .par_iter()
             .filter(|triangle| triangle.iter().flatten().all(|value| value.is_finite()))
             .map(|&triangle| {
                 let mut lo = [f32::INFINITY; 3];
@@ -761,7 +818,62 @@ impl ModelAvoidance {
                 AvoidanceTriangle { triangle, lo, hi }
             })
             .collect();
-        Self { triangles }
+        let mut order: Vec<usize> = (0..triangles.len()).collect();
+        let mut nodes = Vec::new();
+        if !order.is_empty() {
+            Self::build_node(&triangles, &mut order, 0, &mut nodes);
+        }
+        Self {
+            triangles,
+            order,
+            nodes,
+        }
+    }
+
+    fn build_node(
+        triangles: &[AvoidanceTriangle],
+        order: &mut [usize],
+        start: usize,
+        nodes: &mut Vec<AvoidanceNode>,
+    ) -> usize {
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for &index in order.iter() {
+            for axis in 0..3 {
+                lo[axis] = lo[axis].min(triangles[index].lo[axis]);
+                hi[axis] = hi[axis].max(triangles[index].hi[axis]);
+            }
+        }
+        let node_index = nodes.len();
+        nodes.push(AvoidanceNode {
+            lo,
+            hi,
+            left: usize::MAX,
+            right: usize::MAX,
+            start,
+            len: order.len(),
+        });
+        if order.len() <= Self::LEAF_SIZE {
+            return node_index;
+        }
+        let axis = (0..3)
+            .max_by(|&left, &right| (hi[left] - lo[left]).total_cmp(&(hi[right] - lo[right])))
+            .unwrap_or(0);
+        order.sort_by(|&left, &right| {
+            let left_center = triangles[left].lo[axis] + triangles[left].hi[axis];
+            let right_center = triangles[right].lo[axis] + triangles[right].hi[axis];
+            left_center
+                .total_cmp(&right_center)
+                .then_with(|| left.cmp(&right))
+        });
+        let middle = order.len() / 2;
+        let (left_order, right_order) = order.split_at_mut(middle);
+        let left = Self::build_node(triangles, left_order, start, nodes);
+        let right = Self::build_node(triangles, right_order, start + middle, nodes);
+        nodes[node_index].left = left;
+        nodes[node_index].right = right;
+        nodes[node_index].len = 0;
+        node_index
     }
 
     fn segment_hits(&self, start: [f32; 3], end: [f32; 3], radius: f32) -> bool {
@@ -771,11 +883,34 @@ impl ModelAvoidance {
         let segment_hi = (0..3)
             .map(|axis| start[axis].max(end[axis]) + radius)
             .collect::<Vec<_>>();
-        self.triangles.iter().any(|triangle| {
-            (0..3).all(|axis| {
-                segment_lo[axis] <= triangle.hi[axis] && segment_hi[axis] >= triangle.lo[axis]
-            }) && capsule_intersects_triangle(start, end, radius, triangle.triangle)
-        })
+        let mut stack = Vec::new();
+        if !self.nodes.is_empty() {
+            stack.push(0);
+        }
+        while let Some(index) = stack.pop() {
+            let node = &self.nodes[index];
+            if !(0..3)
+                .all(|axis| segment_lo[axis] <= node.hi[axis] && segment_hi[axis] >= node.lo[axis])
+            {
+                continue;
+            }
+            if node.len > 0 {
+                for &triangle_index in &self.order[node.start..node.start + node.len] {
+                    let triangle = &self.triangles[triangle_index];
+                    if (0..3).all(|axis| {
+                        segment_lo[axis] <= triangle.hi[axis]
+                            && segment_hi[axis] >= triangle.lo[axis]
+                    }) && capsule_intersects_triangle(start, end, radius, triangle.triangle)
+                    {
+                        return true;
+                    }
+                }
+            } else {
+                stack.push(node.right);
+                stack.push(node.left);
+            }
+        }
+        false
     }
 }
 
@@ -1200,6 +1335,80 @@ mod tests {
                 && segment.start == points[1].position
                 && segment.end == points[0].position
         }));
+    }
+
+    #[test]
+    fn bvh_collision_queries_match_the_exhaustive_scan() {
+        let mut mesh = Mesh { tris: Vec::new() };
+        for index in 0..36 {
+            mesh.tris.extend(
+                cube_at(
+                    [
+                        (index % 6) as f32 * 3.0,
+                        (index / 6) as f32 * 2.0,
+                        4.0 + (index % 3) as f32,
+                    ],
+                    1.0 + (index % 2) as f32 * 0.25,
+                )
+                .tris,
+            );
+        }
+        let avoidance = ModelAvoidance::new(&mesh);
+        for index in 0..120 {
+            let start = [
+                (index * 37 % 190) as f32 * 0.1 - 2.0,
+                (index * 53 % 130) as f32 * 0.1 - 2.0,
+                (index * 29 % 80) as f32 * 0.1,
+            ];
+            let end = [
+                (index * 71 % 190) as f32 * 0.1 - 2.0,
+                (index * 17 % 130) as f32 * 0.1 - 2.0,
+                (index * 43 % 80) as f32 * 0.1,
+            ];
+            let radius = 0.05 + (index % 5) as f32 * 0.1;
+            let reference = mesh
+                .tris
+                .iter()
+                .any(|&triangle| capsule_intersects_triangle(start, end, radius, triangle));
+            assert_eq!(avoidance.segment_hits(start, end, radius), reference);
+        }
+    }
+
+    #[test]
+    fn routing_is_identical_across_thread_counts() {
+        let mesh = Mesh { tris: Vec::new() };
+        let points: Vec<_> = (0..32)
+            .map(|index| {
+                SupportPoint::new(
+                    [
+                        (index % 8) as f32 * 2.0,
+                        (index / 8) as f32 * 3.0,
+                        8.0 + (index % 3) as f32,
+                    ],
+                    SupportLevel::Medium,
+                )
+            })
+            .collect();
+        let route = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    build_support_network(
+                        &mesh,
+                        &points,
+                        0.0,
+                        AdvancedSupportOptions {
+                            structure: SupportStructure::Tree,
+                            crosslinks: true,
+                            ..AdvancedSupportOptions::default()
+                        },
+                    )
+                    .unwrap()
+                })
+        };
+        assert_eq!(route(1), route(4));
     }
 
     #[test]

@@ -2949,6 +2949,7 @@ dependencies = [
  "lumislice-mesh-ops",
  "lumislice-slice",
  "manifold-rust",
+ "rayon",
  "serde",
  "toml 0.8.23",
 ]

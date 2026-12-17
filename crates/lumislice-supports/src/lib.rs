@@ -1,7 +1,10 @@
 use lumislice_core::{Error, Result};
-use lumislice_mesh_ops::{check_manifold, from_manifold, to_manifold};
+use lumislice_mesh_ops::check_manifold;
+#[cfg(test)]
+use lumislice_mesh_ops::{from_manifold, to_manifold};
 use lumislice_slice::{Mesh, Tri};
 use manifold_rust::{csg_tree::CsgNode, linalg::Vec3, manifold::Manifold, types::OpType};
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
@@ -17,7 +20,10 @@ pub use advanced::{
 };
 pub use authoring::{contacts_in_contour, mirrored_positions, resample_stroke, SymmetryAxis};
 pub use estimate::{estimate_supports, estimate_supports_for_faces, SupportEstimate};
-pub use islands::{detect_layer_islands, LayerIsland};
+pub use islands::{
+    detect_layer_islands, detect_layer_islands_with_control, LayerIsland,
+    SUPPORT_GENERATION_CANCELLED,
+};
 
 const PROFILE_DATA: &str = include_str!("../../lumislice-core/data/supports/profiles.toml");
 
@@ -233,7 +239,7 @@ pub fn detect_overhangs(mesh: &Mesh, overhang_angle_degrees: f32) -> Vec<Contact
     let threshold = -overhang_angle_degrees.to_radians().cos();
     let platform_z = mesh.bounds().0[2] + 0.05;
     mesh.tris
-        .iter()
+        .par_iter()
         .filter_map(|triangle| {
             let normal = triangle_normal(triangle)?;
             if normal[2] >= threshold || triangle_centroid(triangle)[2] <= platform_z {
@@ -290,7 +296,7 @@ fn connected_overhang_patches(
     let platform_z = mesh.bounds().0[2] + 0.05;
     let qualifying: Vec<bool> = mesh
         .tris
-        .iter()
+        .par_iter()
         .enumerate()
         .map(|(index, triangle)| {
             !excluded.contains(&index)
@@ -486,8 +492,8 @@ pub fn auto_support_points_with_profile(
         Vec::new()
     } else {
         patches
-            .iter()
-            .flat_map(|patch| sample_patch_xy(mesh, patch, spacing))
+            .par_iter()
+            .flat_map_iter(|patch| sample_patch_xy(mesh, patch, spacing).into_iter())
             .collect()
     };
     contacts.sort_by(|left, right| {
@@ -499,10 +505,13 @@ pub fn auto_support_points_with_profile(
     let mut selected = select_spaced(islands, contacts, spacing);
     let index = VerticalTriangleIndex::new(mesh);
     let build_plate_z = mesh.bounds().0[2];
-    selected.retain(|contact| {
-        contact.kind == ContactKind::Island
-            || index.column_is_clear(mesh, build_plate_z, contact.position)
-    });
+    selected = selected
+        .into_par_iter()
+        .filter(|contact| {
+            contact.kind == ContactKind::Island
+                || index.column_is_clear(mesh, build_plate_z, contact.position)
+        })
+        .collect();
     Ok(selected)
 }
 
@@ -512,9 +521,40 @@ pub fn auto_support_points_with_profile_and_machine(
     machine: &lumislice_core::MachineProfile,
     layer_height_mm: f32,
 ) -> Result<Vec<ContactPoint>> {
+    auto_support_points_with_profile_and_machine_control(
+        mesh,
+        profile,
+        machine,
+        layer_height_mm,
+        |_, _| {},
+        || false,
+    )
+}
+
+pub fn auto_support_points_with_profile_and_machine_control(
+    mesh: &Mesh,
+    profile: SupportProfile,
+    machine: &lumislice_core::MachineProfile,
+    layer_height_mm: f32,
+    progress: impl Fn(u32, u32) + Sync,
+    cancelled: impl Fn() -> bool + Sync,
+) -> Result<Vec<ContactPoint>> {
     profile.validate()?;
+    if cancelled() {
+        return Err(Error::Invalid(SUPPORT_GENERATION_CANCELLED.into()));
+    }
     let existing = auto_support_points_with_profile(mesh, profile, layer_height_mm)?;
-    let layer_islands = detect_layer_islands(mesh, machine, layer_height_mm, 1)?;
+    let layer_islands = detect_layer_islands_with_control(
+        mesh,
+        machine,
+        layer_height_mm,
+        1,
+        progress,
+        &cancelled,
+    )?;
+    if cancelled() {
+        return Err(Error::Invalid(SUPPORT_GENERATION_CANCELLED.into()));
+    }
     let density_scale = if profile.density_percent <= 0.0 {
         f32::INFINITY
     } else {
@@ -745,6 +785,55 @@ fn point_on_segment_xy(point: [f32; 2], a: [f32; 3], b: [f32; 3]) -> bool {
     dx * dx + dy * dy <= 1.0e-10
 }
 
+fn support_columns_are_disjoint(
+    points: &[SupportPoint],
+    profiles: &[SupportProfile],
+    profile_of_point: &[usize],
+) -> bool {
+    let radii: Vec<f32> = profiles
+        .iter()
+        .map(|profile| {
+            let pillar_radius = profile.pillar_diameter_mm * 0.5;
+            let raft_radius = pillar_radius * profile.raft_area_ratio_percent / 100.0;
+            pillar_radius
+                .max(profile.contact_diameter_mm * 0.5)
+                .max(profile.contact_tip_diameter_mm * 0.5)
+                .max(raft_radius)
+        })
+        .collect();
+    let cell = f64::from(radii.iter().copied().fold(0.0_f32, f32::max) * 2.0);
+    if !cell.is_finite() || cell <= 0.0 {
+        return false;
+    }
+    let key = |position: [f32; 3]| {
+        [
+            (f64::from(position[0]) / cell).floor() as i64,
+            (f64::from(position[1]) / cell).floor() as i64,
+        ]
+    };
+    let mut cells = HashMap::<[i64; 2], Vec<usize>>::new();
+    for (index, point) in points.iter().enumerate() {
+        let [x, y] = key(point.position);
+        let radius = radii[profile_of_point[index]];
+        for kx in x - 1..=x + 1 {
+            for ky in y - 1..=y + 1 {
+                if let Some(existing) = cells.get(&[kx, ky]) {
+                    for &other in existing {
+                        let dx = f64::from(point.position[0] - points[other].position[0]);
+                        let dy = f64::from(point.position[1] - points[other].position[1]);
+                        let combined = f64::from(radius + radii[profile_of_point[other]]);
+                        if dx * dx + dy * dy <= combined * combined {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        cells.entry([x, y]).or_default().push(index);
+    }
+    true
+}
+
 pub fn add_support_points(mesh: &Mesh, points: &[SupportPoint]) -> Result<Mesh> {
     add_support_points_on_platform(mesh, points, mesh.bounds().0[2])
 }
@@ -796,31 +885,26 @@ fn add_support_points_impl(
         };
         profile_of_point.push(index);
     }
-    let mesh = to_manifold(mesh)?;
+    let mesh = to_manifold_accelerated(mesh)?;
 
-    // Columns are built and batch-unioned in parallel, one slab of the plate
-    // (sorted along X) per worker, so each worker's columns are spatially
-    // close. The slab order is fixed, which keeps the output deterministic.
+    let disjoint = support_columns_are_disjoint(points, &profiles, &profile_of_point);
     let mut order: Vec<usize> = (0..points.len()).collect();
     order.sort_by(|&left, &right| {
         points[left].position[0]
             .total_cmp(&points[right].position[0])
             .then(left.cmp(&right))
     });
-    let workers = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .clamp(1, 16)
-        .min(points.len());
+    let workers = 16.min(points.len());
     let chunk = points.len().div_ceil(workers);
     let profiles = &profiles;
     let profile_of_point = &profile_of_point;
-    let slabs: Vec<Result<Manifold>> = std::thread::scope(|scope| {
+    let slabs: Vec<Result<Vec<Manifold>>> = std::thread::scope(|scope| {
         let handles: Vec<_> = order
             .chunks(chunk)
             .map(|indices| {
-                scope.spawn(move || -> Result<Manifold> {
+                scope.spawn(move || -> Result<Vec<Manifold>> {
                     let mut builder = ColumnBuilder::default();
-                    let mut leaves = Vec::with_capacity(indices.len());
+                    let mut columns = Vec::with_capacity(indices.len());
                     for &index in indices {
                         let profile_index = profile_of_point[index];
                         let column = builder.column(
@@ -830,11 +914,9 @@ fn add_support_points_impl(
                             points[index].position,
                         );
                         check_manifold(&column, "support column")?;
-                        leaves.push(CsgNode::leaf(column.into_impl()));
+                        columns.push(column);
                     }
-                    let slab = Manifold::from_impl(CsgNode::op_n(OpType::Add, leaves).evaluate());
-                    check_manifold(&slab, "support union")?;
-                    Ok(slab)
+                    Ok(columns)
                 })
             })
             .collect();
@@ -847,15 +929,161 @@ fn add_support_points_impl(
             })
             .collect()
     });
-    let mut leaves = Vec::with_capacity(slabs.len());
+    let mut columns = Vec::with_capacity(points.len());
     for slab in slabs {
-        leaves.push(CsgNode::leaf(slab?.into_impl()));
+        columns.extend(slab?);
     }
-    let supports = Manifold::from_impl(CsgNode::op_n(OpType::Add, leaves).evaluate());
-    check_manifold(&supports, "support union")?;
-    let result = mesh.union(&supports);
+    let mut leaves = if disjoint {
+        vec![CsgNode::leaf(Manifold::compose(&columns).into_impl())]
+    } else {
+        columns
+            .into_iter()
+            .map(|column| CsgNode::leaf(column.into_impl()))
+            .collect()
+    };
+    leaves.push(CsgNode::leaf(mesh.into_impl()));
+    let result = Manifold::from_impl(CsgNode::op_n(OpType::Add, leaves).evaluate());
     check_manifold(&result, "support union")?;
-    from_manifold(&result, "support union")
+    let mut mesh = from_manifold_accelerated(&result, "support union")?;
+    canonicalize_mesh(&mut mesh);
+    Ok(mesh)
+}
+
+fn from_manifold_accelerated(manifold: &Manifold, operation: &str) -> Result<Mesh> {
+    check_manifold(manifold, operation)?;
+    if manifold.is_empty() {
+        return Err(Error::Invalid(format!(
+            "{operation} produced an empty mesh"
+        )));
+    }
+    let mesh_gl = manifold.get_mesh_glp::<f32, u32>(-1);
+    let tris = mesh_gl
+        .tri_verts
+        .chunks_exact(3)
+        .map(|indices| {
+            let mut triangle = [[0.0; 3]; 3];
+            for (corner, index) in indices.iter().enumerate() {
+                triangle[corner] = mesh_gl.get_vert_pos(*index as usize);
+            }
+            triangle
+        })
+        .collect();
+    Ok(Mesh { tris })
+}
+
+fn to_manifold_accelerated(mesh: &Mesh) -> Result<Manifold> {
+    if mesh.tris.is_empty() {
+        return Err(Error::Invalid("the input mesh has no triangles".into()));
+    }
+    let mut vertices = Vec::with_capacity(mesh.tris.len() * 2);
+    let mut tri_verts = Vec::with_capacity(mesh.tris.len() * 3);
+    let mut welded = HashMap::<[u32; 3], u32>::with_capacity(mesh.tris.len());
+    let mut edges = HashMap::<(u32, u32), (usize, i32)>::with_capacity(mesh.tris.len() * 3 / 2);
+    let mut faces = HashSet::with_capacity(mesh.tris.len());
+    let mut boundary_edge_count = 0_usize;
+    let mut non_manifold_edge_count = 0_usize;
+    let mut inconsistent_edge_count = 0_usize;
+    let mut degenerate_face_count = 0_usize;
+    let mut duplicate_face_count = 0_usize;
+    let mut non_finite_vertex_count = 0_usize;
+    for triangle in &mesh.tris {
+        let mut face = [0_u32; 3];
+        for (corner, vertex) in triangle.iter().enumerate() {
+            if !vertex.iter().all(|value| value.is_finite()) {
+                non_finite_vertex_count += 1;
+            }
+            let key = vertex.map(f32::to_bits);
+            face[corner] = *welded.entry(key).or_insert_with(|| {
+                let index = vertices.len() as u32;
+                vertices.push(*vertex);
+                index
+            });
+        }
+        tri_verts.extend_from_slice(&face);
+        let mut sorted = face;
+        sorted.sort_unstable();
+        if !faces.insert(sorted) {
+            duplicate_face_count += 1;
+        }
+        if face[0] == face[1]
+            || face[1] == face[2]
+            || face[2] == face[0]
+            || cross(
+                sub(triangle[1], triangle[0]),
+                sub(triangle[2], triangle[0]),
+            )
+            .iter()
+            .map(|value| value * value)
+            .sum::<f32>()
+            .sqrt()
+                <= 1.0e-20
+        {
+            degenerate_face_count += 1;
+        }
+        for corner in 0..3 {
+            let a = face[corner];
+            let b = face[(corner + 1) % 3];
+            let edge = (a.min(b), a.max(b));
+            let entry = edges.entry(edge).or_insert((0, 0));
+            entry.0 += 1;
+            entry.1 += if a < b { 1 } else { -1 };
+        }
+    }
+    for (count, direction) in edges.values() {
+        match count {
+            1 => boundary_edge_count += 1,
+            2 if *direction != 0 => inconsistent_edge_count += 1,
+            _ if *count > 2 => non_manifold_edge_count += 1,
+            _ => {}
+        }
+    }
+    if non_finite_vertex_count > 0 {
+        return Err(Error::Invalid(format!(
+            "mesh validation rejected non-finite geometry: non-finite vertices={non_finite_vertex_count}"
+        )));
+    }
+    if boundary_edge_count != 0
+        || non_manifold_edge_count != 0
+        || inconsistent_edge_count != 0
+        || degenerate_face_count != 0
+        || duplicate_face_count != 0
+    {
+        return Err(Error::Invalid(format!(
+            "mesh validation failed: boundary edges={boundary_edge_count}, non-manifold edges={non_manifold_edge_count}, inconsistent edges={inconsistent_edge_count}, degenerate faces={degenerate_face_count}, duplicate faces={duplicate_face_count}"
+        )));
+    }
+    let mut vert_properties = Vec::with_capacity(vertices.len() * 3);
+    for vertex in vertices {
+        vert_properties.extend_from_slice(&vertex);
+    }
+    let mesh_gl = manifold_rust::types::MeshGLP {
+        num_prop: 3,
+        vert_properties,
+        tri_verts,
+        ..Default::default()
+    };
+    let manifold = Manifold::from_mesh_glp(&mesh_gl);
+    check_manifold(&manifold, "mesh import")?;
+    if manifold.has_self_intersections() {
+        return Err(Error::Invalid(
+            "mesh validation failed: self-intersections detected".into(),
+        ));
+    }
+    Ok(manifold)
+}
+
+fn canonicalize_mesh(mesh: &mut Mesh) {
+    mesh.tris.sort_by(|left, right| {
+        for (left_vertex, right_vertex) in left.iter().zip(right) {
+            for axis in 0..3 {
+                let ordering = left_vertex[axis].total_cmp(&right_vertex[axis]);
+                if ordering != std::cmp::Ordering::Equal {
+                    return ordering;
+                }
+            }
+        }
+        std::cmp::Ordering::Equal
+    });
 }
 
 pub fn add_supports(mesh: &Mesh, level: SupportLevel) -> Result<Mesh> {
@@ -899,7 +1127,7 @@ fn connected_components(mesh: &Mesh) -> Vec<Component> {
         members[component].push(index);
     }
     members
-        .iter()
+        .par_iter()
         .map(|indices| component_from(mesh, indices))
         .collect()
 }
@@ -1526,6 +1754,78 @@ mod tests {
                 .len()
                 < baseline.len()
         );
+    }
+
+    #[test]
+    fn accelerated_import_validates_topology_and_self_intersections() {
+        assert!(to_manifold_accelerated(&cube(4.0, 0.0)).is_ok());
+        let mut open = cube(4.0, 0.0);
+        open.tris.pop();
+        assert!(to_manifold_accelerated(&open).is_err());
+        let mut intersecting = cube(4.0, 0.0);
+        intersecting
+            .tris
+            .extend(translated(cube(4.0, 0.0), [1.0, 0.0, 0.0]).tris);
+        let error = match to_manifold_accelerated(&intersecting) {
+            Err(error) => error,
+            Ok(_) => panic!("self-intersecting mesh passed validation"),
+        };
+        assert!(error.to_string().contains("self-intersections"));
+    }
+
+    #[test]
+    fn disjoint_column_detection_retains_the_overlapping_fallback() {
+        let profiles = vec![SupportProfile::default()];
+        let profile_of_point = vec![0, 0];
+        let separate = [
+            SupportPoint::new([0.0, 0.0, 5.0], SupportLevel::Medium),
+            SupportPoint::new([5.0, 0.0, 5.0], SupportLevel::Medium),
+        ];
+        assert!(support_columns_are_disjoint(
+            &separate,
+            &profiles,
+            &profile_of_point
+        ));
+        let overlapping = [
+            SupportPoint::new([0.0, 0.0, 5.0], SupportLevel::Medium),
+            SupportPoint::new([0.5, 0.0, 5.0], SupportLevel::Medium),
+        ];
+        assert!(!support_columns_are_disjoint(
+            &overlapping,
+            &profiles,
+            &profile_of_point
+        ));
+    }
+
+    #[test]
+    fn automatic_contacts_are_identical_across_thread_counts() {
+        let mesh = noisy_mesh(19, 24);
+        let detect = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| auto_support_points(&mesh, SupportLevel::Medium, 0.05).unwrap())
+        };
+        assert_eq!(detect(1), detect(4));
+    }
+
+    #[test]
+    fn support_geometry_is_identical_across_thread_counts() {
+        let mesh = cube(4.0, 0.0);
+        let points = [
+            SupportPoint::new([5.0, 5.0, 6.0], SupportLevel::Medium),
+            SupportPoint::new([8.0, 2.0, 4.0], SupportLevel::Light),
+            SupportPoint::new([-2.0, 1.0, 5.0], SupportLevel::Heavy),
+        ];
+        let generate = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| add_support_points(&mesh, &points).unwrap())
+        };
+        assert_eq!(generate(1).tris, generate(4).tris);
     }
 
     #[test]
