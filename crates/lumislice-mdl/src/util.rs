@@ -121,6 +121,43 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     serde_json::from_slice(&bytes).map_err(|e| Error::json(path, e))
 }
 
+#[cfg(unix)]
+pub(crate) fn same_file(left: &Path, right: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(left), fs::metadata(right)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn same_file(left: &Path, right: &Path) -> bool {
+    match (File::open(left), File::open(right)) {
+        (Ok(left), Ok(right)) => match (file_identity(&left), file_identity(&right)) {
+            (Some(left), Some(right)) => left == right,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+fn file_identity(file: &File) -> Option<(u32, u32, u32)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION is a valid output buffer.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the file handle is live and info is a valid writable output buffer.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
+    (ok != 0).then_some((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
 pub fn replace_file(source: &Path, destination: &Path) -> Result<()> {
     #[cfg(windows)]
     {

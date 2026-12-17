@@ -1,6 +1,7 @@
 use crate::store::{link_or_copy_regular, LinkMode, Store, StoreFile};
 use crate::util::{
-    atomic_write, safe_relative_path, sha256_bytes, temporary_path, valid_app_id, valid_id,
+    atomic_write, safe_relative_path, same_file, sha256_bytes, temporary_path, valid_app_id,
+    valid_id,
 };
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -280,22 +281,5 @@ fn remove_staging(path: &Path) -> Result<()> {
         Ok(_) => fs::remove_file(path).map_err(|e| Error::io(path, e)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(Error::io(path, e)),
-    }
-}
-
-#[cfg(unix)]
-fn same_file(left: &Path, right: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (fs::metadata(left), fs::metadata(right)) {
-        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-        _ => false,
-    }
-}
-
-#[cfg(windows)]
-fn same_file(left: &Path, right: &Path) -> bool {
-    match (fs::canonicalize(left), fs::canonicalize(right)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
     }
 }

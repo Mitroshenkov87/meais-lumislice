@@ -1,6 +1,6 @@
 use crate::util::{
-    atomic_json, atomic_write, normalized_sha256, replace_file, sha256_file, sync_directory,
-    temporary_path,
+    atomic_json, atomic_write, normalized_sha256, replace_file, same_file, sha256_file,
+    sync_directory, temporary_path,
 };
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -384,23 +384,6 @@ pub fn link_or_copy_regular(source: &Path, destination: &Path, suffix: &str) -> 
         let _ = fs::remove_file(&temporary);
     }
     result
-}
-
-#[cfg(unix)]
-fn same_file(left: &Path, right: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (fs::metadata(left), fs::metadata(right)) {
-        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-        _ => false,
-    }
-}
-
-#[cfg(windows)]
-fn same_file(left: &Path, right: &Path) -> bool {
-    match (fs::canonicalize(left), fs::canonicalize(right)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
 }
 
 fn walk_regular_files(root: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
