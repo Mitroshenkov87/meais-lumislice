@@ -2,8 +2,45 @@
 //! Geometry uses standard plane-triangle intersection and even-odd scanline fill.
 
 use lumislice_core::LayerImage;
+use serde::{Deserialize, Serialize};
+use std::{fmt, str::FromStr};
 
+pub mod gpu;
 pub mod stl;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SlicerBackend {
+    #[default]
+    Auto,
+    Cpu,
+    Gpu,
+}
+
+impl fmt::Display for SlicerBackend {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Auto => "auto",
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
+        })
+    }
+}
+
+impl FromStr for SlicerBackend {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "auto" => Ok(Self::Auto),
+            "cpu" => Ok(Self::Cpu),
+            "gpu" => Ok(Self::Gpu),
+            _ => Err(format!(
+                "unknown slicer backend {value:?}; expected auto, cpu, or gpu"
+            )),
+        }
+    }
+}
 
 pub type Vec3 = [f32; 3];
 pub type Tri = [Vec3; 3];
@@ -214,6 +251,15 @@ mod tests {
             }
         }
         img
+    }
+
+    #[test]
+    fn slicer_backend_values_parse_and_display() {
+        assert_eq!(SlicerBackend::default(), SlicerBackend::Auto);
+        for backend in [SlicerBackend::Auto, SlicerBackend::Cpu, SlicerBackend::Gpu] {
+            assert_eq!(backend.to_string().parse(), Ok(backend));
+        }
+        assert!("software".parse::<SlicerBackend>().is_err());
     }
 
     #[test]

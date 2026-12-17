@@ -11,4 +11,8 @@ workspace = true
 
 [dependencies]
 lumislice-core = { path = "../lumislice-core" }
+bytemuck.workspace = true
+pollster.workspace = true
+serde.workspace = true
 thiserror.workspace = true
+wgpu = { workspace = true, features = ["dx12", "gles", "metal", "vulkan"] }

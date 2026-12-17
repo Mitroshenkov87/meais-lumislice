@@ -7,7 +7,7 @@ This document describes how Lumislice is organised and which parts exist today. 
 - Pick a printer from the built-in list and print: no manual parameter entry.
 - Write the files the printers read as-is through the native format registry, covering 196 built-in defaults and explicitly blocking the 2 defaults without an implemented writer.
 - One engine shared by the command-line tool and the desktop application.
-- Slicing on the CPU, with GPU slicing as a possible future backend.
+- Slicing on the CPU, with an optional wgpu compute backend and automatic CPU fallback in `auto` mode.
 
 ## Workspace layout
 
@@ -55,10 +55,14 @@ model file ─► import ─► repair ─► scale ─► orient
 
 ## Slicing: CPU reference and optional GPU mode
 
-- **CPU is the implemented path.** It is deterministic and runs everywhere.
-- **GPU slicing is optional future work** *(planned)*, built on wgpu compute/raster passes: rasterise triangle cross-sections or coverage per layer into a texture, then read back the layer image. The existing wgpu code renders the GUI viewport; it does not slice models.
-- **Equivalence rule:** a future GPU path must produce identical layers within an anti-aliasing tolerance. A test must slice the same model through both paths and compare every layer pixel by pixel, allowing a small per-pixel grayscale difference only on edge pixels. The CPU result is the oracle.
-- A future backend selector must validate availability before falling back to CPU. No `--slicer cpu|gpu` option or GPU slicing setting exists today.
+- **CPU is the deterministic reference path.** Triangle/plane intersection, Z-chunking, layer scheduling, anti-aliasing accumulation, morphology, blur, grayscale calibration and printer masks remain shared CPU code.
+- **The optional GPU path is implemented in `lumislice-slice/src/gpu.rs`.** A wgpu compute pass marks even-odd scanline crossings in an atomic parity buffer; a second pass resolves each row into an 8-bit layer bitmap. The GUI viewport renderer is separate from this headless device and does not require a window or surface.
+- **Anti-aliasing uses the same sample origins as CPU.** Each GPU sample is read back and accumulated by the shared code, so grayscale averaging and all later layer processing follow the CPU path. Buffer limits, malformed inputs and readback failures are reported as backend errors.
+- **Selection and fallback:** `PrintSettings::slicer_backend` stores `auto` (default), `cpu`, or `gpu`. `auto` probes for an adapter, uses GPU when available, and retries the complete job on CPU after a probe or GPU execution failure. Explicit `gpu` returns an availability/execution error instead of silently changing the requested backend. Slice results record the actual backend, adapter and fallback reason.
+- **Interfaces:** the standalone and headless CLI accept `--slicer auto|cpu|gpu`; `job.slice` accepts the same per-run control/MCP override; full settings operations persist the field. The GUI selector is under **Prepare → Advanced → Slicer Backend**, with a command-palette action to cycle the setting. GUI and CLI completion status identify the backend that ran.
+- **Equivalence tests:** binary layers must match CPU exactly. Anti-aliased layers allow a maximum per-pixel difference of one gray level. Tests compare direct rasterization and complete engine jobs, run on software adapters such as llvmpipe/lavapipe, and print an explicit skip message when no adapter exists.
+- **Benchmark:** `lumislice bench-slice <model> [printer/geometry options]` loads and prepares one scene, then times full CPU and forced-GPU slicing, reports the adapter, speed ratio and pixel differences. GPU device/shader setup, transfers and readback are included. Small models and software adapters can be slower on GPU; the command is a measurement tool, not a claim of universal acceleration.
+- GPU island/overhang issue analysis is not implemented; existing layer issue analysis remains CPU-based.
 
 ## Printer database
 
@@ -107,11 +111,11 @@ The GUI integration is split between `lumislice-gui/src/text_generation.rs`, `ge
 - Unit tests per crate; round-trip tests for implemented file formats.
 - End-to-end tests: slice the sample cube, write each format, read it back.
 - External check with the UVtools command-line tool on produced files.
-- CPU/GPU layer equivalence test once the GPU mode exists.
+- CPU/GPU layer equivalence tests: exact binary pixels and a one-gray-level AA tolerance, with explicit no-adapter skips.
 - Printer database integrity test: unique ids, positive dimensions, a source on every entry.
 
 ## Roadmap
 
-1. Optional GPU slicing and GPU issue analysis, with profiling and pixel-equivalence tests.
+1. GPU island/overhang issue analysis on the optional wgpu backend, with CPU-equivalence coverage and profiling.
 2. CXLINE writers only after authoritative specifications or validated vendor artifacts resolve their formats. Physical Carima CRMASLICE and Phrozen SLC acceptance also remains to be validated.
 3. Other deferred proposals and their demand/implementation constraints are tracked in `feature-research.md`.

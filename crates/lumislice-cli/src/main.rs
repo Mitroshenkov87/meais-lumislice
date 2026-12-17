@@ -1,3 +1,4 @@
+mod bench;
 mod control;
 mod mcp;
 
@@ -12,6 +13,7 @@ use std::path::PathBuf;
 
 const USAGE: &str =
     "Usage: lumislice <input.stl|input.obj|input.3mf|input.lmsproj> <output> [options]
+       lumislice bench-slice <input.stl|input.obj|input.3mf> [printer/geometry options]
        lumislice mcp --backend headless [--project path]
        lumislice mcp --backend gui [--endpoint path] [--read-only]
        lumislice control <operation> [JSON arguments] [--backend headless|gui] [--project path]
@@ -23,6 +25,7 @@ Options:
   --bottom-exposure <s>   Bottom layer exposure (default: 30)
   --bottom-layers <n>     Number of bottom layers (default: 5)
   --anti-alias-level <n>  Grayscale AA sampling level, 1-16 (default: 1)
+  --slicer <backend>      Slicer backend: auto, cpu, or gpu (default: auto)
   --blur-level <n>        Layer blur radius, 0-16 (default: 0)
   --xy-compensation <mm>  Positive shrinks and negative expands layers, -10 to 10
   --morphology <mode>     none, erode, or dilate (default: none)
@@ -197,6 +200,12 @@ fn main() {
 
 fn run() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<String> = env::args().skip(1).collect();
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "bench-slice")
+    {
+        return bench::run(&arguments[1..]).map_err(|error| io::Error::other(error).into());
+    }
     if arguments.first().is_some_and(|argument| argument == "mcp") {
         return mcp::run(&arguments[1..]).map_err(|error| io::Error::other(error).into());
     }
@@ -390,6 +399,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Config>, 
                     overrides.anti_alias_level = Some(level);
                 }
                 "--blur-level" => overrides.advanced.blur_level = Some(parse_value(name, &value)?),
+                "--slicer" => {
+                    overrides.advanced.slicer_backend =
+                        Some(value.parse().map_err(|error: String| {
+                            format!("{name} requires auto, cpu, or gpu: {error}")
+                        })?)
+                }
                 "--xy-compensation" => {
                     overrides.advanced.xy_compensation_mm = Some(parse_value(name, &value)?)
                 }
@@ -968,6 +983,29 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(configured.format, OutputFormat::Ctb);
+    }
+
+    #[test]
+    fn parses_slicer_backend() {
+        let config = parse_args([
+            "in.stl".into(),
+            "out.ctb".into(),
+            "--slicer".into(),
+            "gpu".into(),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            config.advanced.slicer_backend,
+            Some(lumislice_slice::SlicerBackend::Gpu)
+        );
+        let error = parse_args([
+            "in.stl".into(),
+            "out.ctb".into(),
+            "--slicer".into(),
+            "software".into(),
+        ]);
+        assert!(error.is_err());
     }
 
     #[test]

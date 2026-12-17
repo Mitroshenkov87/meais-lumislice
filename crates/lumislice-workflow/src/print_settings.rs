@@ -149,6 +149,8 @@ pub struct PrintSettings {
     pub anti_alias_level: u32,
     pub blur_level: u32,
     #[serde(default)]
+    pub slicer_backend: lumislice_slice::SlicerBackend,
+    #[serde(default)]
     pub xy_compensation_mm: f32,
     #[serde(default)]
     pub morphology: MorphologyOperation,
@@ -240,6 +242,7 @@ impl PrintSettings {
             light_off_delay_s: defaults.default_light_off_delay_s.unwrap_or(0.5),
             anti_alias_level: 1,
             blur_level: 0,
+            slicer_backend: lumislice_slice::SlicerBackend::Auto,
             xy_compensation_mm: 0.0,
             morphology: MorphologyOperation::None,
             morphology_radius_px: 0,

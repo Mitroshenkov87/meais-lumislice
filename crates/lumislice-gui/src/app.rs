@@ -1639,6 +1639,7 @@ impl LumisliceApp {
             Command::BatchMeshExport => {
                 idle && self.scene.models().iter().any(|model| !model.hidden)
             }
+            Command::CycleSlicerBackend => idle,
             Command::Slice => {
                 idle && !self.models_for_slicing().is_empty()
                     && !self.slicing_out_of_bounds()
@@ -1737,6 +1738,17 @@ impl LumisliceApp {
                 self.selected_support = None;
                 self.two_point_start = None;
                 self.set_workspace_tab(WorkspaceTab::Prepare);
+            }
+            Command::CycleSlicerBackend => {
+                let next = match self.print_profile.settings().slicer_backend {
+                    lumislice_slice::SlicerBackend::Auto => lumislice_slice::SlicerBackend::Cpu,
+                    lumislice_slice::SlicerBackend::Cpu => lumislice_slice::SlicerBackend::Gpu,
+                    lumislice_slice::SlicerBackend::Gpu => lumislice_slice::SlicerBackend::Auto,
+                };
+                self.print_profile.settings_mut().slicer_backend = next;
+                self.invalidate_job();
+                self.status = format!("{}: {next}", self.t(Text::SlicerBackend));
+                self.status_is_error = false;
             }
             Command::Slice => self.start_slicing(ctx),
             Command::Export => self.start_export(ctx),
@@ -2979,10 +2991,24 @@ impl LumisliceApp {
                     }
                     return;
                 }
+                let mut backend_status = format!(
+                    "{}: {}",
+                    self.t(Text::SlicerBackend),
+                    jobs[0]
+                        .slicer_backend
+                        .map(|backend| backend.to_string())
+                        .unwrap_or_default()
+                );
+                if let Some(adapter) = &jobs[0].gpu_adapter {
+                    backend_status.push_str(&format!(" · {adapter}"));
+                }
+                if jobs[0].gpu_fallback.is_some() {
+                    backend_status.push_str(&format!(" · {}", self.t(Text::GpuFallback)));
+                }
                 if platform_id == self.platforms.active_id() {
                     if revision == self.revision {
                         let estimate = PrintEstimate::from_job(&jobs[0].job);
-                        self.status = self.t(Text::SliceDone).to_owned();
+                        self.status = format!("{} · {backend_status}", self.t(Text::SliceDone));
                         self.status_is_error = false;
                         self.layer_selection = LayerSelection::default();
                         self.layer_view.reset();
@@ -3016,7 +3042,7 @@ impl LumisliceApp {
                     };
                     match self.platforms.complete_parameter_slice(key, jobs, format) {
                         SliceCompletion::Applied => {
-                            self.status = self.t(Text::SliceDone).to_owned();
+                            self.status = format!("{} · {backend_status}", self.t(Text::SliceDone));
                             self.status_is_error = false;
                         }
                         SliceCompletion::Stale | SliceCompletion::Missing => {}
@@ -4215,7 +4241,52 @@ impl LumisliceApp {
         });
     }
 
+    fn slicer_backend_controls(&mut self, ui: &mut egui::Ui) {
+        let previous = self.print_profile.settings().slicer_backend;
+        let mut selected = previous;
+        ui.add_enabled_ui(self.busy.is_none(), |ui| {
+            layout::property_grid(ui, "slicer-backend-grid", |ui| {
+                ui.label(self.t(Text::SlicerBackend));
+                layout::property_cell(ui, |ui| {
+                    egui::ComboBox::from_id_salt("slicer-backend")
+                        .selected_text(self.t(match selected {
+                            lumislice_slice::SlicerBackend::Auto => Text::BackendAuto,
+                            lumislice_slice::SlicerBackend::Cpu => Text::BackendCpu,
+                            lumislice_slice::SlicerBackend::Gpu => Text::BackendGpu,
+                        }))
+                        .show_ui(ui, |ui| {
+                            for (backend, text) in [
+                                (lumislice_slice::SlicerBackend::Auto, Text::BackendAuto),
+                                (lumislice_slice::SlicerBackend::Cpu, Text::BackendCpu),
+                                (lumislice_slice::SlicerBackend::Gpu, Text::BackendGpu),
+                            ] {
+                                ui.selectable_value(&mut selected, backend, self.t(text));
+                            }
+                        });
+                });
+                ui.end_row();
+            });
+        });
+        ui.label(
+            RichText::new(self.t(Text::SlicerBackendHint))
+                .color(theme::MUTED)
+                .small(),
+        );
+        if selected != previous {
+            self.print_profile.settings_mut().slicer_backend = selected;
+            self.invalidate_job();
+        }
+    }
+
     fn advanced_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        layout::section(
+            ui,
+            "slicer-backend-section",
+            self.t(Text::SlicerBackend),
+            false,
+            None,
+            |ui| self.slicer_backend_controls(ui),
+        );
         layout::section(
             ui,
             "transform-section",
@@ -10182,6 +10253,7 @@ fn settings_change_requires_new_layers(before: &PrintSettings, after: &PrintSett
     before.layer_height_mm != after.layer_height_mm
         || before.variable_layers != after.variable_layers
         || before.anti_alias_level != after.anti_alias_level
+        || before.slicer_backend != after.slicer_backend
         || before.blur_level != after.blur_level
         || before.xy_compensation_mm != after.xy_compensation_mm
         || before.morphology != after.morphology
