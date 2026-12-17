@@ -10,7 +10,10 @@ pub use advanced::{
     shell_selection_report, AdvancedRepairAction, AdvancedRepairReport, MeshShell, SharpTriangle,
 };
 pub use intersections::MeshIntersection;
-pub use operations::{boolean, cut, split, BooleanOperation, Plane, SplitMesh};
+pub use operations::{
+    boolean, cut, split, split_with_connectors, BooleanOperation, ConnectedParts, ConnectorKind,
+    ConnectorOptions, Plane, SplitMesh,
+};
 pub use prepare::{
     auto_orient, prepare_generated_mesh, scale_to_height, HollowOptions, OrientationReport,
     PrepOptions, PrepReport,

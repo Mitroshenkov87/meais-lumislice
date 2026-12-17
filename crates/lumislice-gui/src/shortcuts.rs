@@ -523,7 +523,8 @@ fn default_bindings(command: Command) -> &'static [KeyBinding] {
         | Command::Align(_)
         | Command::Distribute(_)
         | Command::ArrayCopy
-        | Command::BatchMeshExport => &[],
+        | Command::BatchMeshExport
+        | Command::CutPreview => &[],
     }
 }
 

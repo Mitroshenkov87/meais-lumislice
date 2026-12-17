@@ -285,6 +285,13 @@ struct HistoryEntry {
     selection_after: SelectionSnapshot,
 }
 
+#[derive(Clone, Debug)]
+pub struct WorldGeometryEdit {
+    pub primary: ModelId,
+    pub parts: Vec<(String, Mesh)>,
+    pub consumed: Vec<ModelId>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GeometryEditReport {
     pub models_removed: usize,
@@ -1151,6 +1158,32 @@ impl Scene {
         models.splice(insertion..insertion, replacements);
         self.replace_models_undoable(models, Some(primary))?;
         Ok(report)
+    }
+
+    pub fn replace_world_geometry_batch(
+        &mut self,
+        edits: Vec<WorldGeometryEdit>,
+    ) -> Result<GeometryEditReport, String> {
+        if edits.is_empty() {
+            return Err("A geometry operation produced no edits".into());
+        }
+        let selected = edits[0].primary;
+        let mut working = self.clone();
+        let mut combined = GeometryEditReport::default();
+        for edit in edits {
+            let report =
+                working.replace_world_geometry(edit.primary, edit.parts, &edit.consumed)?;
+            combined.models_removed += report.models_removed;
+            combined.models_added += report.models_added;
+            combined.supports_preserved += report.supports_preserved;
+            combined.supports_removed += report.supports_removed;
+        }
+        self.next_id = working.next_id;
+        self.next_support_id = working.next_support_id;
+        self.next_label_id = working.next_label_id;
+        self.next_region_id = working.next_region_id;
+        self.replace_models_undoable(working.models, Some(selected))?;
+        Ok(combined)
     }
 
     fn geometry(model: &SceneModel) -> ModelGeometry {
@@ -3319,6 +3352,39 @@ mod tests {
         assert!(scene.redo());
         assert_eq!(scene.models().len(), 3);
         assert_eq!(scene.selected(), Some(id));
+    }
+
+    #[test]
+    fn multi_model_cut_replacement_is_one_atomic_undo_step() {
+        let mut scene = Scene::default();
+        let first = add_cube(&mut scene, "First");
+        let second = add_cube(&mut scene, "Second");
+        scene.select_all();
+        let mut edits = Vec::new();
+        for id in [first, second] {
+            let parts = lumislice_mesh_ops::split(
+                &scene.model(id).unwrap().world_mesh(),
+                lumislice_mesh_ops::Plane::new([0.0, 0.0, 5.0], [0.0, 0.0, 1.0]),
+            )
+            .unwrap();
+            edits.push(WorldGeometryEdit {
+                primary: id,
+                parts: vec![
+                    (format!("{id} positive"), parts.positive),
+                    (format!("{id} negative"), parts.negative),
+                ],
+                consumed: vec![id],
+            });
+        }
+        let report = scene.replace_world_geometry_batch(edits).unwrap();
+        assert_eq!(report.models_added, 4);
+        assert_eq!(scene.models().len(), 4);
+        assert!(scene.undo());
+        assert_eq!(scene.models().len(), 2);
+        assert!(scene.model(first).is_some());
+        assert!(scene.model(second).is_some());
+        assert!(scene.redo());
+        assert_eq!(scene.models().len(), 4);
     }
 
     #[test]

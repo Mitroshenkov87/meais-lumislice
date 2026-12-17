@@ -11,6 +11,9 @@ pub struct GeometryState {
     pub selected_shell: usize,
     pub repair_report: Option<lumislice_mesh_ops::AdvancedRepairReport>,
     pub sharp_triangles: Vec<lumislice_mesh_ops::SharpTriangle>,
+    pub cut_keep_both: bool,
+    pub connectors_enabled: bool,
+    pub connector_options: lumislice_mesh_ops::ConnectorOptions,
 }
 
 impl Default for GeometryState {
@@ -25,6 +28,9 @@ impl Default for GeometryState {
             selected_shell: 0,
             repair_report: None,
             sharp_triangles: Vec::new(),
+            cut_keep_both: true,
+            connectors_enabled: false,
+            connector_options: lumislice_mesh_ops::ConnectorOptions::default(),
         }
     }
 }

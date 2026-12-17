@@ -324,6 +324,15 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         false,
     );
     add(
+        "mesh.cut",
+        "Cut models by a plane",
+        "Preview or apply a multi-model plane cut, keep both halves, and add pins, dowels or plugs.",
+        json!({"model_ids": model_ids(), "plane_point": vector3(), "plane_normal": vector3(), "keep_both": boolean(), "preview": boolean(), "connector_kind": {"type": "string", "enum": ["pin", "dowel", "plug"]}, "connector_count": integer(), "connector_diameter_mm": number(), "connector_depth_mm": number(), "connector_tolerance_mm": number()}),
+        vec!["plane_point", "plane_normal"],
+        false,
+        false,
+    );
+    add(
         "mesh.analyze",
         "Analyze mesh",
         "Analyze topology, bounds and mesh validity.",

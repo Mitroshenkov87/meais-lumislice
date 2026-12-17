@@ -86,6 +86,9 @@ enum WorkerResult {
         consumed: Vec<ModelId>,
         report: Option<Box<lumislice_mesh_ops::AdvancedRepairReport>>,
     },
+    CutPreview {
+        edits: Vec<crate::scene::WorldGeometryEdit>,
+    },
     ShellsExtracted {
         id: ModelId,
         shells: Vec<lumislice_mesh_ops::MeshShell>,
@@ -173,6 +176,12 @@ struct PendingAgentConfirmation {
     summary: String,
 }
 
+struct CutPreviewState {
+    scene: Scene,
+    edits: Vec<crate::scene::WorldGeometryEdit>,
+    source_revision: u64,
+}
+
 struct PendingLayerPngImport {
     from: usize,
     images: Vec<lumislice_core::LayerImage>,
@@ -238,6 +247,7 @@ pub struct LumisliceApp {
     print_profile: ProjectPrintProfile,
     scene: Scene,
     geometry: crate::geometry::GeometryState,
+    cut_preview: Option<CutPreviewState>,
     model_tools: crate::model_tools::ModelToolsState,
     label_draft: LabelOptions,
     slice_scope: SliceScope,
@@ -590,6 +600,7 @@ impl LumisliceApp {
             print_profile,
             scene: Scene::with_support_profile(preferences.support_parameters),
             geometry: crate::geometry::GeometryState::default(),
+            cut_preview: None,
             model_tools: crate::model_tools::ModelToolsState::default(),
             label_draft: LabelOptions::default(),
             slice_scope: if preferences.slice_active_only {
@@ -1623,7 +1634,7 @@ impl LumisliceApp {
             Command::SelectAll => idle && self.scene.models().iter().any(|model| !model.hidden),
             Command::UnhideAll => idle && self.scene.has_hidden(),
             Command::AutoArrange => idle && !self.scene.models().is_empty(),
-            Command::Align(_) | Command::ArrayCopy => idle && has_active,
+            Command::Align(_) | Command::ArrayCopy | Command::CutPreview => idle && has_active,
             Command::Distribute(_) => idle && self.scene.selected_count() >= 3,
             Command::BatchMeshExport => {
                 idle && self.scene.models().iter().any(|model| !model.hidden)
@@ -1709,11 +1720,12 @@ impl LumisliceApp {
             }
             Command::BatchMeshExport => self.apply_model_tools_action(
                 crate::model_tools::ModelToolsAction::BatchExport {
-                    format: "stl",
-                    collision_policy: crate::mesh_io::BatchCollisionPolicy::Error,
+                    format: self.model_tools.batch_format,
+                    collision_policy: self.model_tools.collision_policy,
                 },
                 ctx,
             ),
+            Command::CutPreview => self.start_cut_preview(ctx),
             Command::Hollow => self.start_mesh_operation(Operation::Hollow, ctx),
             Command::Supports => self.start_support_generation(ctx),
             Command::ManualSupports => {
@@ -1874,6 +1886,129 @@ impl LumisliceApp {
             if let Some(direction) = direction {
                 self.focus_relative_layer_issue(direction);
             }
+        }
+    }
+
+    fn start_cut_preview(&mut self, ctx: &egui::Context) {
+        if self.busy.is_some() {
+            return;
+        }
+        let models: Vec<_> = self
+            .scene
+            .selected_models()
+            .map(|model| (model.id, model.name.clone(), model.world_mesh()))
+            .collect();
+        if models.is_empty() {
+            self.set_error("Select at least one model to cut".into());
+            return;
+        }
+        let plane =
+            lumislice_mesh_ops::Plane::new(self.geometry.plane_point, self.geometry.plane_normal);
+        let keep_both = self.geometry.cut_keep_both || self.geometry.connectors_enabled;
+        let connector_options = self
+            .geometry
+            .connectors_enabled
+            .then_some(self.geometry.connector_options);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let mut edits = Vec::with_capacity(models.len());
+                for (id, base_name, world_mesh) in models {
+                    let mut parts = Vec::new();
+                    if let Some(options) = connector_options {
+                        let connected =
+                            lumislice_mesh_ops::split_with_connectors(&world_mesh, plane, options)
+                                .map_err(|error| error.to_string())?;
+                        parts.push((format!("{base_name} positive"), connected.positive));
+                        parts.push((format!("{base_name} negative"), connected.negative));
+                        for (index, dowel) in connected.dowels.into_iter().enumerate() {
+                            parts.push((format!("{base_name} dowel {}", index + 1), dowel));
+                        }
+                    } else if keep_both {
+                        let split = lumislice_mesh_ops::split(&world_mesh, plane)
+                            .map_err(|error| error.to_string())?;
+                        parts.push((format!("{base_name} positive"), split.positive));
+                        parts.push((format!("{base_name} negative"), split.negative));
+                    } else {
+                        parts.push((
+                            format!("{base_name} cut"),
+                            lumislice_mesh_ops::cut(&world_mesh, plane)
+                                .map_err(|error| error.to_string())?,
+                        ));
+                    }
+                    edits.push(crate::scene::WorldGeometryEdit {
+                        primary: id,
+                        parts,
+                        consumed: vec![id],
+                    });
+                }
+                Ok::<_, String>(WorkerResult::CutPreview { edits })
+            })()
+            .unwrap_or_else(|error| WorkerResult::Failed { error });
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.worker_rx = Some(receiver);
+        self.busy = Some(Operation::Cut);
+        self.cut_preview = None;
+        self.status = self.t(Text::Working).to_owned();
+        self.status_is_error = false;
+    }
+
+    fn apply_cut_preview(&mut self) {
+        let Some(preview) = self.cut_preview.take() else {
+            return;
+        };
+        if preview.source_revision != self.revision {
+            self.set_error("The scene changed after the cut preview was created".into());
+            return;
+        }
+        match self.scene.replace_world_geometry_batch(preview.edits) {
+            Ok(report) => {
+                self.invalidate_job();
+                self.status = format!(
+                    "{} · {}: {}",
+                    self.t(Text::GeometryDone),
+                    self.t(Text::Models),
+                    report.models_added
+                );
+                self.status_is_error = false;
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    fn cut_preview_dialog(&mut self, ctx: &egui::Context) {
+        if self.cut_preview.is_none() {
+            return;
+        }
+        let mut apply = false;
+        let mut cancel = false;
+        let part_count = self
+            .cut_preview
+            .as_ref()
+            .map_or(0, |preview| preview.scene.models().len());
+        egui::Window::new(self.t(Text::CutPreview))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(format!("{}: {part_count}", self.t(Text::Models)));
+                ui.label(self.t(Text::CutPreviewHint));
+                ui.horizontal(|ui| {
+                    if theme::primary_button(ui, self.t(Text::CutApply), true, None).clicked() {
+                        apply = true;
+                    }
+                    if theme::secondary_button(ui, self.t(Text::Cancel), true, None).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if apply {
+            self.apply_cut_preview();
+        } else if cancel {
+            self.cut_preview = None;
         }
     }
 
@@ -2731,6 +2866,21 @@ impl LumisliceApp {
                             self.t(Text::SupportsRemoved),
                             edit.supports_removed,
                         );
+                        self.status_is_error = false;
+                    }
+                    Err(error) => self.set_error(error),
+                }
+            }
+            WorkerResult::CutPreview { edits } => {
+                let mut preview_scene = self.scene.clone();
+                match preview_scene.replace_world_geometry_batch(edits.clone()) {
+                    Ok(_) => {
+                        self.cut_preview = Some(CutPreviewState {
+                            scene: preview_scene,
+                            edits,
+                            source_revision: self.revision,
+                        });
+                        self.status = self.t(Text::CutPreview).to_owned();
                         self.status_is_error = false;
                     }
                     Err(error) => self.set_error(error),
@@ -5865,13 +6015,74 @@ impl LumisliceApp {
                 ];
             }
         }
+        let keep_both_label = self.t(Text::CutKeepBoth);
+        ui.checkbox(&mut self.geometry.cut_keep_both, keep_both_label);
+        let connectors_label = self.t(Text::Connectors);
+        if ui
+            .checkbox(&mut self.geometry.connectors_enabled, connectors_label)
+            .changed()
+            && self.geometry.connectors_enabled
+        {
+            self.geometry.cut_keep_both = true;
+        }
+        if self.geometry.connectors_enabled {
+            ui.label(
+                RichText::new(self.t(Text::ConnectorHint))
+                    .color(theme::MUTED)
+                    .small(),
+            );
+            ui.label(self.t(Text::ConnectorKind));
+            egui::ComboBox::from_id_salt("cut-connector-kind")
+                .selected_text(format!("{:?}", self.geometry.connector_options.kind))
+                .show_ui(ui, |ui| {
+                    for kind in [
+                        lumislice_mesh_ops::ConnectorKind::Pin,
+                        lumislice_mesh_ops::ConnectorKind::Dowel,
+                        lumislice_mesh_ops::ConnectorKind::Plug,
+                    ] {
+                        ui.selectable_value(
+                            &mut self.geometry.connector_options.kind,
+                            kind,
+                            format!("{kind:?}"),
+                        );
+                    }
+                });
+            egui::CollapsingHeader::new(self.t(Text::Advanced))
+                .id_salt("cut-connector-advanced")
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.label(self.t(Text::ConnectorCount));
+                    ui.add(
+                        egui::DragValue::new(&mut self.geometry.connector_options.count)
+                            .range(1..=16),
+                    );
+                    ui.label(self.t(Text::ConnectorDiameter));
+                    ui.add(
+                        egui::DragValue::new(&mut self.geometry.connector_options.diameter_mm)
+                            .range(0.5..=50.0)
+                            .speed(0.1),
+                    );
+                    ui.label(self.t(Text::ConnectorDepth));
+                    ui.add(
+                        egui::DragValue::new(&mut self.geometry.connector_options.depth_mm)
+                            .range(0.5..=100.0)
+                            .speed(0.1),
+                    );
+                    ui.label(self.t(Text::ConnectorTolerance));
+                    ui.add(
+                        egui::DragValue::new(&mut self.geometry.connector_options.tolerance_mm)
+                            .range(0.0..=2.0)
+                            .speed(0.01),
+                    );
+                });
+        }
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(can_edit, egui::Button::new(self.t(Text::CutKeepNormal)))
+                .add_enabled(can_edit, egui::Button::new(self.t(Text::CutPreview)))
                 .on_hover_text(self.t(Text::CutHint))
                 .clicked()
             {
-                self.start_mesh_operation(Operation::Cut, ctx);
+                self.start_cut_preview(ctx);
             }
             if ui
                 .add_enabled(can_edit, egui::Button::new(self.t(Text::SplitPlane)))
@@ -9453,10 +9664,17 @@ impl eframe::App for LumisliceApp {
             let viewport_rect = match self.view_mode {
                 ViewMode::Model => {
                     let machine = self.machine_profile();
-                    let section_caps = self.section.caps_for_models(self.scene.models()).clone();
+                    let viewport_scene = self
+                        .cut_preview
+                        .as_ref()
+                        .map_or(&self.scene, |preview| &preview.scene);
+                    let section_caps = self
+                        .section
+                        .caps_for_models(viewport_scene.models())
+                        .clone();
                     let mut event = viewport::show(
                         ui,
-                        &self.scene,
+                        viewport_scene,
                         &machine,
                         &self.out_of_bounds,
                         &self.overhang_highlights,
@@ -9478,7 +9696,8 @@ impl eframe::App for LumisliceApp {
                             section_caps: &section_caps,
                         },
                     );
-                    if self.busy.is_some() {
+                    if self.busy.is_some() || self.cut_preview.is_some() {
+                        event.selected = None;
                         event.transform = None;
                         event.base_face_hit = None;
                         event.support_added = None;
@@ -9666,6 +9885,7 @@ impl eframe::App for LumisliceApp {
         self.calibration_dialog(ui);
         self.network_dialog(ui);
         self.separate_models_export_dialog(ui);
+        self.cut_preview_dialog(ui.ctx());
         self.generation.show(ui.ctx(), self.language);
         self.command_palette(ui.ctx());
         self.shortcut_map(ui.ctx());

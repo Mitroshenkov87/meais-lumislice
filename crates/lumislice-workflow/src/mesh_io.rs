@@ -292,11 +292,11 @@ pub fn save_models_batch(
         }
     }
     std::fs::create_dir_all(output_dir).map_err(|error| error.to_string())?;
-    let nonce = format!(
-        "{}-{}",
-        std::process::id(),
-        std::thread::current().name().unwrap_or("batch")
-    );
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let nonce = format!("{}-{unique}", std::process::id());
     let safe_nonce: String = nonce
         .chars()
         .filter(|character| character.is_ascii_alphanumeric() || *character == '-')
@@ -319,6 +319,9 @@ pub fn save_models_batch(
         let bytes = std::fs::metadata(&temporary_path)
             .map_err(|error| error.to_string())?
             .len();
+        if collision_policy == BatchCollisionPolicy::Overwrite && path.exists() {
+            std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+        }
         std::fs::rename(&temporary_path, &path).map_err(|error| error.to_string())?;
         entries.push(BatchExportEntry {
             model_id,

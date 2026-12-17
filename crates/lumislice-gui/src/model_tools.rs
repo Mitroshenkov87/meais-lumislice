@@ -17,8 +17,8 @@ pub enum ModelToolsAction {
 #[derive(Clone, Debug)]
 pub struct ModelToolsState {
     pub array: ArrayOptions,
-    batch_format: &'static str,
-    collision_policy: BatchCollisionPolicy,
+    pub batch_format: &'static str,
+    pub collision_policy: BatchCollisionPolicy,
 }
 
 impl Default for ModelToolsState {

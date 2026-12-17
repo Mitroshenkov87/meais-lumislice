@@ -15,7 +15,7 @@ use lumislice_workflow::{
     project,
     scene::{
         Alignment, ArrangeOptions, ArrayOptions, DistributionAxis, ModelId, Scene, SupportOrigin,
-        Transform,
+        Transform, WorldGeometryEdit,
     },
 };
 use serde::de::DeserializeOwned;
@@ -1514,6 +1514,16 @@ impl HeadlessSession {
                 Ok((self.scene_bounds(), true))
             }
             "scene.bounds" => Ok((self.scene_bounds(), false)),
+            "mesh.cut" => {
+                let args: CutArgs = parse(arguments)?;
+                let (edits, preview) = build_cut_edits(&self.scene, &args)?;
+                if args.preview {
+                    Ok((preview, false))
+                } else {
+                    let report = self.scene.replace_world_geometry_batch(edits)?;
+                    Ok((json!({"report": {"models_removed": report.models_removed, "models_added": report.models_added, "supports_preserved": report.supports_preserved, "supports_removed": report.supports_removed}, "preview": preview}), true))
+                }
+            }
             "mesh.list_recipe_drains" => {
                 let args: ModelArgs = parse(arguments)?;
                 let model = self.scene.model(args.model_id).ok_or("Unknown model_id")?;
@@ -2661,6 +2671,87 @@ fn drain_json(report: &lumislice_mesh_ops::DrainReport) -> Value {
     })
 }
 
+fn build_cut_edits(
+    scene: &Scene,
+    args: &CutArgs,
+) -> Result<(Vec<WorldGeometryEdit>, Value), String> {
+    let ids = args
+        .model_ids
+        .clone()
+        .unwrap_or_else(|| scene.selected_ids().iter().copied().collect::<Vec<_>>());
+    if ids.is_empty() {
+        return Err("Select at least one model to cut".into());
+    }
+    if args.connector_kind.is_some() && !args.keep_both {
+        return Err("Connectors require keeping both cut halves".into());
+    }
+    let plane = lumislice_mesh_ops::Plane::new(args.plane_point, args.plane_normal);
+    let connector_kind = args
+        .connector_kind
+        .as_deref()
+        .map(|kind| match kind {
+            "pin" => Ok(lumislice_mesh_ops::ConnectorKind::Pin),
+            "dowel" => Ok(lumislice_mesh_ops::ConnectorKind::Dowel),
+            "plug" => Ok(lumislice_mesh_ops::ConnectorKind::Plug),
+            _ => Err("connector_kind must be pin, dowel or plug".to_owned()),
+        })
+        .transpose()?;
+    let mut edits = Vec::with_capacity(ids.len());
+    let mut preview_parts = Vec::new();
+    let mut connector_positions = Vec::new();
+    for id in ids {
+        let model = scene.model(id).ok_or("Unknown model_id")?;
+        if model.hidden {
+            return Err("Hidden models cannot be cut".into());
+        }
+        let world_mesh = model.world_mesh();
+        let base_name = model.name.clone();
+        let mut parts = Vec::new();
+        if let Some(kind) = connector_kind {
+            let connected = lumislice_mesh_ops::split_with_connectors(
+                &world_mesh,
+                plane,
+                lumislice_mesh_ops::ConnectorOptions {
+                    kind,
+                    count: args.connector_count.unwrap_or(2),
+                    diameter_mm: args.connector_diameter_mm.unwrap_or(3.0),
+                    depth_mm: args.connector_depth_mm.unwrap_or(4.0),
+                    tolerance_mm: args.connector_tolerance_mm.unwrap_or(0.15),
+                },
+            )
+            .map_err(|error| error.to_string())?;
+            connector_positions.push(json!({"model_id": id, "positions_mm": connected.positions}));
+            parts.push((format!("{base_name} positive"), connected.positive));
+            parts.push((format!("{base_name} negative"), connected.negative));
+            for (index, dowel) in connected.dowels.into_iter().enumerate() {
+                parts.push((format!("{base_name} dowel {}", index + 1), dowel));
+            }
+        } else if args.keep_both {
+            let split =
+                lumislice_mesh_ops::split(&world_mesh, plane).map_err(|error| error.to_string())?;
+            parts.push((format!("{base_name} positive"), split.positive));
+            parts.push((format!("{base_name} negative"), split.negative));
+        } else {
+            parts.push((
+                format!("{base_name} cut"),
+                lumislice_mesh_ops::cut(&world_mesh, plane).map_err(|error| error.to_string())?,
+            ));
+        }
+        preview_parts.extend(parts.iter().map(|(name, mesh)| {
+            json!({"source_model_id": id, "name": name, "triangles": mesh.tris.len()})
+        }));
+        edits.push(WorldGeometryEdit {
+            primary: id,
+            parts,
+            consumed: vec![id],
+        });
+    }
+    Ok((
+        edits,
+        json!({"parts": preview_parts, "connectors": connector_positions}),
+    ))
+}
+
 fn is_async_operation(command: &str) -> bool {
     matches!(
         command,
@@ -2883,6 +2974,22 @@ struct AlignArgs {
 struct DistributeArgs {
     model_ids: Option<Vec<ModelId>>,
     axis: DistributionAxis,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CutArgs {
+    model_ids: Option<Vec<ModelId>>,
+    plane_point: [f32; 3],
+    plane_normal: [f32; 3],
+    #[serde(default)]
+    keep_both: bool,
+    #[serde(default)]
+    preview: bool,
+    connector_kind: Option<String>,
+    connector_count: Option<usize>,
+    connector_diameter_mm: Option<f32>,
+    connector_depth_mm: Option<f32>,
+    connector_tolerance_mm: Option<f32>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -3307,6 +3414,92 @@ mod tests {
             "small-import",
         );
         (session, imported.result["model_id"].as_u64().unwrap())
+    }
+
+    #[test]
+    fn model_editing_operations_round_trip_preview_apply_and_batch_export() {
+        let (mut session, first) = small_session();
+        let second = execute(
+            &mut session,
+            "model.import",
+            json!({"path": cube()}),
+            "editing-import-2",
+        )
+        .result["model_id"]
+            .as_u64()
+            .unwrap();
+        let third = execute(
+            &mut session,
+            "model.import",
+            json!({"path": cube()}),
+            "editing-import-3",
+        )
+        .result["model_id"]
+            .as_u64()
+            .unwrap();
+        for (id, x) in [(second, 35.0), (third, 60.0)] {
+            execute(
+                &mut session,
+                "model.transform",
+                json!({"model_id": id, "position_mm": [x, 15.0, 0.0]}),
+                &format!("editing-move-{id}"),
+            );
+        }
+        let aligned = execute(
+            &mut session,
+            "scene.align",
+            json!({"model_ids": [first, second, third], "alignment": "left"}),
+            "editing-align",
+        );
+        assert_eq!(aligned.result["moved"].as_u64(), Some(2));
+        let distributed = execute(
+            &mut session,
+            "scene.distribute",
+            json!({"model_ids": [first, second, third], "axis": "x"}),
+            "editing-distribute",
+        );
+        assert_eq!(distributed.result["moved"].as_u64(), Some(0));
+        let array = execute(
+            &mut session,
+            "model.array",
+            json!({"model_ids": [first], "count_x": 2, "count_y": 2, "gap_x_mm": 2.0, "gap_y_mm": 3.0}),
+            "editing-array",
+        );
+        assert_eq!(array.result["model_ids"].as_array().unwrap().len(), 3);
+        assert_eq!(session.scene.models().len(), 6);
+        let revision = session.revision;
+        let preview = execute(
+            &mut session,
+            "mesh.cut",
+            json!({"model_ids": [first, second], "plane_point": [0.0, 0.0, 5.0], "plane_normal": [0.0, 0.0, 1.0], "keep_both": true, "preview": true, "connector_kind": "pin", "connector_count": 1, "connector_diameter_mm": 2.0}),
+            "editing-cut-preview",
+        );
+        assert_eq!(preview.result["parts"].as_array().unwrap().len(), 4);
+        assert_eq!(preview.result["connectors"].as_array().unwrap().len(), 2);
+        assert_eq!(session.revision, revision);
+        let applied = execute(
+            &mut session,
+            "mesh.cut",
+            json!({"model_ids": [first, second], "plane_point": [0.0, 0.0, 5.0], "plane_normal": [0.0, 0.0, 1.0], "keep_both": true, "connector_kind": "pin", "connector_count": 1, "connector_diameter_mm": 2.0}),
+            "editing-cut-apply",
+        );
+        assert_eq!(applied.result["report"]["models_added"].as_u64(), Some(4));
+        assert_eq!(session.scene.models().len(), 8);
+        execute(&mut session, "project.undo", json!({}), "editing-cut-undo");
+        assert_eq!(session.scene.models().len(), 6);
+        let directory = tempfile::tempdir().unwrap();
+        let exported = execute(
+            &mut session,
+            "model.export_batch",
+            json!({"output_dir": directory.path(), "format": "obj", "model_ids": [first, second]}),
+            "editing-batch-export",
+        );
+        let files = exported.result["exports"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        for file in files {
+            assert!(Path::new(file["path"].as_str().unwrap()).is_file());
+            assert!(file["bytes"].as_u64().unwrap() > 0);
+        }
     }
 
     #[test]
