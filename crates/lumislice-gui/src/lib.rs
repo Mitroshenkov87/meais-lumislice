@@ -16,7 +16,9 @@ pub mod mini_view;
 pub mod models;
 pub mod recent;
 pub mod sidecar;
+pub mod shortcuts;
 pub mod startup;
+pub mod support_presets;
 #[allow(dead_code)]
 pub mod text_generation;
 pub mod theme;
@@ -26,7 +28,7 @@ pub mod viewport;
 pub use lumislice_workflow::{
     calibration, custom_printer, custom_resin, engine, headless, labels, layer_analysis, layer_io,
     mesh_io, model_export, network, orient, output, platform, print_settings, printer_mask,
-    project, scene,
+    project, scene, support_regions,
 };
 
 #[cfg(test)]

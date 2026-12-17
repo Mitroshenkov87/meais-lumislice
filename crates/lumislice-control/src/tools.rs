@@ -357,6 +357,42 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         true,
     );
     add(
+        "mesh.list_recipe_drains",
+        "List recipe drains",
+        "List editable directed drains and their zero-based recipe indices.",
+        model_properties(),
+        vec!["model_id"],
+        true,
+        false,
+    );
+    add(
+        "mesh.add_recipe_drain",
+        "Add recipe drain",
+        "Add a directed drain and reevaluate the non-destructive hollowing recipe.",
+        json!({"model_id": integer(), "center_mm": vector3(), "direction_xyz": vector3(), "diameter_mm": number(), "length_mm": number()}),
+        vec!["model_id", "center_mm", "direction_xyz", "diameter_mm", "length_mm"],
+        false,
+        false,
+    );
+    add(
+        "mesh.update_recipe_drain",
+        "Update recipe drain",
+        "Replace one directed drain and reevaluate the non-destructive hollowing recipe.",
+        json!({"model_id": integer(), "drain_index": integer(), "center_mm": vector3(), "direction_xyz": vector3(), "diameter_mm": number(), "length_mm": number()}),
+        vec!["model_id", "drain_index", "center_mm", "direction_xyz", "diameter_mm", "length_mm"],
+        false,
+        false,
+    );
+    add(
+        "mesh.delete_recipe_drain",
+        "Delete recipe drain",
+        "Delete one directed drain and reevaluate the non-destructive hollowing recipe.",
+        json!({"model_id": integer(), "drain_index": integer()}),
+        vec!["model_id", "drain_index"],
+        false,
+        false,
+    );
+    add(
         "mesh.clear_analysis",
         "Clear mesh analysis",
         "Clear cached analysis for a model.",
@@ -576,6 +612,42 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         "Remove all supports from one model.",
         model_properties(),
         vec!["model_id"],
+        false,
+        false,
+    );
+    add(
+        "supports.list_regions",
+        "List support regions",
+        "List enforcer/blocker region IDs, presets, profiles and painted triangles.",
+        model_properties(),
+        vec!["model_id"],
+        true,
+        false,
+    );
+    add(
+        "supports.paint_region",
+        "Paint support region",
+        "Add or erase triangle IDs on an enforcer/blocker region as one undoable edit.",
+        json!({"model_id": integer(), "region": {"type": "object"}, "triangles": {"type": "array", "items": integer()}, "erase": boolean()}),
+        vec!["model_id", "region", "triangles"],
+        false,
+        false,
+    );
+    add(
+        "supports.update_region",
+        "Update support region",
+        "Rename a region or replace its kind, named preset and complete profile.",
+        json!({"model_id": integer(), "region": {"type": "object"}}),
+        vec!["model_id", "region"],
+        false,
+        false,
+    );
+    add(
+        "supports.delete_region",
+        "Delete support region",
+        "Delete one painted support region by stable ID.",
+        json!({"model_id": integer(), "region_id": integer()}),
+        vec!["model_id", "region_id"],
         false,
         false,
     );
@@ -893,6 +965,7 @@ pub fn gui_tool_specs() -> Vec<ToolSpec> {
                     | "operation.cancel"
                     | "model.list"
                     | "model.select"
+                    | "model.delete"
                     | "model.transform"
                     | "model.mirror"
                     | "model.rotate_90"
@@ -901,6 +974,7 @@ pub fn gui_tool_specs() -> Vec<ToolSpec> {
                     | "model.fit_to_plate"
                     | "scene.arrange"
                     | "scene.bounds"
+                    | "supports.clear"
                     | "job.slice"
                     | "job.get_state"
                     | "job.estimate"

@@ -1755,10 +1755,12 @@ mod tests {
         scene.add_model("Cube".into(), None, cube(), [30.0, 30.0]);
         let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
         settings.layer_height_mm = 0.25;
+        settings.anti_alias_level = 4;
         settings.grayscale = crate::print_settings::GrayscaleRange {
             min: 0,
             mid: 64,
             max: 200,
+            gamma: 2.0,
             display_correction: 1.0,
         };
         settings.printer_mask = crate::printer_mask::PrinterMask::new(64, 64).unwrap();
@@ -1767,7 +1769,11 @@ mod tests {
         let pixels = job.layers[0].image.pixels.to_vec();
         assert_eq!(pixels[32 * 64 + 32], 0);
         assert_eq!(pixels[32 * 64 + 31], 200);
-        assert_eq!(settings.grayscale.map(128), 64);
+        assert_eq!(settings.grayscale.map(128), 32);
+        let midtone = pixels
+            .iter()
+            .position(|pixel| *pixel > 0 && *pixel < 200)
+            .expect("gamma must reach anti-aliased midtone pixels");
 
         let ctb_path =
             std::env::temp_dir().join(format!("lumislice-gray-{}.ctb", std::process::id()));
@@ -1781,6 +1787,10 @@ mod tests {
         std::fs::remove_file(ctb_path).unwrap();
         assert_eq!(decoded.layers[0].image.pixels[32 * 64 + 32], 0);
         assert_eq!(decoded.layers[0].image.pixels[32 * 64 + 31], 201);
+        assert!(
+            decoded.layers[0].image.pixels[midtone].abs_diff(pixels[midtone]) <= 4,
+            "gamma-adjusted midtone did not survive CTB readback"
+        );
 
         let mut pm4u_printer = printer.clone();
         pm4u_printer.file_format = "pm4u".into();
@@ -1793,6 +1803,12 @@ mod tests {
         std::fs::remove_file(pm4u_path).unwrap();
         assert_eq!(decoded.layers[0].image.pixels[32 * 64 + 32], 0);
         assert_eq!(decoded.layers[0].image.pixels[32 * 64 + 31], 204);
+        assert!(
+            decoded.layers[0].image.pixels[midtone].abs_diff(pixels[midtone]) <= 8,
+            "gamma-adjusted midtone did not survive PM4U readback: source={}, decoded={}",
+            pixels[midtone],
+            decoded.layers[0].image.pixels[midtone]
+        );
 
         let mut cbddlp_printer = printer.clone();
         cbddlp_printer.file_format = "cbddlp".into();
@@ -1802,8 +1818,10 @@ mod tests {
             "lumislice-gray-unsupported-{}.cbddlp",
             std::process::id()
         ));
-        let error = export_native(&job, &cbddlp_printer, &cbddlp_path).unwrap_err();
-        assert!(error.contains("does not support grayscale"));
+        settings.anti_alias_level = 1;
+        let unsupported_job = slice_models(scene.models(), &printer.machine_profile(), &settings).unwrap();
+        let error = export_native(&unsupported_job, &cbddlp_printer, &cbddlp_path).unwrap_err();
+        assert!(error.contains("does not support grayscale"), "{error}");
         assert!(!cbddlp_path.exists());
     }
 

@@ -645,6 +645,8 @@ impl HeadlessSession {
                     ControlError::new(self.revision, "unknown_model", "Unknown model_id")
                 })?;
                 let mesh = model.world_mesh();
+                let regions = model.support_regions.clone();
+                let machine = self.printer().machine_profile();
                 let mut profile = self.scene.support_profile();
                 profile.structure = args
                     .structure
@@ -665,8 +667,13 @@ impl HeadlessSession {
                 Box::new(move |cancel, progress| {
                     progress.report(0, Some(1));
                     progress.check(&cancel)?;
-                    let contacts =
-                        engine::automatic_supports_with_profile(&mesh, profile, layer_height)?;
+                    let contacts = lumislice_workflow::support_regions::automatic_supports_with_regions(
+                        &mesh,
+                        &regions,
+                        profile,
+                        &machine,
+                        layer_height,
+                    )?;
                     progress.check(&cancel)?;
                     let count = contacts.len();
                     progress.report(1, Some(1));
@@ -677,7 +684,7 @@ impl HeadlessSession {
                             session.scene.set_support_profile(profile);
                             session
                                 .scene
-                                .regenerate_auto_supports_from_world(model_id, contacts, level);
+                                .regenerate_auto_supports_with_regions_from_world(model_id, contacts, level);
                             Ok(())
                         })),
                         cleanup: None,
@@ -1454,6 +1461,56 @@ impl HeadlessSession {
                 Ok((self.scene_bounds(), true))
             }
             "scene.bounds" => Ok((self.scene_bounds(), false)),
+            "mesh.list_recipe_drains" => {
+                let args: ModelArgs = parse(arguments)?;
+                let model = self.scene.model(args.model_id).ok_or("Unknown model_id")?;
+                let drains = model
+                    .hollowing_recipe
+                    .as_ref()
+                    .map(|recipe| {
+                        recipe
+                            .drains
+                            .iter()
+                            .enumerate()
+                            .map(|(drain_index, drain)| {
+                                json!({"drain_index": drain_index, "center_mm": drain.center_mm, "world_center_mm": model.world_point(drain.center_mm), "direction_xyz": drain.direction_xyz, "diameter_mm": drain.diameter_mm, "length_mm": drain.length_mm})
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                Ok((json!({"model_id": args.model_id, "drains": drains}), false))
+            }
+            "mesh.add_recipe_drain" => {
+                let args: AddDrainArgs = parse(arguments)?;
+                let drain = project::DrainRecipe {
+                    center_mm: args.center_mm,
+                    direction_xyz: args.direction_xyz,
+                    diameter_mm: args.diameter_mm,
+                    length_mm: args.length_mm,
+                };
+                let drain_index = self.scene.add_recipe_drain(args.model_id, drain)?;
+                Ok((json!({"model_id": args.model_id, "drain_index": drain_index, "drain": drain}), true))
+            }
+            "mesh.update_recipe_drain" => {
+                let args: EditRecipeDrainArgs = parse(arguments)?;
+                let drain = project::DrainRecipe {
+                    center_mm: args.center_mm,
+                    direction_xyz: args.direction_xyz,
+                    diameter_mm: args.diameter_mm,
+                    length_mm: args.length_mm,
+                };
+                if !self.scene.update_recipe_drain(args.model_id, args.drain_index, drain)? {
+                    return Err("Unknown model_id or drain_index".into());
+                }
+                Ok((json!({"model_id": args.model_id, "drain_index": args.drain_index, "drain": drain}), true))
+            }
+            "mesh.delete_recipe_drain" => {
+                let args: DeleteRecipeDrainArgs = parse(arguments)?;
+                if !self.scene.delete_recipe_drain(args.model_id, args.drain_index)? {
+                    return Err("Unknown model_id or drain_index".into());
+                }
+                Ok((json!({"model_id": args.model_id, "deleted": args.drain_index}), true))
+            }
             "mesh.analyze" => {
                 let args: ModelArgs = parse(arguments)?;
                 let model = self.scene.model(args.model_id).ok_or("Unknown model_id")?;
@@ -1769,6 +1826,8 @@ impl HeadlessSession {
                     .map_err(|error| error.to_string())?;
                 let model = self.scene.model(args.model_id).ok_or("Unknown model_id")?;
                 let mesh = model.world_mesh();
+                let regions = model.support_regions.clone();
+                let machine = self.printer().machine_profile();
                 let mut profile = self.scene.support_profile();
                 profile.structure = args
                     .structure
@@ -1782,14 +1841,16 @@ impl HeadlessSession {
                 }
                 profile.validate().map_err(|error| error.to_string())?;
                 self.scene.set_support_profile(profile);
-                let contacts = engine::automatic_supports_with_profile(
+                let contacts = lumislice_workflow::support_regions::automatic_supports_with_regions(
                     &mesh,
+                    &regions,
                     profile,
+                    &machine,
                     self.settings.layer_height_mm,
                 )?;
                 let count = contacts.len();
                 self.scene
-                    .regenerate_auto_supports_from_world(args.model_id, contacts, level);
+                    .regenerate_auto_supports_with_regions_from_world(args.model_id, contacts, level);
                 Ok((
                     json!({"model_id": args.model_id, "automatic_contacts": count}),
                     true,
@@ -1844,6 +1905,36 @@ impl HeadlessSession {
                     return Err("Unknown model_id".into());
                 }
                 Ok((json!({"model_id": args.model_id}), true))
+            }
+            "supports.list_regions" => {
+                let args: ModelArgs = parse(arguments)?;
+                let model = self.scene.model(args.model_id).ok_or("Unknown model_id")?;
+                Ok((json!({"model_id": args.model_id, "regions": model.support_regions}), false))
+            }
+            "supports.paint_region" => {
+                let args: PaintSupportRegionArgs = parse(arguments)?;
+                let region_id = self.scene.paint_support_region(
+                    args.model_id,
+                    args.region,
+                    &args.triangles,
+                    args.erase,
+                )?;
+                Ok((json!({"model_id": args.model_id, "region_id": region_id}), true))
+            }
+            "supports.update_region" => {
+                let args: UpdateSupportRegionArgs = parse(arguments)?;
+                let region_id = args.region.id;
+                if !self.scene.update_support_region(args.model_id, args.region)? {
+                    return Err("Unknown model_id or support region ID".into());
+                }
+                Ok((json!({"model_id": args.model_id, "region_id": region_id}), true))
+            }
+            "supports.delete_region" => {
+                let args: DeleteSupportRegionArgs = parse(arguments)?;
+                if !self.scene.delete_support_region(args.model_id, args.region_id)? {
+                    return Err("Unknown model_id or support region ID".into());
+                }
+                Ok((json!({"model_id": args.model_id, "deleted": args.region_id}), true))
             }
             "job.slice" => {
                 let args: SliceArgs = parse(arguments)?;
@@ -2764,6 +2855,27 @@ struct SupportDeleteArgs {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct PaintSupportRegionArgs {
+    model_id: ModelId,
+    region: lumislice_workflow::support_regions::SupportRegion,
+    triangles: Vec<u32>,
+    #[serde(default)]
+    erase: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateSupportRegionArgs {
+    model_id: ModelId,
+    region: lumislice_workflow::support_regions::SupportRegion,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteSupportRegionArgs {
+    model_id: ModelId,
+    region_id: u64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SliceArgs {
     scope: Option<String>,
 }
@@ -2834,6 +2946,24 @@ struct AddDrainArgs {
     direction_xyz: [f32; 3],
     diameter_mm: f32,
     length_mm: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EditRecipeDrainArgs {
+    model_id: ModelId,
+    drain_index: usize,
+    center_mm: [f32; 3],
+    direction_xyz: [f32; 3],
+    diameter_mm: f32,
+    length_mm: f32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteRecipeDrainArgs {
+    model_id: ModelId,
+    drain_index: usize,
 }
 
 #[derive(Deserialize)]
@@ -3353,6 +3483,147 @@ mod tests {
         assert!(capabilities.result["unavailable"]
             .get("generation_model_catalog")
             .is_none());
+    }
+
+    #[test]
+    fn support_region_control_round_trip_preserves_ids_presets_and_history() {
+        let (mut session, model_id) = small_session();
+        let region = lumislice_workflow::support_regions::SupportRegion {
+            id: 0,
+            name: "Dense base".into(),
+            kind: lumislice_workflow::support_regions::SupportRegionKind::Enforcer,
+            preset_name: "Heavy".into(),
+            profile: lumislice_supports::SupportProfile::load(SupportLevel::Heavy).unwrap(),
+            triangles: Vec::new(),
+        };
+        let painted = execute(
+            &mut session,
+            "supports.paint_region",
+            json!({"model_id": model_id, "region": region, "triangles": [0, 2]}),
+            "region-paint",
+        );
+        let region_id = painted.result["region_id"].as_u64().unwrap();
+        assert!(region_id > 0);
+        let listed = execute(
+            &mut session,
+            "supports.list_regions",
+            json!({"model_id": model_id}),
+            "region-list",
+        );
+        assert_eq!(listed.result["regions"][0]["triangles"], json!([0, 2]));
+        assert_eq!(listed.result["regions"][0]["preset_name"], "Heavy");
+        let mut updated: lumislice_workflow::support_regions::SupportRegion =
+            serde_json::from_value(listed.result["regions"][0].clone()).unwrap();
+        updated.name = "Renamed region".into();
+        let erase_region = updated.clone();
+        execute(
+            &mut session,
+            "supports.update_region",
+            json!({"model_id": model_id, "region": updated}),
+            "region-update",
+        );
+        execute(
+            &mut session,
+            "supports.paint_region",
+            json!({"model_id": model_id, "region": erase_region, "triangles": [0], "erase": true}),
+            "region-erase",
+        );
+        let listed = execute(
+            &mut session,
+            "supports.list_regions",
+            json!({"model_id": model_id}),
+            "region-list-after-erase",
+        );
+        assert_eq!(listed.result["regions"][0]["name"], "Renamed region");
+        assert_eq!(listed.result["regions"][0]["triangles"], json!([2]));
+        execute(
+            &mut session,
+            "supports.delete_region",
+            json!({"model_id": model_id, "region_id": region_id}),
+            "region-delete",
+        );
+        execute(&mut session, "project.undo", json!({}), "region-undo");
+        assert_eq!(session.scene.model(model_id).unwrap().support_regions.len(), 1);
+    }
+
+    #[test]
+    fn recipe_drain_control_adds_lists_moves_and_deletes() {
+        let (mut session, model_id) = small_session();
+        let model = session.scene.model(model_id).unwrap();
+        let (low, high) = model.preparation_base_mesh.bounds();
+        let mut recipe = project::HollowingRecipe::default();
+        recipe.settings.drain = false;
+        recipe.settings.infill_density_percent = 0.0;
+        let mesh = engine::evaluate_hollowing_recipe(&model.preparation_base_mesh, &recipe).unwrap();
+        assert!(session.scene.apply_hollowing(model_id, Arc::new(mesh), recipe));
+        let drain = json!({
+            "model_id": model_id,
+            "center_mm": [low[0] + 1.0, (low[1] + high[1]) * 0.5, (low[2] + high[2]) * 0.5],
+            "direction_xyz": [1.0, 0.0, 0.0],
+            "diameter_mm": 2.0,
+            "length_mm": high[0] - low[0] + 2.0
+        });
+        let added = execute(
+            &mut session,
+            "mesh.add_recipe_drain",
+            drain.clone(),
+            "recipe-drain-add",
+        );
+        assert_eq!(added.result["drain_index"], 0);
+        let listed = execute(
+            &mut session,
+            "mesh.list_recipe_drains",
+            json!({"model_id": model_id}),
+            "recipe-drain-list",
+        );
+        assert_eq!(listed.result["drains"].as_array().unwrap().len(), 1);
+        let mut moved = drain;
+        moved["drain_index"] = json!(0);
+        moved["center_mm"][1] = json!((low[1] + high[1]) * 0.5 + 0.25);
+        execute(
+            &mut session,
+            "mesh.update_recipe_drain",
+            moved,
+            "recipe-drain-update",
+        );
+        execute(
+            &mut session,
+            "mesh.delete_recipe_drain",
+            json!({"model_id": model_id, "drain_index": 0}),
+            "recipe-drain-delete",
+        );
+        assert!(session.scene.model(model_id).unwrap().hollowing_recipe.as_ref().unwrap().drains.is_empty());
+        execute(&mut session, "project.undo", json!({}), "recipe-drain-undo");
+        assert_eq!(session.scene.model(model_id).unwrap().hollowing_recipe.as_ref().unwrap().drains.len(), 1);
+    }
+
+    #[test]
+    fn grayscale_gamma_is_reachable_and_validated_through_control() {
+        let mut session = HeadlessSession::new().unwrap();
+        let current = execute(&mut session, "settings.get", json!({}), "gamma-get");
+        assert_eq!(current.result["settings"]["grayscale"]["gamma"], 1.0);
+        let mut settings: PrintSettings =
+            serde_json::from_value(current.result["settings"].clone()).unwrap();
+        settings.grayscale.gamma = 1.8;
+        let updated = execute(
+            &mut session,
+            "settings.update",
+            json!({"settings": settings}),
+            "gamma-update",
+        );
+        assert!((updated.result["settings"]["grayscale"]["gamma"].as_f64().unwrap() - 1.8).abs() < 0.0001);
+        settings.grayscale.gamma = 0.0;
+        let error = session
+            .execute(
+                "settings.update",
+                json!({"settings": settings}),
+                None,
+                "gamma-invalid".into(),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "operation_failed");
+        let current = execute(&mut session, "settings.get", json!({}), "gamma-get-after-error");
+        assert!((current.result["settings"]["grayscale"]["gamma"].as_f64().unwrap() - 1.8).abs() < 0.0001);
     }
 
     #[test]

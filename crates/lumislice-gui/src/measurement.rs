@@ -13,6 +13,7 @@ impl MeasurementKind {
 pub struct SurfaceSample {
     pub position: [f32; 3],
     pub normal: [f32; 3],
+    pub model_id: Option<crate::scene::ModelId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,6 +79,7 @@ impl Measurement {
         self.samples.push(SurfaceSample {
             position: sample.position,
             normal: normalize(sample.normal),
+            model_id: sample.model_id,
         });
         true
     }
@@ -164,7 +166,11 @@ mod tests {
     use super::*;
 
     fn sample(position: [f32; 3], normal: [f32; 3]) -> SurfaceSample {
-        SurfaceSample { position, normal }
+        SurfaceSample {
+            position,
+            normal,
+            model_id: None,
+        }
     }
 
     fn measured(kind: MeasurementKind, samples: &[SurfaceSample]) -> MeasurementResult {

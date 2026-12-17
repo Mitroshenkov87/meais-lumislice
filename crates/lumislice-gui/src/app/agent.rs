@@ -24,13 +24,31 @@ impl LumisliceApp {
             else {
                 break;
             };
-            self.status = "Agent active".into();
+            self.status = self.t(Text::AgentActive).into();
             self.status_is_error = false;
+            let read_only = request.read_only
+                || self
+                    .agent_ipc
+                    .as_ref()
+                    .is_some_and(crate::agent_ipc::AgentIpc::read_only);
+            if !read_only && agent_confirmation_required(&request.envelope.command) {
+                let summary = format!(
+                    "{} · model_id={} · request_id={}",
+                    request.envelope.command,
+                    request.envelope.arguments.get("model_id").and_then(Value::as_u64).unwrap_or(0),
+                    request.envelope.request_id
+                );
+                self.pending_agent_confirmation = Some(PendingAgentConfirmation {
+                    request,
+                    summary,
+                });
+                continue;
+            }
             if request.envelope.command == "gui.screenshot" {
                 self.capture_agent_screenshot(ctx, request);
                 continue;
             }
-            let result = self.execute_agent(request.envelope, request.read_only, ctx);
+            let result = self.execute_agent(request.envelope, read_only, ctx);
             let _ = request.response.send(IpcResponse::from_result(result));
         }
     }
@@ -438,6 +456,176 @@ impl LumisliceApp {
         }
     }
 
+    pub(super) fn agent_control_windows(&mut self, ctx: &egui::Context) {
+        if self.show_agent_settings {
+            let mut open = true;
+            let mut apply = false;
+            let mut disconnect = false;
+            egui::Window::new(self.t(Text::AgentControl))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.set_min_width(480.0);
+                    if ui
+                        .checkbox(&mut self.agent_ipc_enabled, self.t(Text::AgentEnabled))
+                        .changed()
+                    {
+                        apply = true;
+                    }
+                    if ui
+                        .checkbox(&mut self.agent_read_only, self.t(Text::AgentReadOnly))
+                        .changed()
+                    {
+                        if let Some(ipc) = &self.agent_ipc {
+                            ipc.set_read_only(self.agent_read_only);
+                        }
+                    }
+                    ui.label(self.t(Text::AgentEndpoint));
+                    ui.text_edit_singleline(&mut self.agent_endpoint_input);
+                    if ui.button(self.t(Text::AgentApply)).clicked() {
+                        apply = true;
+                    }
+                    ui.separator();
+                    ui.label(RichText::new(self.t(Text::AgentSessions)).color(theme::TEXT));
+                    let sessions = self
+                        .agent_ipc
+                        .as_ref()
+                        .map(|ipc| {
+                            ipc.sessions()
+                                .into_iter()
+                                .map(|session| {
+                                    (session.session_id, session.endpoint, session.read_only)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    if sessions.is_empty() {
+                        ui.label(RichText::new(self.t(Text::AgentNoSessions)).color(theme::MUTED));
+                    }
+                    for (session_id, endpoint, read_only) in sessions {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(session_id);
+                                ui.label(
+                                    RichText::new(endpoint.display().to_string())
+                                        .color(theme::MUTED)
+                                        .small(),
+                                );
+                            });
+                            ui.label(if read_only {
+                                self.t(Text::AgentReadOnly)
+                            } else {
+                                self.t(Text::AgentActive)
+                            });
+                        });
+                        if ui.button(self.t(Text::DisconnectAgent)).clicked() {
+                            disconnect = true;
+                        }
+                    }
+                });
+            self.show_agent_settings = open;
+            if disconnect {
+                if let Some(ipc) = &self.agent_ipc {
+                    ipc.disconnect();
+                }
+            }
+            if apply {
+                self.apply_agent_settings(ctx);
+            }
+        }
+        self.agent_confirmation(ctx);
+    }
+
+    fn apply_agent_settings(&mut self, ctx: &egui::Context) {
+        if !self.agent_ipc_enabled {
+            if let Some(pending) = self.pending_agent_confirmation.take() {
+                let error = Err(self.agent_error(
+                    "confirmation_denied",
+                    "Agent control was disabled before approval",
+                ));
+                let _ = pending
+                    .request
+                    .response
+                    .send(IpcResponse::from_result(error));
+            }
+            self.agent_ipc = None;
+            return;
+        }
+        let endpoint = (!self.agent_endpoint_input.trim().is_empty())
+            .then(|| std::path::PathBuf::from(self.agent_endpoint_input.trim()));
+        let requested_endpoint = endpoint
+            .clone()
+            .unwrap_or_else(lumislice_control::default_gui_endpoint);
+        if self
+            .agent_ipc
+            .as_ref()
+            .is_some_and(|ipc| ipc.endpoint() == requested_endpoint)
+        {
+            if let Some(ipc) = &self.agent_ipc {
+                ipc.set_read_only(self.agent_read_only);
+            }
+            return;
+        }
+        match crate::agent_ipc::AgentIpc::spawn(endpoint, self.agent_read_only, ctx) {
+            Ok(ipc) => {
+                self.agent_endpoint_input = ipc.endpoint().display().to_string();
+                self.agent_ipc = Some(ipc);
+                self.agent_ipc_enabled = true;
+                self.status_is_error = false;
+            }
+            Err(error) => {
+                self.agent_ipc_enabled = self.agent_ipc.is_some();
+                self.set_error(error);
+            }
+        }
+    }
+
+    fn agent_confirmation(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_agent_confirmation.as_ref() else {
+            return;
+        };
+        let summary = pending.summary.clone();
+        let mut decision = None;
+        egui::Window::new(self.t(Text::AgentConfirmTitle))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(self.t(Text::AgentConfirmPrompt));
+                ui.label(RichText::new(summary).color(theme::ACCENT));
+                ui.horizontal(|ui| {
+                    if ui.button(self.t(Text::AgentApprove)).clicked() {
+                        decision = Some(true);
+                    }
+                    if ui.button(self.t(Text::AgentDeny)).clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        let Some(approved) = decision else {
+            return;
+        };
+        let pending = self.pending_agent_confirmation.take().unwrap();
+        let result = if approved {
+            let read_only = pending.request.read_only
+                || self
+                    .agent_ipc
+                    .as_ref()
+                    .is_some_and(crate::agent_ipc::AgentIpc::read_only);
+            self.execute_agent(pending.request.envelope, read_only, ctx)
+        } else {
+            Err(self.agent_error(
+                "confirmation_denied",
+                "The user denied the agent action",
+            ))
+        };
+        let _ = pending
+            .request
+            .response
+            .send(IpcResponse::from_result(result));
+    }
+
     fn start_agent_slice(&mut self, ctx: &egui::Context) -> Result<ControlResult, ControlError> {
         if self.busy.is_some() {
             return Err(self.agent_error("busy", "Another GUI operation is running"));
@@ -687,6 +875,10 @@ fn agent_read_only(command: &str) -> bool {
     )
 }
 
+fn agent_confirmation_required(command: &str) -> bool {
+    matches!(command, "model.delete" | "supports.clear")
+}
+
 fn required_string<'a>(arguments: &'a Value, name: &str) -> Result<&'a str, ControlError> {
     arguments
         .get(name)
@@ -784,4 +976,30 @@ fn encode_screenshot(image: &egui::ColorImage, revision: u64) -> Result<Value, C
         "revision": revision,
         "scope": "application_window",
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_destructive_gui_scene_commands_require_approval() {
+        for command in ["model.delete", "supports.clear"] {
+            assert!(agent_confirmation_required(command));
+            assert!(!agent_read_only(command));
+        }
+        for command in ["model.transform", "project.undo", "job.slice"] {
+            assert!(!agent_confirmation_required(command));
+        }
+    }
+
+    #[test]
+    fn read_only_sessions_keep_inspection_and_reject_mutations() {
+        for command in ["session.info", "model.list", "gui.get_state", "gui.screenshot"] {
+            assert!(agent_read_only(command), "{command}");
+        }
+        for command in ["model.delete", "supports.clear", "model.transform"] {
+            assert!(!agent_read_only(command), "{command}");
+        }
+    }
 }

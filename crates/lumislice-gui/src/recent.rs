@@ -60,6 +60,11 @@ pub struct Preferences {
     pub overhang_angle_degrees: f32,
     pub slice_active_only: bool,
     pub viewport: crate::viewport::ViewSettings,
+    pub shortcuts: crate::shortcuts::ShortcutBindings,
+    pub support_presets: crate::support_presets::SupportPresetStore,
+    pub agent_ipc_enabled: bool,
+    pub agent_read_only: bool,
+    pub agent_endpoint: Option<PathBuf>,
 }
 
 impl Default for Preferences {
@@ -83,6 +88,11 @@ impl Default for Preferences {
             overhang_angle_degrees: 45.0,
             slice_active_only: false,
             viewport: crate::viewport::ViewSettings::default(),
+            shortcuts: crate::shortcuts::ShortcutBindings::default(),
+            support_presets: crate::support_presets::SupportPresetStore::default(),
+            agent_ipc_enabled: false,
+            agent_read_only: false,
+            agent_endpoint: None,
         }
     }
 }
@@ -131,6 +141,8 @@ pub fn load_preferences(config_dir: &Path) -> Preferences {
         preferences.support_parameters = lumislice_supports::SupportProfile::default();
     }
     preferences.viewport = preferences.viewport.sanitized();
+    preferences.shortcuts = preferences.shortcuts.sanitized();
+    preferences.support_presets = preferences.support_presets.sanitized();
     preferences
 }
 
@@ -306,6 +318,11 @@ mod tests {
                 light_direction: [0.2, -0.4, 0.8],
                 light_intensity: 1.35,
             },
+            shortcuts: crate::shortcuts::ShortcutBindings::default(),
+            support_presets: crate::support_presets::SupportPresetStore::default(),
+            agent_ipc_enabled: false,
+            agent_read_only: false,
+            agent_endpoint: None,
         };
         save_preferences(&dir, &preferences).unwrap();
         assert_eq!(load_preferences(&dir), preferences);
@@ -362,6 +379,35 @@ mod tests {
         preferences.viewport = defaults.clone();
         save_preferences(dir.path(), &preferences).unwrap();
         assert_eq!(load_preferences(dir.path()).viewport, defaults);
+    }
+
+    #[test]
+    fn custom_shortcuts_round_trip_in_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut preferences = Preferences::default();
+        preferences
+            .shortcuts
+            .rebind(
+                crate::tools::Command::Move,
+                crate::shortcuts::KeyBinding::from_input(
+                    eframe::egui::Key::M,
+                    eframe::egui::Modifiers::CTRL,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        preferences.agent_ipc_enabled = true;
+        preferences.agent_read_only = true;
+        preferences.agent_endpoint = Some(dir.path().join("agent.sock"));
+        save_preferences(dir.path(), &preferences).unwrap();
+        let restored = load_preferences(dir.path());
+        assert_eq!(
+            restored.shortcuts.shortcut(crate::tools::Command::Move),
+            "Ctrl+M"
+        );
+        assert!(restored.agent_ipc_enabled);
+        assert!(restored.agent_read_only);
+        assert_eq!(restored.agent_endpoint, preferences.agent_endpoint);
     }
 
     #[test]
