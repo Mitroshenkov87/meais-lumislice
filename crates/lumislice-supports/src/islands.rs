@@ -69,6 +69,11 @@ pub fn detect_layer_islands_with_control(
     }
     let layer_count = layer_count as u32;
     let px_per_mm = [width as f32 / display_x, height as f32 / display_y];
+    let Some((width, height, pixel_offset, origin_mm)) =
+        analysis_window(lo, hi, width, height, px_per_mm)
+    else {
+        return Ok(Vec::new());
+    };
     let completed = AtomicU32::new(0);
     const CHUNK_LAYERS: u32 = 8;
     let chunks = layer_count.div_ceil(CHUNK_LAYERS);
@@ -78,7 +83,7 @@ pub fn detect_layer_islands_with_control(
             &slice_at_z(mesh, z_middle),
             width,
             height,
-            [0.0, 0.0],
+            origin_mm,
             px_per_mm,
         )
         .pixels
@@ -110,6 +115,7 @@ pub fn detect_layer_islands_with_control(
                         layer_index,
                         z_middle - layer_height_mm * 0.5,
                         px_per_mm,
+                        pixel_offset,
                         minimum_area_px,
                         &mut islands,
                     );
@@ -128,6 +134,45 @@ pub fn detect_layer_islands_with_control(
     Ok(islands)
 }
 
+fn analysis_window(
+    lo: [f32; 3],
+    hi: [f32; 3],
+    width: u32,
+    height: u32,
+    px_per_mm: [f32; 2],
+) -> Option<(u32, u32, [u32; 2], [f32; 2])> {
+    let lower = [
+        (lo[0] * px_per_mm[0]).floor() as i64 - 2,
+        (lo[1] * px_per_mm[1]).floor() as i64 - 2,
+    ];
+    let upper = [
+        (hi[0] * px_per_mm[0]).ceil() as i64 + 2,
+        (hi[1] * px_per_mm[1]).ceil() as i64 + 2,
+    ];
+    if upper[0] < 0 || upper[1] < 0 || lower[0] >= i64::from(width) || lower[1] >= i64::from(height)
+    {
+        return None;
+    }
+    let start = [
+        lower[0].clamp(0, i64::from(width) - 1) as u32,
+        lower[1].clamp(0, i64::from(height) - 1) as u32,
+    ];
+    let end = [
+        upper[0].clamp(0, i64::from(width) - 1) as u32,
+        upper[1].clamp(0, i64::from(height) - 1) as u32,
+    ];
+    let origin_mm = [
+        start[0] as f32 / px_per_mm[0],
+        start[1] as f32 / px_per_mm[1],
+    ];
+    Some((
+        end[0] - start[0] + 1,
+        end[1] - start[1] + 1,
+        start,
+        origin_mm,
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn analyze_layer(
     pixels: &[u8],
@@ -137,6 +182,7 @@ fn analyze_layer(
     layer_index: u32,
     contact_z: f32,
     px_per_mm: [f32; 2],
+    pixel_offset: [u32; 2],
     minimum_area_px: u32,
     islands: &mut Vec<LayerIsland>,
 ) {
@@ -156,8 +202,8 @@ fn analyze_layer(
             let x = index as u32 % width;
             let y = index as u32 / width;
             area += 1;
-            sum_x += u64::from(x);
-            sum_y += u64::from(y);
+            sum_x += u64::from(x + pixel_offset[0]);
+            sum_y += u64::from(y + pixel_offset[1]);
             bounds[0] = bounds[0].min(x);
             bounds[1] = bounds[1].min(y);
             bounds[2] = bounds[2].max(x);
@@ -177,7 +223,12 @@ fn analyze_layer(
         if !supported && area >= u64::from(minimum_area_px) {
             islands.push(LayerIsland {
                 layer: layer_index + 1,
-                bounds_px: bounds,
+                bounds_px: [
+                    bounds[0] + pixel_offset[0],
+                    bounds[1] + pixel_offset[1],
+                    bounds[2] + pixel_offset[0],
+                    bounds[3] + pixel_offset[1],
+                ],
                 area_px: area,
                 contact: ContactPoint {
                     position: [
@@ -261,6 +312,63 @@ mod tests {
         mesh.tris
             .extend(cuboid([0.0, 0.0, 2.0], [5.0, 1.0, 3.0]).tris);
         mesh
+    }
+
+    fn full_display_reference(mesh: &Mesh, layer_height: f32) -> Vec<LayerIsland> {
+        let machine = machine();
+        let (lo, hi) = mesh.bounds();
+        let px_per_mm = [
+            machine.resolution.0 as f32 / machine.display_mm.0,
+            machine.resolution.1 as f32 / machine.display_mm.1,
+        ];
+        let layer_count = ((hi[2] - lo[2]) / layer_height).ceil() as u32;
+        let mut previous = vec![0_u8; (machine.resolution.0 * machine.resolution.1) as usize];
+        let mut islands = Vec::new();
+        for layer in 0..layer_count {
+            let z = lo[2] + (layer as f32 + 0.5) * layer_height;
+            let pixels = rasterize(
+                &slice_at_z(mesh, z),
+                machine.resolution.0,
+                machine.resolution.1,
+                [0.0, 0.0],
+                px_per_mm,
+            )
+            .pixels
+            .to_vec();
+            if layer > 0 {
+                analyze_layer(
+                    &pixels,
+                    &previous,
+                    machine.resolution.0,
+                    machine.resolution.1,
+                    layer,
+                    z - layer_height * 0.5,
+                    px_per_mm,
+                    [0, 0],
+                    1,
+                    &mut islands,
+                );
+            }
+            previous = pixels;
+        }
+        islands
+    }
+
+    #[test]
+    fn cropped_analysis_matches_full_display_scan() {
+        for offset in [[0.0, 0.0, 0.0], [3.0, 2.0, 0.0], [-2.0, 4.0, 0.0]] {
+            let mut mesh = connected_arch();
+            for vertex in mesh.tris.iter_mut().flatten() {
+                for axis in 0..3 {
+                    vertex[axis] += offset[axis];
+                }
+                vertex[2] *= 6.0;
+            }
+            assert_eq!(
+                detect_layer_islands(&mesh, &machine(), 0.5, 1).unwrap(),
+                full_display_reference(&mesh, 0.5)
+            );
+        }
     }
 
     #[test]

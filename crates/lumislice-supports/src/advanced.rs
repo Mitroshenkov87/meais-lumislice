@@ -1,6 +1,8 @@
 use crate::{SupportPoint, SupportProfile};
 use lumislice_core::{Error, Result};
-use lumislice_mesh_ops::{check_manifold, from_manifold, to_manifold};
+use lumislice_mesh_ops::check_manifold;
+#[cfg(test)]
+use lumislice_mesh_ops::to_manifold;
 use lumislice_slice::{Mesh, Tri};
 use manifold_rust::{linalg::Vec3, manifold::Manifold, types::OpType};
 use rayon::prelude::*;
@@ -735,9 +737,9 @@ fn add_advanced_supports_impl(
     }
     let supports = Manifold::batch_boolean(&solids, OpType::Add);
     check_manifold(&supports, "advanced support union")?;
-    let result = to_manifold(mesh)?.union(&supports);
+    let result = crate::to_manifold_accelerated(mesh)?.union(&supports);
     check_manifold(&result, "model and advanced support union")?;
-    let mut mesh = from_manifold(&result, "advanced supports")?;
+    let mut mesh = crate::from_manifold_accelerated(&result, "advanced supports")?;
     for vertex in mesh.tris.iter_mut().flatten() {
         if (vertex[2] - platform_z).abs() <= 0.1 {
             vertex[2] = platform_z;

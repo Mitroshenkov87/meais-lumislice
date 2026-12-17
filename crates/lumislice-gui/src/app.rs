@@ -7547,6 +7547,33 @@ impl LumisliceApp {
         }
     }
 
+    fn support_activity_controls(&mut self, ui: &mut egui::Ui) {
+        if self.busy != Some(Operation::Supports) {
+            return;
+        }
+        if let Some((completed, total)) = self.slice_progress {
+            if total > 0 {
+                ui.add(
+                    egui::ProgressBar::new(completed as f32 / total as f32)
+                        .desired_width(ui.available_width())
+                        .text(format!("{}: {completed}/{total}", self.t(Text::Supports))),
+                );
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(self.t(Text::Working));
+                });
+            }
+        }
+        if theme::secondary_button(ui, self.t(Text::Cancel), true, None).clicked() {
+            if let Some(cancel) = &self.support_cancel {
+                cancel.store(true, Ordering::Relaxed);
+                self.status = self.t(Text::Cancelling).to_owned();
+            }
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
+    }
+
     fn supports_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let language = self.language;
         let support_count = self
@@ -7780,6 +7807,7 @@ impl LumisliceApp {
         {
             self.start_support_generation(ctx);
         }
+        self.support_activity_controls(ui);
         if theme::secondary_button(
             ui,
             self.t(Text::ClearSupports),
