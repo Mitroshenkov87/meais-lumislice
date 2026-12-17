@@ -228,7 +228,7 @@ class PackagingTests(unittest.TestCase):
                     env=env,
                 )
                 archive = Path(result.stdout.strip())
-                prefix = f"lumislice-v0.0.0-test-{platform}-x86_64"
+                prefix = f"meais-lumislice-v0.0.0-test-{platform}-x86_64"
                 suffix = ".exe" if platform == "windows" else ""
                 expected = {
                     f"{prefix}/generation/lumislice-gen-vulkan{suffix}",

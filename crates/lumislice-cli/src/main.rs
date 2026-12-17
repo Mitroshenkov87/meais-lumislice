@@ -567,9 +567,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Option<Config>, 
                     );
                 }
                 "--support-overhang-angle" => {
-                    let angle = value.parse::<f32>().map_err(|_| {
-                        "--support-overhang-angle requires a number".to_owned()
-                    })?;
+                    let angle = value
+                        .parse::<f32>()
+                        .map_err(|_| "--support-overhang-angle requires a number".to_owned())?;
                     if !angle.is_finite() || !(0.0..90.0).contains(&angle) {
                         return Err(
                             "--support-overhang-angle must be between 0 and 90 degrees".into()

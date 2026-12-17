@@ -41,11 +41,14 @@ pub struct NamedSupportPreset {
 }
 
 pub fn named_presets() -> [NamedSupportPreset; 3] {
-    [SupportLevel::Light, SupportLevel::Medium, SupportLevel::Heavy].map(|level| {
-        NamedSupportPreset {
-            name: level.profile_name(),
-            profile: SupportProfile::load(level).expect("embedded support preset"),
-        }
+    [
+        SupportLevel::Light,
+        SupportLevel::Medium,
+        SupportLevel::Heavy,
+    ]
+    .map(|level| NamedSupportPreset {
+        name: level.profile_name(),
+        profile: SupportProfile::load(level).expect("embedded support preset"),
     })
 }
 
@@ -556,14 +559,8 @@ pub fn auto_support_points_with_profile_and_machine_control(
         return Err(Error::Invalid(SUPPORT_GENERATION_CANCELLED.into()));
     }
     let existing = auto_support_points_with_profile(mesh, profile, layer_height_mm)?;
-    let layer_islands = detect_layer_islands_with_control(
-        mesh,
-        machine,
-        layer_height_mm,
-        1,
-        progress,
-        &cancelled,
-    )?;
+    let layer_islands =
+        detect_layer_islands_with_control(mesh, machine, layer_height_mm, 1, progress, &cancelled)?;
     if cancelled() {
         return Err(Error::Invalid(SUPPORT_GENERATION_CANCELLED.into()));
     }
@@ -625,9 +622,7 @@ fn consolidate_layer_islands(
                     for &index in existing {
                         let other = selected[index].position;
                         let dz = (candidate.position[2] - other[2]).abs();
-                        if dz <= merge_z
-                            && !far_enough(other, candidate.position, spacing)
-                        {
+                        if dz <= merge_z && !far_enough(other, candidate.position, spacing) {
                             covered = true;
                             break 'cells;
                         }
@@ -796,9 +791,7 @@ impl SupportedGeometryIndex {
                 if let Some(supported) = self.cells.get(&[kx, ky]) {
                     for &other in supported {
                         let dz = (position[2] - other[2]).abs();
-                        if dz <= vertical_tolerance
-                            && !far_enough(other, position, self.distance)
-                        {
+                        if dz <= vertical_tolerance && !far_enough(other, position, self.distance) {
                             return true;
                         }
                     }
@@ -1136,14 +1129,11 @@ fn to_manifold_accelerated(mesh: &Mesh) -> Result<Manifold> {
         if face[0] == face[1]
             || face[1] == face[2]
             || face[2] == face[0]
-            || cross(
-                sub(triangle[1], triangle[0]),
-                sub(triangle[2], triangle[0]),
-            )
-            .iter()
-            .map(|value| value * value)
-            .sum::<f32>()
-            .sqrt()
+            || cross(sub(triangle[1], triangle[0]), sub(triangle[2], triangle[0]))
+                .iter()
+                .map(|value| value * value)
+                .sum::<f32>()
+                .sqrt()
                 <= 1.0e-20
         {
             degenerate_face_count += 1;
@@ -1919,7 +1909,9 @@ mod tests {
         ];
         let selected = consolidate_layer_islands(input.clone(), 3.0, 2.5, 0.05);
         assert_eq!(selected.len(), 3);
-        assert!(selected.iter().all(|contact| contact.kind == ContactKind::Island));
+        assert!(selected
+            .iter()
+            .all(|contact| contact.kind == ContactKind::Island));
         for original in input {
             assert!(selected.iter().any(|kept| {
                 (original.contact.position[2] - kept.position[2]).abs() <= 1.0
@@ -2096,14 +2088,18 @@ mod preset_tests {
         );
         for preset in &presets {
             preset.profile.validate().unwrap();
-            assert_eq!(SupportProfile::load_named(preset.name).unwrap(), preset.profile);
+            assert_eq!(
+                SupportProfile::load_named(preset.name).unwrap(),
+                preset.profile
+            );
         }
         assert_eq!(
             SupportProfile::load_named("medium").unwrap(),
             SupportProfile::load(SupportLevel::Medium).unwrap()
         );
         assert!(SupportProfile::load_named("unknown").is_err());
-        assert!(presets[0].profile.xy_contact_spacing_mm
-            > presets[2].profile.xy_contact_spacing_mm);
+        assert!(
+            presets[0].profile.xy_contact_spacing_mm > presets[2].profile.xy_contact_spacing_mm
+        );
     }
 }

@@ -2,7 +2,7 @@
 # Build a Lumislice AppImage.
 #
 # Usage: make-appimage.sh <version> <gui-binary> <cli-binary> <outdir>
-#   version     release version or tag, e.g. v10.11.0
+#   version     release version or tag, e.g. v10.12.0
 #   gui-binary  built lumislice-gui executable (becomes usr/bin/lumislice)
 #   cli-binary  built lumislice CLI executable (becomes usr/bin/lumislice-cli)
 #   outdir      directory that receives lumislice-<version>-linux-x86_64.AppImage

@@ -1679,7 +1679,8 @@ fn run_sidecar(
             detail: error.to_string(),
             retryable: true,
         })?;
-    if cfg!(debug_assertions) {
+    #[cfg(debug_assertions)]
+    {
         if let Some(program) = std::env::var_os("LUMISLICE_GEN") {
             config = SidecarConfig::explicit(program);
         }

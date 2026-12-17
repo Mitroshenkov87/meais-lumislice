@@ -165,9 +165,7 @@ pub fn validate_output_settings(
                 .into(),
         );
     }
-    if matches!(format, OutputFormat::Qdx | OutputFormat::Qdt)
-        && settings.anti_alias_level != 1
-    {
+    if matches!(format, OutputFormat::Qdx | OutputFormat::Qdt) && settings.anti_alias_level != 1 {
         return Err(format!(
             ".{} export requires anti-alias level 1",
             format.extension()
@@ -305,10 +303,7 @@ mod tests {
         let catalog = OutputFormatCatalog::built_in().unwrap();
         let choices = declared_output_formats(&catalog, &printer);
         assert!(choices.len() > 40);
-        assert_eq!(
-            choices.iter().filter(|choice| choice.native).count(),
-            1
-        );
+        assert_eq!(choices.iter().filter(|choice| choice.native).count(), 1);
         assert!(choices.iter().any(|choice| choice.suffix == "ctb"));
         assert!(choices
             .iter()

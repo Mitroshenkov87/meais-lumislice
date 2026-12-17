@@ -2785,7 +2785,7 @@ dependencies = [
 
 [[package]]
 name = "lumislice-cli"
-version = "10.11.0"
+version = "10.12.0"
 dependencies = [
  "lumislice-control",
  "lumislice-core",
@@ -2799,7 +2799,7 @@ dependencies = [
 
 [[package]]
 name = "lumislice-control"
-version = "10.11.0"
+version = "10.12.0"
 dependencies = [
  "libc",
  "lumislice-core",
@@ -2820,7 +2820,7 @@ dependencies = [
 
 [[package]]
 name = "lumislice-core"
-version = "10.11.0"
+version = "10.12.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2829,7 +2829,7 @@ dependencies = [
 
 [[package]]
 name = "lumislice-fileformats"
-version = "10.11.0"
+version = "10.12.0"
 dependencies = [
  "aes",
  "byteorder",
@@ -2843,7 +2843,7 @@ dependencies = [
 
 [[package]]
 name = "lumislice-gen"
-version = "10.11.0"
+version = "10.12.0"
 dependencies = [
  "candle-core",
  "image",
@@ -2860,7 +2860,7 @@ dependencies = [
 
 [[package]]
 name = "lumislice-gen-protocol"
-version = "10.11.0"
+version = "10.12.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2869,7 +2869,7 @@ dependencies = [
 
 [[package]]
 name = "lumislice-gui"
-version = "10.11.0"
+version = "10.12.0"
 dependencies = [
  "base64 0.22.1",
  "bytemuck",
@@ -2904,7 +2904,7 @@ dependencies = [
 
 [[package]]
 name = "lumislice-mdl"
-version = "10.11.0"
+version = "10.12.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -2922,7 +2922,7 @@ dependencies = [
 
 [[package]]
 name = "lumislice-mesh-ops"
-version = "10.11.0"
+version = "10.12.0"
 dependencies = [
  "lumislice-core",
  "lumislice-slice",
@@ -2931,7 +2931,7 @@ dependencies = [
 
 [[package]]
 name = "lumislice-slice"
-version = "10.11.0"
+version = "10.12.0"
 dependencies = [
  "bytemuck",
  "lumislice-core",
@@ -2943,7 +2943,7 @@ dependencies = [
 
 [[package]]
 name = "lumislice-supports"
-version = "10.11.0"
+version = "10.12.0"
 dependencies = [
  "lumislice-core",
  "lumislice-mesh-ops",
@@ -2956,7 +2956,7 @@ dependencies = [
 
 [[package]]
 name = "lumislice-workflow"
-version = "10.11.0"
+version = "10.12.0"
 dependencies = [
  "base64 0.22.1",
  "epaint_default_fonts",

@@ -2,7 +2,14 @@
 
 All notable changes to Lumislice are recorded here.
 
-## Unreleased
+## 10.12.0 — 2026-12-17
+
+### Release and GPU hardening
+
+- Reject CPU and known software-renderer adapters during GPU slicing setup, prefer high-performance hardware, and search other adapters when the initial choice is software. `--slicer auto` retains automatic multi-threaded CPU fallback; `--slicer gpu` reports an actionable driver error.
+- Optimize release binaries with level-3 optimization, thin LTO, one codegen unit, symbol stripping, and no debug information.
+- Validate the Windows workflow on Windows Server 2022 with an NVIDIA RTX 3080 10 GB, driver 621.24 in WDDM mode.
+- Add Windows GPU setup and installation/usage guides, refresh the English README and website, and publish new preparation, automatic-support, and print/export screenshots.
 
 ### M9 GUI integration
 
@@ -32,7 +39,7 @@ All notable changes to Lumislice are recorded here.
 ### Native print preparation
 
 - Add deterministic mesh analysis and repair reports, tolerant welding, bounded-hole filling, manifold validation, auto-orientation, target world-Z height scaling, and drain verification.
-- Add deterministic CPU BVH wall-thickness sampling with percentiles and world-space violation markers; expose analysis and preparation controls in Russian and English, including **Создание полости**.
+- Add deterministic CPU BVH wall-thickness sampling with percentiles and world-space violation markers; expose analysis and preparation controls in Russian and English, including the **Hollow** action.
 - Export prepared models as STL, OBJ, or 3MF, and cover prepared-model slicing to CTB v5 and PM4U.
 
 ### Generation and model foundation
@@ -83,11 +90,11 @@ All notable changes to Lumislice are recorded here.
 
 ### Mock model generation
 
-- Add **Создать модель / Create model** beside model import, with Russian and English photo/text flows, validated image previews, printer-aware height, print preparation, and collapsed quality, seed, wall and drain settings.
+- Add **Create model** beside model import, with Russian and English photo/text flows, validated image previews, printer-aware height, print preparation, and collapsed quality, seed, wall and drain settings.
 - Run deterministic mock image, background removal, reconstruction and preparation stages with cancellation, structured localized errors, retry, persistent cache-keyed artifacts and stale-job recovery. Completed jobs add one undoable model without replacing existing scene models.
-- Add **Управление моделями / Manage models** for required-route readiness, resumable mock downloads with bytes, speed and ETA, SHA-256 verification, repair, cancellation, retry, and optional CUDA/runtime packs.
+- Add **Manage models** for required-route readiness, resumable mock downloads with bytes, speed and ETA, SHA-256 verification, repair, cancellation, retry, and optional CUDA/runtime packs.
 - Extend the screenshot harness with reliable UTF-8 entry and deterministic generation scenarios; capture 1280×800 Russian and English forms, downloads, every stage, cancellation, crash/error retry, model management and scene insertion.
-- Use **Создание полости** consistently for hollowing.
+- Use one consistent Russian label for hollowing.
 
 ### Supports, hollowing and infill
 
@@ -95,7 +102,7 @@ All notable changes to Lumislice are recorded here.
 - Add manual drain holes with numeric position, arbitrary direction and length controls. Sealed cavities are highlighted as suction risks, and drain operations still reject results that leave a cavity sealed.
 - Generate real three-axis lattice infill during hollowing. Density changes sliced layer pixels and resin use; automatic drains keep their channels open through the lattice. The standalone CLI now consumes `--infill-density` and accepts `--support-structure` and `--crosslinks`.
 - Tolerance-weld numerically duplicated kernel-export vertices so drained 30% infill passes manifold reimport and support generation; regression coverage checks volume preservation, open drainage, nonempty supports, slicing, and encrypted CTB export.
-- Add Russian and English controls for the new workflows and use **Создание полости** for the hollowing action.
+- Add Russian and English controls for the new workflows.
 
 ## 10.11 — 2026-12-10
 

@@ -919,8 +919,8 @@ mod tests {
         assert_eq!(
             &bytes[363_532..],
             &[
-                0x00, 0x00, 0x00, 0x09, b'C', b'X', b'S', b'W', b'3', b'D', b'V', b'2', 0x00, 0xa8,
-                0x26, 0x64, 0xc8,
+                0x00, 0x00, 0x00, 0x09, b'C', b'X', b'S', b'W', b'3', b'D', b'V', b'2', 0x00, 0x72,
+                0x1c, 0x93, 0xe9,
             ]
         );
         assert_eq!(checksum_v3(b"123456789"), 0x2dfd_2d88);

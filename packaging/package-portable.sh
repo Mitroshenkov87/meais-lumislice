@@ -2,8 +2,8 @@
 # Build a portable Lumislice archive.
 #
 # Usage: package-portable.sh <version> <linux|windows> <gui-binary> <cli-binary> <outdir>
-#   linux   -> <outdir>/lumislice-<version>-linux-x86_64.tar.gz
-#   windows -> <outdir>/lumislice-<version>-windows-x86_64.zip
+#   linux   -> <outdir>/meais-lumislice-<version>-linux-x86_64.tar.gz
+#   windows -> <outdir>/meais-lumislice-<version>-windows-x86_64.zip
 #
 # Archive layout (one top-level directory named like the archive):
 #   lumislice[.exe]        desktop application
@@ -57,7 +57,7 @@ outdir="$(cd "$outdir" && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/lumislice-portable.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
-name="lumislice-${version}-${os}-x86_64"
+name="meais-lumislice-${version}-${os}-x86_64"
 stage="${work}/${name}"
 mkdir -p "${stage}/samples"
 cp "$gui_binary" "${stage}/lumislice${exe}"

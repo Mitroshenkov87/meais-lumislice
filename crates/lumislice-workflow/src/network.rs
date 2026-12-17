@@ -254,7 +254,8 @@ impl SupportedPrinterInterface for HttpJsonV1Printer {
     }
 
     fn status(&self) -> Result<PrinterStatus> {
-        let response = self.request_with_retries("GET", "/api/v1/status", &[], "application/json")?;
+        let response =
+            self.request_with_retries("GET", "/api/v1/status", &[], "application/json")?;
         let status: PrinterStatus = serde_json::from_slice(&response.body)?;
         if status.state.trim().is_empty()
             || status
@@ -271,12 +272,7 @@ impl SupportedPrinterInterface for HttpJsonV1Printer {
 }
 
 impl HttpJsonV1Printer {
-    fn upload_attempt(
-        &self,
-        path: &str,
-        bytes: &[u8],
-        resume: bool,
-    ) -> Result<UploadReceipt> {
+    fn upload_attempt(&self, path: &str, bytes: &[u8], resume: bool) -> Result<UploadReceipt> {
         let mut offset = 0;
         if resume {
             let response = self.request("HEAD", path, &[], "application/octet-stream");
@@ -303,7 +299,9 @@ impl HttpJsonV1Printer {
                         )));
                     }
                 }
-                Err(NetworkError::HttpStatus { status: 404 | 405, .. }) => {}
+                Err(NetworkError::HttpStatus {
+                    status: 404 | 405, ..
+                }) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -672,7 +670,11 @@ mod tests {
             assert!(headers.contains("Upload-Offset: 5\r\n"));
             assert!(headers.contains("Content-Range: bytes 5-10/11\r\n"));
             assert_eq!(&request[split..], b" bytes");
-            respond(&mut upload, "200 OK", br#"{"id":"resumed","state":"queued"}"#);
+            respond(
+                &mut upload,
+                "200 OK",
+                br#"{"id":"resumed","state":"queued"}"#,
+            );
         });
         let printer = connect(descriptor(), "127.0.0.1", port).unwrap();
         let receipt = printer.upload("job.ctb", b"print bytes").unwrap();
@@ -705,7 +707,11 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             read_request(&mut stream);
-            respond(&mut stream, "422 Unprocessable Entity", b"invalid layer data");
+            respond(
+                &mut stream,
+                "422 Unprocessable Entity",
+                b"invalid layer data",
+            );
         });
         let printer = connect_with_options(descriptor(), "127.0.0.1", port, options).unwrap();
         let error = printer.status().unwrap_err().to_string();

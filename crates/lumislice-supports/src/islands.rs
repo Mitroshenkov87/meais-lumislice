@@ -292,9 +292,8 @@ mod tests {
             [max[0], max[1], max[2]],
             [min[0], max[1], max[2]],
         ];
-        let quad = |a: usize, b: usize, c: usize, d: usize| {
-            vec![[v[a], v[b], v[c]], [v[a], v[c], v[d]]]
-        };
+        let quad =
+            |a: usize, b: usize, c: usize, d: usize| vec![[v[a], v[b], v[c]], [v[a], v[c], v[d]]];
         let mut tris = Vec::new();
         tris.extend(quad(0, 3, 2, 1));
         tris.extend(quad(4, 5, 6, 7));
@@ -456,6 +455,9 @@ mod tests {
             || true,
         )
         .unwrap_err();
-        assert_eq!(error.to_string(), "invalid data: support generation cancelled");
+        assert_eq!(
+            error.to_string(),
+            "invalid data: support generation cancelled"
+        );
     }
 }

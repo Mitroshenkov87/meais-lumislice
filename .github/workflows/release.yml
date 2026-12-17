@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build and publish, e.g. v10.11.0"
+        description: "Existing tag to build and publish, e.g. v10.12.0"
         required: true
         type: string
 
@@ -129,7 +129,7 @@ jobs:
         shell: pwsh
         run: |
           $setup = Join-Path $PWD "dist\lumislice-$env:TAG-windows-x86_64-setup.exe"
-          $portable = Join-Path $PWD "dist\lumislice-$env:TAG-windows-x86_64.zip"
+          $portable = Join-Path $PWD "dist\meais-lumislice-$env:TAG-windows-x86_64.zip"
           packaging\tests\windows-installer-smoke.ps1 -Setup $setup -PortableZip $portable `
             -WorkRoot (Join-Path $env:RUNNER_TEMP 'lumislice-installer-smoke')
 
@@ -289,15 +289,15 @@ jobs:
 
           **Windows (64-bit)**
           - Installer: download `lumislice-*-windows-x86_64-setup.exe` and run it.
-          - Portable: unzip `lumislice-*-windows-x86_64.zip` and run `lumislice.exe`.
+          - Portable: unzip `meais-lumislice-*-windows-x86_64.zip` and run `lumislice.exe`.
           - The build is not code-signed, so Windows SmartScreen may warn on first launch: choose *More info → Run anyway*.
 
           **Linux (x86_64)**
           - AppImage: `chmod +x lumislice-*-linux-x86_64.AppImage` and run it.
           - Debian/Ubuntu: `sudo apt install ./lumislice_*_amd64.deb`
-          - Portable: extract `lumislice-*-linux-x86_64.tar.gz` and run `./lumislice`.
+          - Portable: extract `meais-lumislice-*-linux-x86_64.tar.gz` and run `./lumislice`.
 
-          A Vulkan-capable GPU driver is required. Verify downloads with `sha256sum -c SHA256SUMS.txt`.
+          GPU slicing uses Vulkan, DX12 or Metal; without a hardware GPU Lumislice falls back to the multi-threaded CPU slicer. Verify downloads with `sha256sum -c SHA256SUMS.txt`.
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -307,9 +307,9 @@ jobs:
             if [[ "$TAG" == *-* ]]; then
               prerelease=(--prerelease)
             fi
-            # v10.11.0 is shown as "Lumislice 10.11"
+            # v10.12.0 is shown as "MEAIS Lumislice 10.12"
             title_version="${TAG#v}"
             title_version="${title_version%.0}"
-            gh release create "$TAG" dist/* --verify-tag --title "Lumislice $title_version" \
+            gh release create "$TAG" dist/* --verify-tag --title "MEAIS Lumislice $title_version" \
               --notes-file "$RUNNER_TEMP/notes.md" --generate-notes --latest "${prerelease[@]}"
           fi

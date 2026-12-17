@@ -16,3 +16,6 @@ transcript.json
 usage.json
 build-activity.log
 capture/
+
+# Local test models (not committed, not on Pages)
+test-models/

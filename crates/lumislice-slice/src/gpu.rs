@@ -15,6 +15,8 @@ pub struct GpuAdapterInfo {
 pub enum GpuError {
     #[error("no wgpu adapter is available: {0}")]
     NoAdapter(String),
+    #[error("no hardware GPU found (only software renderer {0}); install the vendor GPU driver (NVIDIA cards must be in WDDM mode, not TCC) or use --slicer cpu")]
+    SoftwareAdapter(String),
     #[error("could not create a wgpu device: {0}")]
     Device(String),
     #[error("GPU slicing input is too large for this adapter: {0}")]
@@ -57,13 +59,23 @@ pub fn probe() -> Result<GpuAdapterInfo, GpuError> {
 impl GpuSlicer {
     pub fn new() -> Result<Self, GpuError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::None,
-            force_fallback_adapter: false,
-            compatible_surface: None,
-            apply_limit_buckets: false,
-        }))
-        .map_err(|error| GpuError::NoAdapter(error.to_string()))?;
+        let requested =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: false,
+                compatible_surface: None,
+                apply_limit_buckets: false,
+            }))
+            .map_err(|error| GpuError::NoAdapter(error.to_string()))?;
+        let adapter = if is_software_adapter(&requested.get_info()) {
+            let software_name = requested.get_info().name;
+            pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
+                .into_iter()
+                .find(|candidate| !is_software_adapter(&candidate.get_info()))
+                .ok_or(GpuError::SoftwareAdapter(software_name))?
+        } else {
+            requested
+        };
         let adapter_info = adapter.get_info();
         let info = GpuAdapterInfo {
             name: adapter_info.name,
@@ -312,6 +324,25 @@ impl GpuSlicer {
     }
 }
 
+fn is_software_adapter(info: &wgpu::AdapterInfo) -> bool {
+    is_software_adapter_name(&info.name, info.device_type)
+}
+
+fn is_software_adapter_name(name: &str, device_type: wgpu::DeviceType) -> bool {
+    const SOFTWARE_NAMES: &[&str] = &[
+        "microsoft basic render driver",
+        "llvmpipe",
+        "swiftshader",
+        "warp",
+        "softpipe",
+        "lavapipe",
+    ];
+    device_type == wgpu::DeviceType::Cpu
+        || SOFTWARE_NAMES
+            .iter()
+            .any(|marker| name.to_lowercase().contains(marker))
+}
+
 fn binding(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -328,6 +359,54 @@ fn binding(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn software_adapter_classifier_rejects_cpu_and_known_renderers() {
+        assert!(is_software_adapter_name(
+            "NVIDIA GeForce RTX 3080",
+            wgpu::DeviceType::Cpu
+        ));
+        for name in [
+            "Microsoft Basic Render Driver",
+            "llvmpipe (LLVM 15.0.7, 256 bits)",
+            "Google SwiftShader",
+            "Microsoft WARP",
+            "softpipe",
+            "lavapipe",
+            "MICROSOFT BASIC RENDER DRIVER",
+            "LLVMPIPE",
+            "SWIFTSHADER",
+            "warp",
+            "SOFTPIPE",
+            "LAVAPIPE",
+        ] {
+            assert!(
+                is_software_adapter_name(name, wgpu::DeviceType::Other),
+                "accepted software renderer {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn software_adapter_classifier_accepts_hardware() {
+        for (name, device_type) in [
+            ("NVIDIA GeForce RTX 3080", wgpu::DeviceType::DiscreteGpu),
+            ("AMD Radeon Graphics", wgpu::DeviceType::IntegratedGpu),
+            ("Intel Arc", wgpu::DeviceType::VirtualGpu),
+            ("Custom accelerator", wgpu::DeviceType::Other),
+        ] {
+            assert!(!is_software_adapter_name(name, device_type));
+        }
+    }
+
+    #[test]
+    fn software_adapter_error_explains_driver_and_cpu_options() {
+        let message = GpuError::SoftwareAdapter("Microsoft Basic Render Driver".into()).to_string();
+        assert!(message.contains("no hardware GPU found"));
+        assert!(message.contains("Microsoft Basic Render Driver"));
+        assert!(message.contains("WDDM"));
+        assert!(message.contains("--slicer cpu"));
+    }
 
     fn slicer() -> Option<GpuSlicer> {
         match GpuSlicer::new() {
