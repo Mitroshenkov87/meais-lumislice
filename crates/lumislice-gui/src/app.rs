@@ -274,6 +274,7 @@ pub struct LumisliceApp {
     transform_edit_active: bool,
     transform_mode: viewport::GizmoMode,
     gizmo_state: viewport::GizmoState,
+    support_mesh_cache: crate::support_mesh::SupportMeshCache,
     panels: layout::EditorPanels,
     arrange_spacing: f32,
     arrange_rotation_step: u32,
@@ -376,6 +377,8 @@ pub struct LumisliceApp {
     busy: Option<Operation>,
     slice_progress: Option<(u32, u32)>,
     worker_rx: Option<Receiver<WorkerResult>>,
+    support_generation_profile: Option<SupportProfile>,
+    support_generation_revision: Option<u64>,
     status: String,
     status_is_error: bool,
     project_path: Option<PathBuf>,
@@ -399,6 +402,7 @@ pub struct LumisliceApp {
     agent_requests: HashMap<String, (String, lumislice_control::ControlResult)>,
     agent_slice_operation: Option<String>,
     agent_orient_operation: Option<String>,
+    agent_support_operation: Option<String>,
     agent_next_operation: u64,
 }
 
@@ -643,6 +647,7 @@ impl LumisliceApp {
             transform_edit_active: false,
             transform_mode: viewport::GizmoMode::default(),
             gizmo_state: viewport::GizmoState::default(),
+            support_mesh_cache: crate::support_mesh::SupportMeshCache::default(),
             panels: preferences.panels.clone(),
             arrange_spacing: 2.0,
             arrange_rotation_step: 90,
@@ -748,6 +753,8 @@ impl LumisliceApp {
             busy: None,
             slice_progress: None,
             worker_rx: None,
+            support_generation_profile: None,
+            support_generation_revision: None,
             status: Text::Ready.get(language).to_owned(),
             status_is_error: false,
             project_path: None,
@@ -773,6 +780,7 @@ impl LumisliceApp {
             agent_requests: HashMap::new(),
             agent_slice_operation: None,
             agent_orient_operation: None,
+            agent_support_operation: None,
             agent_next_operation: 1,
         };
         if app.workspace_tab == WorkspaceTab::Preview {
@@ -2423,29 +2431,47 @@ impl LumisliceApp {
     }
 
     fn start_support_generation(&mut self, ctx: &egui::Context) {
-        let Some(model) = self.scene.selected_model() else {
+        let Some(id) = self.scene.selected() else {
             return;
         };
-        let id = model.id;
-        let mesh = model.world_mesh();
-        let regions = model.support_regions.clone();
         let level = self.support_level;
         let profile = self.scene.support_profile();
+        self.start_support_generation_for(id, level, profile, ctx);
+    }
+
+    fn start_support_generation_for(
+        &mut self,
+        id: ModelId,
+        level: SupportLevel,
+        profile: SupportProfile,
+        ctx: &egui::Context,
+    ) -> bool {
+        if self.busy.is_some() {
+            return false;
+        }
+        let Some(model) = self.scene.model(id) else {
+            return false;
+        };
+        let mesh = model.world_mesh();
+        let regions = model.support_regions.clone();
         let layer_height = self.print_profile.settings().layer_height_mm;
         let machine = self.machine_profile();
         let (sender, receiver) = std::sync::mpsc::channel();
-        let ctx = ctx.clone();
+        let worker_ctx = ctx.clone();
         std::thread::spawn(move || {
             let result =
                 run_support_generation(id, mesh, regions, level, profile, machine, layer_height);
             let _ = sender.send(result);
-            ctx.request_repaint();
+            worker_ctx.request_repaint();
         });
+        self.support_generation_profile = Some(profile);
+        self.support_generation_revision = Some(self.revision);
         self.worker_rx = Some(receiver);
         self.busy = Some(Operation::Supports);
         self.slice_progress = None;
         self.status = self.t(Text::Working).to_owned();
         self.status_is_error = false;
+        true
     }
 
     fn start_slicing(&mut self, ctx: &egui::Context) {
@@ -3176,16 +3202,34 @@ impl LumisliceApp {
                 contacts,
                 level,
             } => {
-                if self
-                    .scene
-                    .regenerate_auto_supports_with_regions_from_world(id, contacts, level)
-                {
+                let profile = self
+                    .support_generation_profile
+                    .take()
+                    .unwrap_or_else(|| self.scene.support_profile());
+                if self.agent_support_cancelled() {
+                    self.agent_support_operation = None;
+                    self.support_generation_revision = None;
+                    return;
+                }
+                let generated = contacts.len();
+                let revision_unchanged = self
+                    .support_generation_revision
+                    .take()
+                    .is_none_or(|revision| revision == self.revision);
+                let applied = revision_unchanged
+                    && self
+                        .scene
+                        .regenerate_auto_supports_with_regions_from_world(id, contacts, level);
+                if applied {
+                    self.scene.set_support_profile(profile);
+                    self.support_level = level;
                     self.invalidate_job();
                     self.manual_supports = true;
                     self.view_mode = ViewMode::Model;
                     self.status = self.t(Text::SupportsDone).to_owned();
                     self.status_is_error = false;
                 }
+                self.finish_agent_support(id, generated, applied);
             }
             WorkerResult::Sliced {
                 platform_id,
@@ -3344,8 +3388,11 @@ impl LumisliceApp {
                 }
             }
             WorkerResult::Failed { error } => {
+                self.support_generation_profile = None;
+                self.support_generation_revision = None;
                 self.fail_agent_slice(&error);
                 self.fail_agent_orient(&error);
+                self.fail_agent_support(&error);
                 self.set_error(error);
             }
             WorkerResult::SliceProgress { .. }
@@ -10074,6 +10121,17 @@ impl eframe::App for LumisliceApp {
                 };
                 ui.label(RichText::new(self.t(hint)).color(theme::MUTED).small());
                 ui.separator();
+                if let Some(model) = self.scene.selected_model() {
+                    ui.label(
+                        RichText::new(format!(
+                            "{}: {}",
+                            self.t(Text::SupportCount),
+                            model.supports.len()
+                        ))
+                        .color(theme::TEXT),
+                    );
+                    ui.separator();
+                }
                 let warning_color = egui::Color32::from_rgb(255, 135, 125);
                 if !self.out_of_bounds.is_empty() {
                     ui.label(
@@ -10163,6 +10221,7 @@ impl eframe::App for LumisliceApp {
                         &mut self.orbit,
                         self.transform_mode,
                         &mut self.gizmo_state,
+                        &mut self.support_mesh_cache,
                         self.manual_supports,
                         self.support_authoring,
                         self.selected_support,

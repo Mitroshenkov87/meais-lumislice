@@ -298,11 +298,16 @@ impl MiniView {
                 }
             });
             let support = self.support_depth[index].is_finite().then(|| {
-                if self.support_height_mm[index] <= slice_height_mm + 0.02 {
-                    [217.0, 164.0, 69.0]
+                let color = if self.support_height_mm[index] <= slice_height_mm + 0.02 {
+                    crate::theme::TEXT
                 } else {
-                    [85.0, 69.0, 48.0]
-                }
+                    crate::theme::MUTED
+                };
+                [
+                    f32::from(color.r()),
+                    f32::from(color.g()),
+                    f32::from(color.b()),
+                ]
             });
             let color = match (model, support) {
                 (None, None) => egui::Color32::TRANSPARENT,
@@ -401,6 +406,25 @@ mod tests {
             high.pixels(),
             "slice height must recolour the buffer"
         );
+    }
+
+    #[test]
+    fn support_pixels_use_dark_charcoal_palette() {
+        let supports = [Support {
+            position: [0.0, 0.0, 8.0],
+            radius_mm: 0.3,
+        }];
+        let view = MiniView::render(&[], &supports);
+        assert!(view
+            .color_image(100.0)
+            .pixels()
+            .iter()
+            .any(|pixel| *pixel == crate::theme::TEXT));
+        assert!(view
+            .color_image(0.0)
+            .pixels()
+            .iter()
+            .any(|pixel| *pixel == crate::theme::MUTED));
     }
 
     #[test]

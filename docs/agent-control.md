@@ -83,7 +83,7 @@ Unix transport has these protections:
 - Immediate server-side read-only enforcement, including after a client has connected.
 - Localized approve/deny prompts for destructive attached-GUI `model.delete` and `supports.clear` requests; denial returns `confirmation_denied` without dispatching the mutation.
 
-The GUI event queue holds 2,048 entries. `events.read` returns ordered events, reports a gap after overflow, and includes a fresh state snapshot for recovery. Agent-started GUI slicing has operation IDs and progress; a canceled completion is ignored. Disconnecting cancels agent-started work without closing the GUI.
+The GUI event queue holds 2,048 entries. `events.read` returns ordered events, reports a gap after overflow, and includes a fresh state snapshot for recovery. Agent-started GUI support generation and slicing have operation IDs and progress; canceled completions are ignored. `supports.auto` accepts the same level, structure, crosslink and spacing arguments as the headless backend, while `supports.list`, `supports.delete` and `supports.clear` provide inspection and approved removal. Disconnecting cancels agent-started work without closing the GUI.
 
 `gui.screenshot` uses eframe's application render callback and returns an MCP image plus structured PNG metadata. It captures the Lumislice window only, never the desktop. `gui.focus_model`, `gui.focus_layer`, tab/view selection, and camera control prepare the desired view before capture.
 
@@ -158,7 +158,7 @@ Existing project/output files require `overwrite: true` and a fresh confirmation
 
 The response contains a short-lived, single-use `confirmation_token`. Retry the original operation with that token. Expired, reused, mismatched, denied, and changed-target confirmations fail without the requested side effect. This method is not a model-callable tool.
 
-Attached-GUI deletion of a model or clearing of its supports instead waits for a local GUI decision. The request remains pending while the dialog is open; approval performs the normal validated egui-thread dispatch, while denial or disabling IPC returns an error and leaves the scene unchanged. Read-only connections cannot open this mutation path.
+Attached-GUI deletion of a model, one support, or all of its supports instead waits for a local GUI decision. The request remains pending while the dialog is open; approval performs the normal validated egui-thread dispatch, while denial or disabling IPC returns an error and leaves the scene unchanged. Read-only connections cannot open this mutation path.
 
 `printer.send` always requires confirmation. The challenge is bound to printer ID, canonical address/port, file name, byte count, and SHA-256. The file is hashed before connection; a hash mismatch sends nothing. Upload does not grant permission to start or control physical printing.
 

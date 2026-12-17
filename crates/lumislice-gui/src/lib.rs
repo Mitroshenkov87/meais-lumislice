@@ -19,6 +19,7 @@ pub mod recent;
 pub mod shortcuts;
 pub mod sidecar;
 pub mod startup;
+pub mod support_mesh;
 pub mod support_presets;
 #[allow(dead_code)]
 pub mod text_generation;

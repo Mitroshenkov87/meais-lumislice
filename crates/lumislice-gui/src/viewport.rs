@@ -1,12 +1,12 @@
 use crate::analysis::{FaceHighlight, HighlightMap, ThicknessHeatMap};
 use crate::collision::CollisionHighlightMap;
 use crate::measurement::{Measurement, MeasurementValue, SurfaceSample};
-use crate::scene::{ModelId, Scene, SceneModel, SceneSupport, SupportId, SupportOrigin, Transform};
+use crate::scene::{ModelId, Scene, SceneModel, SupportId, SupportOrigin, Transform};
+use crate::support_mesh::{SupportMesh, SupportMeshCache};
 use crate::theme;
 use eframe::egui::{self, PaintCallbackInfo};
 use eframe::egui_wgpu::{self, wgpu};
 use lumislice_core::MachineProfile;
-use lumislice_supports::{SupportProfile, SupportSegment, SupportStructure};
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -590,6 +590,7 @@ pub fn show(
     orbit: &mut Orbit,
     mode: GizmoMode,
     state: &mut GizmoState,
+    support_cache: &mut SupportMeshCache,
     manual_supports: bool,
     authoring_mode: SupportAuthoringMode,
     selected_support: Option<SupportSelection>,
@@ -887,6 +888,8 @@ pub fn show(
 
     ui.painter()
         .rect_filled(rect, 10.0, color32(options.settings.background_color));
+    let support_meshes =
+        support_cache.meshes_for(scene.models(), scene.support_profile(), ui.ctx());
     ui.painter().add(egui_wgpu::Callback::new_paint_callback(
         rect,
         ViewportCallback {
@@ -906,7 +909,7 @@ pub fn show(
             // Support columns are shown whenever they exist; the editable markers
             // stay exclusive to the manual-supports mode.
             show_supports: manual_supports || scene.models().iter().any(|m| !m.supports.is_empty()),
-            support_profile: scene.support_profile(),
+            support_meshes,
             section: options.clipping.uniform(),
             section_caps: options.section_caps.clone(),
         },
@@ -941,7 +944,7 @@ struct ViewportCallback {
     orbit: Orbit,
     aspect: f32,
     show_supports: bool,
-    support_profile: SupportProfile,
+    support_meshes: HashMap<ModelId, Arc<SupportMesh>>,
     section: [f32; 8],
     section_caps: HashMap<ModelId, Vec<[[f32; 3]; 3]>>,
 }
@@ -993,7 +996,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             &camera,
             self.show_supports,
             self.selected_support,
-            self.support_profile,
+            &self.support_meshes,
             self.section,
             &self.section_caps,
         );
@@ -1993,7 +1996,7 @@ fn build_vertices(
     camera: &Camera,
     show_supports: bool,
     selected_support: Option<SupportSelection>,
-    support_profile: SupportProfile,
+    support_meshes: &HashMap<ModelId, Arc<SupportMesh>>,
     section: [f32; 8],
     section_caps: &HashMap<ModelId, Vec<[[f32; 3]; 3]>>,
 ) -> Vec<Vertex> {
@@ -2074,61 +2077,24 @@ fn build_vertices(
             }
         }
         if show_supports {
-            let supports = model.world_supports();
-            let points: Vec<_> = supports
-                .iter()
-                .enumerate()
-                .map(|(index, support)| lumislice_supports::SupportPoint {
-                    position: support.position,
-                    level: support.level,
-                    parameters: support.parameters,
-                    link_to: support.link_to.and_then(|target| {
-                        supports
-                            .iter()
-                            .position(|candidate| candidate.id == target)
-                            .filter(|target| *target != index)
-                    }),
-                })
-                .collect();
-            if support_profile.structure == SupportStructure::Pillars
-                && !support_profile.crosslinks
-                && !points.iter().any(|point| {
-                    point.link_to.is_some()
-                        || point
-                            .parameters
-                            .is_some_and(|profile| profile.structure != SupportStructure::Pillars)
-                })
-            {
-                for support in supports {
-                    let selection = SupportSelection {
-                        model_id: model.id,
-                        support_id: support.id,
-                    };
-                    let color = if selected_support == Some(selection) {
-                        [0.90, 0.86, 0.80, 1.0]
-                    } else {
-                        match support.origin {
-                            SupportOrigin::Auto => [0.60, 0.48, 0.24, 1.0],
-                            SupportOrigin::Manual => [0.58, 0.60, 0.64, 1.0],
-                        }
-                    };
-                    push_support_preview(
-                        &mut triangles,
-                        camera,
-                        &support,
-                        support_profile,
-                        0.0,
-                        color,
+            if let Some(support_mesh) = support_meshes.get(&model.id) {
+                for triangle in &support_mesh.triangles {
+                    let color = support_color(
+                        triangle.selection.is_some() && triangle.selection == selected_support,
                     );
-                }
-            } else if let Ok(network) = lumislice_supports::build_support_network_with_profile(
-                &world_mesh,
-                &points,
-                0.0,
-                support_profile,
-            ) {
-                for segment in network.segments {
-                    push_segment_preview(&mut triangles, camera, segment, [0.60, 0.36, 0.78, 1.0]);
+                    let center = scale(
+                        add(
+                            add(triangle.positions[0], triangle.positions[1]),
+                            triangle.positions[2],
+                        ),
+                        1.0 / 3.0,
+                    );
+                    triangles.push((
+                        camera.depth(center),
+                        triangle.positions,
+                        triangle.normal,
+                        [color; 3],
+                    ));
                 }
             }
         }
@@ -2144,6 +2110,11 @@ fn build_vertices(
         }
     }
     vertices
+}
+
+fn support_color(selected: bool) -> [f32; 4] {
+    let color = if selected { theme::ACCENT } else { theme::TEXT };
+    linear_color([color.r(), color.g(), color.b()])
 }
 
 type RenderTriangle = (f32, [[f32; 3]; 3], [f32; 3], [[f32; 4]; 3]);
@@ -2183,119 +2154,6 @@ fn push_render_triangle_with_colors(
     ));
     let center = scale(add(add(triangle[0], triangle[1]), triangle[2]), 1.0 / 3.0);
     triangles.push((camera.depth(center), triangle, normal, colors));
-}
-
-fn push_support_preview(
-    triangles: &mut Vec<RenderTriangle>,
-    camera: &Camera,
-    support: &SceneSupport,
-    global_profile: SupportProfile,
-    platform_z: f32,
-    color: [f32; 4],
-) {
-    let profile = support.parameters.unwrap_or(global_profile);
-    let tip_start = (support.position[2] - profile.contact_tip_length_mm).max(platform_z);
-    push_frustum(
-        triangles,
-        camera,
-        support.position,
-        platform_z,
-        tip_start,
-        profile.pillar_diameter_mm * 0.5,
-        profile.pillar_diameter_mm * 0.5,
-        color,
-    );
-    push_frustum(
-        triangles,
-        camera,
-        support.position,
-        tip_start,
-        support.position[2] + profile.contact_depth_mm,
-        profile.contact_tip_diameter_mm * 0.5,
-        profile.contact_diameter_mm * 0.5,
-        color,
-    );
-}
-
-fn push_segment_preview(
-    triangles: &mut Vec<RenderTriangle>,
-    camera: &Camera,
-    segment: SupportSegment,
-    color: [f32; 4],
-) {
-    let delta = sub(segment.end, segment.start);
-    if dot(delta, delta) <= 1.0e-8 {
-        return;
-    }
-    let direction = normalize(delta);
-    let helper = if direction[2].abs() < 0.9 {
-        [0.0, 0.0, 1.0]
-    } else {
-        [0.0, 1.0, 0.0]
-    };
-    let u = normalize(cross(direction, helper));
-    let v = normalize(cross(direction, u));
-    const SIDES: usize = 16;
-    for index in 0..SIDES {
-        let angle_a = index as f32 / SIDES as f32 * std::f32::consts::TAU;
-        let angle_b = (index + 1) as f32 / SIDES as f32 * std::f32::consts::TAU;
-        let point = |center: [f32; 3], radius: f32, angle: f32| {
-            add(
-                center,
-                add(
-                    scale(u, radius * angle.cos()),
-                    scale(v, radius * angle.sin()),
-                ),
-            )
-        };
-        let a = point(segment.start, segment.start_radius_mm, angle_a);
-        let b = point(segment.start, segment.start_radius_mm, angle_b);
-        let c = point(segment.end, segment.end_radius_mm, angle_b);
-        let d = point(segment.end, segment.end_radius_mm, angle_a);
-        push_render_triangle(triangles, camera, [a, b, c], color);
-        push_render_triangle(triangles, camera, [a, c, d], color);
-        push_render_triangle(triangles, camera, [segment.end, d, c], color);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn push_frustum(
-    triangles: &mut Vec<RenderTriangle>,
-    camera: &Camera,
-    center: [f32; 3],
-    bottom_z: f32,
-    top_z: f32,
-    bottom_radius: f32,
-    top_radius: f32,
-    color: [f32; 4],
-) {
-    if top_z - bottom_z <= 0.0001 {
-        return;
-    }
-    const SEGMENTS: usize = 16;
-    for index in 0..SEGMENTS {
-        let angle_a = index as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
-        let angle_b = (index + 1) as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
-        let point = |z: f32, radius: f32, angle: f32| {
-            [
-                center[0] + radius * angle.cos(),
-                center[1] + radius * angle.sin(),
-                z,
-            ]
-        };
-        let bottom_a = point(bottom_z, bottom_radius, angle_a);
-        let bottom_b = point(bottom_z, bottom_radius, angle_b);
-        let top_a = point(top_z, top_radius, angle_a);
-        let top_b = point(top_z, top_radius, angle_b);
-        push_render_triangle(triangles, camera, [bottom_a, bottom_b, top_b], color);
-        push_render_triangle(triangles, camera, [bottom_a, top_b, top_a], color);
-        push_render_triangle(
-            triangles,
-            camera,
-            [[center[0], center[1], top_z], top_a, top_b],
-            color,
-        );
-    }
 }
 
 fn push_quad(
@@ -2578,6 +2436,18 @@ mod tests {
     }
 
     #[test]
+    fn support_colors_use_dark_charcoal_grey_and_amber() {
+        assert_eq!(
+            support_color(false),
+            linear_color([theme::TEXT.r(), theme::TEXT.g(), theme::TEXT.b()])
+        );
+        assert_eq!(
+            support_color(true),
+            linear_color([theme::ACCENT.r(), theme::ACCENT.g(), theme::ACCENT.b()])
+        );
+    }
+
+    #[test]
     fn build_volume_vertices_follow_grid_color_spacing_and_visibility() {
         let mut settings = ViewSettings {
             grid_color: [12, 34, 56],
@@ -2654,7 +2524,7 @@ mod tests {
             &camera,
             false,
             None,
-            SupportProfile::default(),
+            &HashMap::new(),
             [0.0; 8],
             &HashMap::new(),
         );
@@ -2675,7 +2545,7 @@ mod tests {
             &camera,
             false,
             None,
-            SupportProfile::default(),
+            &HashMap::new(),
             [0.0; 8],
             &HashMap::new(),
         );
@@ -2702,7 +2572,7 @@ mod tests {
             &camera,
             false,
             None,
-            SupportProfile::default(),
+            &HashMap::new(),
             [0.0; 8],
             &HashMap::new(),
         );

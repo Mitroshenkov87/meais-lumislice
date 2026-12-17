@@ -4223,6 +4223,14 @@ mod tests {
             }
         }
         let gui = crate::gui_tool_specs();
+        for name in [
+            "supports.auto",
+            "supports.list",
+            "supports.delete",
+            "supports.clear",
+        ] {
+            assert!(gui.iter().any(|tool| tool.name == name), "{name}");
+        }
         assert!(gui.iter().any(|tool| tool.name == "gui.screenshot"));
         assert!(gui
             .iter()

@@ -457,6 +457,82 @@ impl LumisliceApp {
                 ))
             }
             "scene.bounds" => Ok(agent_success(self.revision, self.agent_bounds())),
+            "supports.auto" => {
+                let model_id = required_u64(&arguments, "model_id")?;
+                if self.scene.model(model_id).is_none() {
+                    return Err(self.agent_error("unknown_model", "Unknown model_id"));
+                }
+                let level = required_string(&arguments, "level")?
+                    .parse::<SupportLevel>()
+                    .map_err(|error| self.agent_error("invalid_arguments", error.to_string()))?;
+                let mut profile = self.scene.support_profile();
+                if let Some(structure) = arguments.get("structure").and_then(Value::as_str) {
+                    profile.structure = structure.parse::<SupportStructure>().map_err(|error| {
+                        self.agent_error("invalid_arguments", error.to_string())
+                    })?;
+                }
+                if let Some(crosslinks) = arguments.get("crosslinks") {
+                    profile.crosslinks = crosslinks.as_bool().ok_or_else(|| {
+                        self.agent_error("invalid_arguments", "crosslinks must be a boolean")
+                    })?;
+                }
+                if let Some(spacing) = optional_f32(&arguments, "spacing_mm")? {
+                    profile.xy_contact_spacing_mm = spacing;
+                }
+                profile
+                    .validate()
+                    .map_err(|error| self.agent_error("invalid_arguments", error.to_string()))?;
+                self.start_agent_supports(ctx, model_id, level, profile)
+            }
+            "supports.list" => {
+                let model_id = required_u64(&arguments, "model_id")?;
+                let model = self
+                    .scene
+                    .model(model_id)
+                    .ok_or_else(|| self.agent_error("unknown_model", "Unknown model_id"))?;
+                let supports: Vec<_> = model
+                    .supports
+                    .iter()
+                    .map(|support| {
+                        json!({
+                            "support_id": support.id,
+                            "position_mm": support.position,
+                            "level": format!("{:?}", support.level).to_lowercase(),
+                            "origin": if support.origin == SupportOrigin::Manual { "manual" } else { "auto" },
+                            "parameters": support.parameters,
+                            "link_to": support.link_to,
+                        })
+                    })
+                    .collect();
+                Ok(agent_success(self.revision, json!({"supports": supports})))
+            }
+            "supports.delete" => {
+                let model_id = required_u64(&arguments, "model_id")?;
+                let support_id = required_u64(&arguments, "support_id")?;
+                if !self.scene.remove_support(model_id, support_id) {
+                    return Err(
+                        self.agent_error("unknown_support", "Unknown model_id or support_id")
+                    );
+                }
+                self.selected_support = None;
+                self.invalidate_job();
+                self.agent_event("supports_changed", None);
+                Ok(agent_success(self.revision, json!({"deleted": support_id})))
+            }
+            "supports.clear" => {
+                let model_id = required_u64(&arguments, "model_id")?;
+                if !self.scene.clear_supports(model_id) {
+                    return Err(self.agent_error("unknown_model", "Unknown model_id"));
+                }
+                self.selected_support = None;
+                self.two_point_start = None;
+                self.invalidate_job();
+                self.agent_event("supports_changed", None);
+                Ok(agent_success(
+                    self.revision,
+                    json!({"model_id": model_id, "support_count": 0}),
+                ))
+            }
             "job.slice" => {
                 self.slice_scope = match arguments.get("scope").and_then(Value::as_str) {
                     None => SliceScope::All,
@@ -876,6 +952,108 @@ impl LumisliceApp {
         self.agent_event("failed", Some(&id));
     }
 
+    fn start_agent_supports(
+        &mut self,
+        ctx: &egui::Context,
+        model_id: ModelId,
+        level: SupportLevel,
+        profile: SupportProfile,
+    ) -> Result<ControlResult, ControlError> {
+        if self.busy.is_some() {
+            return Err(self.agent_error("busy", "Another GUI operation is running"));
+        }
+        let id = format!("gui-op-{}", self.agent_next_operation);
+        self.agent_next_operation = self.agent_next_operation.saturating_add(1);
+        self.agent_operations.insert(
+            id.clone(),
+            AgentOperation {
+                command: "supports.auto".into(),
+                status: "running".into(),
+                completed: Some(0),
+                total: Some(1),
+                result: None,
+                error: None,
+            },
+        );
+        self.agent_support_operation = Some(id.clone());
+        self.agent_event("started", Some(&id));
+        if !self.start_support_generation_for(model_id, level, profile, ctx) {
+            self.agent_operations.remove(&id);
+            self.agent_support_operation = None;
+            return Err(self.agent_error("operation_failed", "Cannot start support generation"));
+        }
+        Ok(ControlResult {
+            ok: true,
+            revision: self.revision,
+            operation_id: Some(id),
+            result: json!({"status": "running", "model_id": model_id}),
+            state_uri: STATE_URI.into(),
+        })
+    }
+
+    pub(super) fn agent_support_cancelled(&self) -> bool {
+        self.agent_support_operation.as_ref().is_some_and(|id| {
+            self.agent_operations
+                .get(id)
+                .is_some_and(|operation| operation.status == "cancelled")
+        })
+    }
+
+    pub(super) fn finish_agent_support(
+        &mut self,
+        model_id: ModelId,
+        generated: usize,
+        applied: bool,
+    ) {
+        let Some(id) = self.agent_support_operation.take() else {
+            return;
+        };
+        if let Some(operation) = self.agent_operations.get_mut(&id) {
+            if operation.status == "running" {
+                operation.completed = Some(1);
+                if applied {
+                    operation.status = "succeeded".into();
+                    operation.result = Some(ControlResult {
+                        ok: true,
+                        revision: self.revision,
+                        operation_id: Some(id.clone()),
+                        result: json!({
+                            "model_id": model_id,
+                            "automatic_contacts": generated,
+                            "support_count": self.scene.model(model_id).map_or(0, |model| model.supports.len()),
+                        }),
+                        state_uri: STATE_URI.into(),
+                    });
+                } else {
+                    operation.status = "revision_conflict".into();
+                    operation.error = Some(ControlError::new(
+                        self.revision,
+                        "revision_conflict",
+                        "The GUI changed while generating supports",
+                    ));
+                }
+            }
+        }
+        self.agent_event("finished", Some(&id));
+    }
+
+    pub(super) fn fail_agent_support(&mut self, message: &str) {
+        let Some(id) = self.agent_support_operation.take() else {
+            return;
+        };
+        if let Some(operation) = self.agent_operations.get_mut(&id) {
+            if operation.status == "running" {
+                operation.status = "failed".into();
+                operation.error = Some(ControlError::new(
+                    self.revision,
+                    "operation_failed",
+                    message,
+                ));
+            }
+        }
+        self.agent_event("failed", Some(&id));
+    }
+
     fn start_agent_slice(&mut self, ctx: &egui::Context) -> Result<ControlResult, ControlError> {
         if self.busy.is_some() {
             return Err(self.agent_error("busy", "Another GUI operation is running"));
@@ -991,6 +1169,15 @@ impl LumisliceApp {
                 ));
                 self.agent_event("cancelled", Some(id));
             }
+        }
+        if self.agent_support_operation.as_deref() == Some(id) {
+            self.agent_support_operation = None;
+            self.support_generation_profile = None;
+            self.support_generation_revision = None;
+            self.worker_rx = None;
+            self.busy = None;
+            self.status = self.t(Text::Ready).into();
+            self.status_is_error = false;
         }
     }
 
@@ -1117,6 +1304,7 @@ fn agent_read_only(command: &str) -> bool {
             | "operation.status"
             | "operation.wait"
             | "model.list"
+            | "supports.list"
             | "scene.bounds"
             | "job.get_state"
             | "job.estimate"
@@ -1126,7 +1314,10 @@ fn agent_read_only(command: &str) -> bool {
 }
 
 fn agent_confirmation_required(command: &str) -> bool {
-    matches!(command, "model.delete" | "supports.clear")
+    matches!(
+        command,
+        "model.delete" | "supports.delete" | "supports.clear"
+    )
 }
 
 fn required_string<'a>(arguments: &'a Value, name: &str) -> Result<&'a str, ControlError> {
@@ -1250,11 +1441,16 @@ mod tests {
 
     #[test]
     fn only_destructive_gui_scene_commands_require_approval() {
-        for command in ["model.delete", "supports.clear"] {
+        for command in ["model.delete", "supports.delete", "supports.clear"] {
             assert!(agent_confirmation_required(command));
             assert!(!agent_read_only(command));
         }
-        for command in ["model.transform", "project.undo", "job.slice"] {
+        for command in [
+            "model.transform",
+            "project.undo",
+            "job.slice",
+            "supports.auto",
+        ] {
             assert!(!agent_confirmation_required(command));
         }
     }
@@ -1264,12 +1460,19 @@ mod tests {
         for command in [
             "session.info",
             "model.list",
+            "supports.list",
             "gui.get_state",
             "gui.screenshot",
         ] {
             assert!(agent_read_only(command), "{command}");
         }
-        for command in ["model.delete", "supports.clear", "model.transform"] {
+        for command in [
+            "model.delete",
+            "supports.auto",
+            "supports.delete",
+            "supports.clear",
+            "model.transform",
+        ] {
             assert!(!agent_read_only(command), "{command}");
         }
     }
