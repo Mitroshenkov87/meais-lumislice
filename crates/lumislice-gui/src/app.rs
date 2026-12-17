@@ -13,8 +13,8 @@ use crate::platform::{Platform, PlatformId, PlatformRevision, Platforms, SliceCo
 use crate::print_settings::{LayerEdit, PrintSettings, ProjectPrintProfile, VariableLayerHeight};
 use crate::scene::{ModelId, Scene, SceneModel, SupportOrigin};
 use crate::tools::{
-    command_for_key, palette_query_matches, palette_selection, tool_is_visible, Command,
-    ToolbarTool, ViewMode, WorkspaceTab, TOOLBAR_GROUPS, VIEWPORT_TOOLS,
+    palette_query_matches, palette_selection, tool_is_visible, Command, ToolbarTool, ViewMode,
+    WorkspaceTab, TOOLBAR_GROUPS, VIEWPORT_TOOLS,
 };
 use crate::viewport::SupportSelection;
 use crate::{branding, custom_printer, custom_resin, engine, icons, layout, theme, viewport};
@@ -25,7 +25,7 @@ use lumislice_core::{
 };
 use lumislice_slice::Mesh;
 use lumislice_supports::{SupportLevel, SupportProfile, SupportStructure};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
@@ -39,6 +39,8 @@ enum Operation {
     Thickness,
     Prepare,
     DrainManual,
+    DrainEdit(usize),
+    DrainDelete(usize),
     Supports,
     Slice,
     Export,
@@ -109,7 +111,7 @@ enum WorkerResult {
     },
     SupportsGenerated {
         id: ModelId,
-        contacts: Vec<lumislice_supports::ContactPoint>,
+        contacts: Vec<crate::support_regions::RegionalContact>,
         level: SupportLevel,
     },
     SliceProgress {
@@ -160,6 +162,22 @@ struct AgentOperation {
     total: Option<u64>,
     result: Option<lumislice_control::ControlResult>,
     error: Option<lumislice_control::ControlError>,
+}
+
+struct PendingAgentConfirmation {
+    request: crate::agent_ipc::AgentRequest,
+    summary: String,
+}
+
+struct PendingLayerPngImport {
+    from: usize,
+    images: Vec<lumislice_core::LayerImage>,
+}
+
+impl PendingLayerPngImport {
+    fn approved(self, approved: bool) -> Option<Self> {
+        approved.then_some(self)
+    }
 }
 
 struct HighlightWorkerResult {
@@ -244,6 +262,8 @@ pub struct LumisliceApp {
     drain_direction: [f32; 3],
     drain_length: f32,
     drain_placement: bool,
+    selected_drain: Option<viewport::DrainSelection>,
+    drain_drag_active: bool,
     base_face_placement: bool,
     support_level: SupportLevel,
     support_authoring: viewport::SupportAuthoringMode,
@@ -251,6 +271,15 @@ pub struct LumisliceApp {
     two_point_start: Option<(SupportSelection, Option<SupportSelection>)>,
     manual_supports: bool,
     selected_support: Option<SupportSelection>,
+    support_presets: crate::support_presets::SupportPresetStore,
+    support_preset_selection: String,
+    support_preset_name: String,
+    support_region_painting: bool,
+    selected_support_region: Option<crate::support_regions::SupportRegionId>,
+    support_region_name: String,
+    support_region_kind: crate::support_regions::SupportRegionKind,
+    support_region_radius: f32,
+    support_region_preset: String,
     job: Option<Arc<PrintJob>>,
     parameter_jobs: Vec<engine::ParameterJob>,
     selected_parameter_job: usize,
@@ -273,6 +302,7 @@ pub struct LumisliceApp {
     pending_layer_center: Option<[f32; 2]>,
     layer_png_from: u32,
     layer_png_to: u32,
+    pending_layer_png_import: Option<PendingLayerPngImport>,
     layer_texture: Option<egui::TextureHandle>,
     layer_texture_number: Option<u32>,
     mini_view: Option<Box<crate::mini_view::MiniView>>,
@@ -297,6 +327,9 @@ pub struct LumisliceApp {
     command_palette_query: String,
     command_palette_selected: usize,
     show_shortcuts: bool,
+    shortcuts: crate::shortcuts::ShortcutBindings,
+    shortcut_capture: Option<Command>,
+    shortcut_error: Option<String>,
     busy: Option<Operation>,
     slice_progress: Option<(u32, u32)>,
     worker_rx: Option<Receiver<WorkerResult>>,
@@ -312,6 +345,11 @@ pub struct LumisliceApp {
     preferences_dir: Option<PathBuf>,
     last_saved_preferences: crate::recent::Preferences,
     agent_ipc: Option<crate::agent_ipc::AgentIpc>,
+    agent_ipc_enabled: bool,
+    agent_read_only: bool,
+    agent_endpoint_input: String,
+    show_agent_settings: bool,
+    pending_agent_confirmation: Option<PendingAgentConfirmation>,
     agent_events: VecDeque<serde_json::Value>,
     agent_event_sequence: u64,
     agent_operations: HashMap<String, AgentOperation>,
@@ -447,11 +485,38 @@ impl LumisliceApp {
             language,
         );
         let native_output_format = engine::OutputFormat::native(&printers[selected_printer]);
+        let agent_ipc = match agent_ipc {
+            Some((endpoint, read_only)) => Some((endpoint, read_only)),
+            None if preferences.agent_ipc_enabled => Some((
+                preferences.agent_endpoint.clone(),
+                preferences.agent_read_only,
+            )),
+            None => None,
+        };
         let agent_ipc = agent_ipc
             .map(|(endpoint, read_only)| {
                 crate::agent_ipc::AgentIpc::spawn(endpoint, read_only, &cc.egui_ctx)
             })
             .transpose()?;
+        let agent_ipc_enabled = agent_ipc.is_some();
+        let agent_read_only = agent_ipc.as_ref().map_or(
+            preferences.agent_read_only,
+            crate::agent_ipc::AgentIpc::read_only,
+        );
+        let agent_endpoint_input = agent_ipc
+            .as_ref()
+            .map(|ipc| ipc.endpoint().display().to_string())
+            .or_else(|| {
+                preferences
+                    .agent_endpoint
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+            })
+            .unwrap_or_else(|| {
+                lumislice_control::default_gui_endpoint()
+                    .display()
+                    .to_string()
+            });
         let mut initial_platform = Platform::new(
             1,
             "Platform 1".into(),
@@ -551,6 +616,8 @@ impl LumisliceApp {
             drain_direction: [1.0, 0.0, 0.0],
             drain_length: 10.0,
             drain_placement: false,
+            selected_drain: None,
+            drain_drag_active: false,
             base_face_placement: false,
             support_level: preferences
                 .support_level
@@ -561,6 +628,15 @@ impl LumisliceApp {
             two_point_start: None,
             manual_supports: false,
             selected_support: None,
+            support_presets: preferences.support_presets.clone(),
+            support_preset_selection: "Middle".into(),
+            support_preset_name: String::new(),
+            support_region_painting: false,
+            selected_support_region: None,
+            support_region_name: "Enforcer 1".into(),
+            support_region_kind: crate::support_regions::SupportRegionKind::Enforcer,
+            support_region_radius: 3.0,
+            support_region_preset: "Middle".into(),
             job: None,
             parameter_jobs: Vec::new(),
             selected_parameter_job: 0,
@@ -583,6 +659,7 @@ impl LumisliceApp {
             pending_layer_center: None,
             layer_png_from: 1,
             layer_png_to: 1,
+            pending_layer_png_import: None,
             layer_texture: None,
             layer_texture_number: None,
             mini_view: None,
@@ -607,6 +684,9 @@ impl LumisliceApp {
             command_palette_query: String::new(),
             command_palette_selected: 0,
             show_shortcuts: false,
+            shortcuts: preferences.shortcuts.clone(),
+            shortcut_capture: None,
+            shortcut_error: None,
             busy: None,
             slice_progress: None,
             worker_rx: None,
@@ -624,6 +704,11 @@ impl LumisliceApp {
             preferences_dir,
             last_saved_preferences: preferences,
             agent_ipc,
+            agent_ipc_enabled,
+            agent_read_only,
+            agent_endpoint_input,
+            show_agent_settings: false,
+            pending_agent_confirmation: None,
             agent_events: VecDeque::new(),
             agent_event_sequence: 0,
             agent_operations: HashMap::new(),
@@ -673,6 +758,7 @@ impl LumisliceApp {
             WorkspaceTab::Preview => {
                 self.view_mode = ViewMode::Layers;
                 self.manual_supports = false;
+                self.support_region_painting = false;
                 self.drain_placement = false;
                 self.base_face_placement = false;
                 self.measurement.set_kind(None);
@@ -707,6 +793,12 @@ impl LumisliceApp {
             overhang_angle_degrees: self.overhang_angle_degrees,
             slice_active_only: self.slice_scope == SliceScope::Active,
             viewport: self.view_settings.clone(),
+            shortcuts: self.shortcuts.clone(),
+            support_presets: self.support_presets.clone(),
+            agent_ipc_enabled: self.agent_ipc_enabled,
+            agent_read_only: self.agent_read_only,
+            agent_endpoint: (!self.agent_endpoint_input.trim().is_empty())
+                .then(|| PathBuf::from(self.agent_endpoint_input.trim())),
         }
     }
 
@@ -869,6 +961,10 @@ impl LumisliceApp {
         self.mini_texture = None;
         self.mini_texture_number = None;
         self.selected_support = None;
+        self.selected_support_region = None;
+        self.support_region_painting = false;
+        self.selected_drain = None;
+        self.drain_drag_active = false;
         self.geometry.clear_results();
         self.two_point_start = None;
         self.mesh_report = None;
@@ -1586,6 +1682,7 @@ impl LumisliceApp {
             Command::Supports => self.start_support_generation(ctx),
             Command::ManualSupports => {
                 self.manual_supports = !self.manual_supports;
+                self.support_region_painting = false;
                 self.drain_placement = false;
                 self.base_face_placement = false;
                 self.measurement.set_kind(None);
@@ -1686,6 +1783,9 @@ impl LumisliceApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.shortcut_capture.is_some() {
+            return;
+        }
         let keyboard_free = !ctx.egui_wants_keyboard_input();
         let command = ctx.input_mut(|input| {
             let routed = input.events.iter().find_map(|event| match event {
@@ -1694,7 +1794,9 @@ impl LumisliceApp {
                     modifiers,
                     pressed: true,
                     ..
-                } => command_for_key(*key, *modifiers, keyboard_free, self.workspace_tab)
+                } => self
+                    .shortcuts
+                    .command_for_key(*key, *modifiers, keyboard_free, self.workspace_tab)
                     .map(|command| (*key, *modifiers, command)),
                 _ => None,
             });
@@ -1743,7 +1845,9 @@ impl LumisliceApp {
         }
         let mesh = match operation {
             Operation::Hollow => model.preparation_base_mesh.as_ref().clone(),
-            Operation::DrainManual if model.hollowing_recipe.is_some() => {
+            Operation::DrainManual | Operation::DrainEdit(_) | Operation::DrainDelete(_)
+                if model.hollowing_recipe.is_some() =>
+            {
                 model.preparation_base_mesh.as_ref().clone()
             }
             _ => model.label_base_mesh.as_ref().clone(),
@@ -1764,8 +1868,33 @@ impl LumisliceApp {
                 });
                 recipe
             }),
+            Operation::DrainEdit(index) => model.hollowing_recipe.clone().map(|mut recipe| {
+                if let Some(drain) = recipe.drains.get_mut(index) {
+                    *drain = crate::project::DrainRecipe {
+                        center_mm: self.drain_center,
+                        direction_xyz: self.drain_direction,
+                        diameter_mm: self.drain_diameter,
+                        length_mm: self.drain_length,
+                    };
+                }
+                recipe
+            }),
+            Operation::DrainDelete(index) => model.hollowing_recipe.clone().map(|mut recipe| {
+                if index < recipe.drains.len() {
+                    recipe.drains.remove(index);
+                }
+                recipe
+            }),
             _ => None,
         };
+        if matches!(
+            operation,
+            Operation::DrainEdit(_) | Operation::DrainDelete(_)
+        ) && hollowing_recipe.is_none()
+        {
+            self.set_error("The model has no hollowing recipe".into());
+            return;
+        }
         let operand = match operation {
             Operation::Boolean(_) => {
                 let Some(operand_id) = self.geometry.operand.filter(|operand_id| {
@@ -1855,7 +1984,9 @@ impl LumisliceApp {
                     mesh,
                     report: Box::new(report),
                 }),
-                Operation::DrainManual if hollowing_recipe.is_some() => {
+                Operation::DrainManual | Operation::DrainEdit(_) | Operation::DrainDelete(_)
+                    if hollowing_recipe.is_some() =>
+                {
                     let recipe = hollowing_recipe.clone().unwrap();
                     engine::evaluate_hollowing_recipe(&mesh, &recipe).map(|mesh| {
                         WorkerResult::Hollowed {
@@ -1950,6 +2081,7 @@ impl LumisliceApp {
         };
         let id = model.id;
         let mesh = model.world_mesh();
+        let regions = model.support_regions.clone();
         let level = self.support_level;
         let profile = self.scene.support_profile();
         let layer_height = self.print_profile.settings().layer_height_mm;
@@ -1957,7 +2089,8 @@ impl LumisliceApp {
         let (sender, receiver) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = run_support_generation(id, mesh, level, profile, machine, layer_height);
+            let result =
+                run_support_generation(id, mesh, regions, level, profile, machine, layer_height);
             let _ = sender.send(result);
             ctx.request_repaint();
         });
@@ -2474,11 +2607,15 @@ impl LumisliceApp {
             } => {
                 if self.scene.apply_hollowing(id, Arc::new(mesh), recipe) {
                     self.invalidate_job();
+                    if matches!(operation, Operation::DrainDelete(_)) {
+                        self.selected_drain = None;
+                    }
+                    self.drain_drag_active = false;
                     self.status = self
-                        .t(if operation == Operation::DrainManual {
-                            Text::DrainDone
-                        } else {
+                        .t(if operation == Operation::Hollow {
                             Text::HollowDone
+                        } else {
+                            Text::DrainDone
                         })
                         .to_owned();
                     self.status_is_error = false;
@@ -2624,7 +2761,7 @@ impl LumisliceApp {
             } => {
                 if self
                     .scene
-                    .regenerate_auto_supports_from_world(id, contacts, level)
+                    .regenerate_auto_supports_with_regions_from_world(id, contacts, level)
                 {
                     self.invalidate_job();
                     self.manual_supports = true;
@@ -3215,21 +3352,23 @@ impl LumisliceApp {
                     }
                 });
                 ui.menu_button(self.t(Text::Help), |ui| {
+                    let palette_shortcut = self.shortcuts.shortcut(Command::OpenPalette);
                     self.menu_command(
                         ui,
                         &ctx,
                         Command::OpenPalette,
                         Text::CommandPalette,
                         Text::CommandPaletteHint,
-                        "Ctrl+Space",
+                        &palette_shortcut,
                     );
+                    let map_shortcut = self.shortcuts.shortcut(Command::ShowShortcuts);
                     self.menu_command(
                         ui,
                         &ctx,
                         Command::ShowShortcuts,
                         Text::ShortcutMap,
                         Text::ShortcutMapHint,
-                        "?",
+                        &map_shortcut,
                     );
                     ui.separator();
                     if ui
@@ -5426,6 +5565,15 @@ impl LumisliceApp {
                 ui.end_row();
                 float_print_field(
                     ui,
+                    localized(self.language, "Grayscale gamma", "Гамма полутонов"),
+                    &mut settings.grayscale.gamma,
+                    0.1..=5.0,
+                    0.05,
+                    2,
+                    localized(self.language, "Grayscale gamma", "Гамма полутонов"),
+                );
+                float_print_field(
+                    ui,
                     self.t(Text::DisplayCorrection),
                     &mut settings.grayscale.display_correction,
                     0.1..=5.0,
@@ -5850,6 +5998,25 @@ impl LumisliceApp {
         }
     }
 
+    fn select_drain(&mut self, selection: viewport::DrainSelection) {
+        let Some(drain) = self
+            .scene
+            .model(selection.model_id)
+            .and_then(|model| model.hollowing_recipe.as_ref())
+            .and_then(|recipe| recipe.drains.get(selection.drain_index))
+            .copied()
+        else {
+            self.selected_drain = None;
+            return;
+        };
+        self.scene.select(selection.model_id);
+        self.selected_drain = Some(selection);
+        self.drain_center = drain.center_mm;
+        self.drain_direction = drain.direction_xyz;
+        self.drain_diameter = drain.diameter_mm;
+        self.drain_length = drain.length_mm;
+    }
+
     fn hollow_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         layout::property_grid(ui, "hollow-properties-grid", |ui| {
             ui.label(self.t(Text::WallThickness));
@@ -5964,6 +6131,7 @@ impl LumisliceApp {
             self.drain_placement = true;
             self.base_face_placement = false;
             self.manual_supports = false;
+            self.support_region_painting = false;
             self.measurement.set_kind(Some(MeasurementKind::PointPoint));
             self.set_workspace_tab(WorkspaceTab::Prepare);
         }
@@ -5984,6 +6152,80 @@ impl LumisliceApp {
             .map(|recipe| recipe.drains.len());
         if let Some(drain_count) = recipe {
             ui.label(format!("{}: {drain_count}", self.t(Text::Drain)));
+            if let Some(model) = self.scene.selected_model() {
+                let model_id = model.id;
+                let drains = model
+                    .hollowing_recipe
+                    .as_ref()
+                    .map(|recipe| recipe.drains.clone())
+                    .unwrap_or_default();
+                for (index, drain) in drains.iter().enumerate() {
+                    let selected = self.selected_drain
+                        == Some(viewport::DrainSelection {
+                            model_id,
+                            drain_index: index,
+                        });
+                    let label = format!(
+                        "{} {} · {:.1} mm",
+                        self.t(Text::Drain),
+                        index + 1,
+                        drain.diameter_mm
+                    );
+                    let response = if selected {
+                        theme::selected_button(ui, label, self.busy.is_none(), None)
+                    } else {
+                        theme::secondary_button(ui, label, self.busy.is_none(), None)
+                    };
+                    if response.clicked() {
+                        self.select_drain(viewport::DrainSelection {
+                            model_id,
+                            drain_index: index,
+                        });
+                    }
+                }
+            }
+            if self.selected_drain.is_some() {
+                ui.label(
+                    RichText::new(localized(
+                        self.language,
+                        "Drag the drain marker on the model, or edit its values above",
+                        "Перетащите маркер дренажа по модели или измените значения выше",
+                    ))
+                    .color(theme::MUTED)
+                    .small(),
+                );
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            self.busy.is_none(),
+                            egui::Button::new(localized(
+                                self.language,
+                                "Apply drain changes",
+                                "Применить изменения дренажа",
+                            )),
+                        )
+                        .clicked()
+                    {
+                        if let Some(selection) = self.selected_drain {
+                            self.start_mesh_operation(
+                                Operation::DrainEdit(selection.drain_index),
+                                ctx,
+                            );
+                        }
+                    }
+                    if ui
+                        .add_enabled(self.busy.is_none(), egui::Button::new(self.t(Text::Delete)))
+                        .clicked()
+                    {
+                        if let Some(selection) = self.selected_drain {
+                            self.start_mesh_operation(
+                                Operation::DrainDelete(selection.drain_index),
+                                ctx,
+                            );
+                        }
+                    }
+                });
+            }
             if theme::secondary_button(
                 ui,
                 self.t(Text::ClearHollowing),
@@ -5994,6 +6236,8 @@ impl LumisliceApp {
             {
                 if let Some(id) = self.scene.selected() {
                     if self.scene.clear_hollowing(id) {
+                        self.selected_drain = None;
+                        self.drain_drag_active = false;
                         self.invalidate_job();
                         self.status = self.t(Text::HollowingCleared).to_owned();
                         self.status_is_error = false;
@@ -6172,6 +6416,455 @@ impl LumisliceApp {
             .copied();
     }
 
+    fn apply_region_stroke(&mut self, stroke: &[viewport::RegionPaintEdit]) {
+        let Some(first) = stroke.first() else {
+            return;
+        };
+        let model_id = first.hit.model_id;
+        let erase = first.action == viewport::RegionPaintAction::Erase;
+        let existing = self.selected_support_region.and_then(|region_id| {
+            self.scene
+                .model(model_id)
+                .and_then(|model| {
+                    model
+                        .support_regions
+                        .iter()
+                        .find(|region| region.id == region_id)
+                })
+                .cloned()
+        });
+        if erase && existing.is_none() {
+            self.set_error(
+                localized(
+                    self.language,
+                    "Select a region before erasing",
+                    "Выберите область перед удалением штрихов",
+                )
+                .into(),
+            );
+            return;
+        }
+        let Some(model) = self.scene.model(model_id) else {
+            return;
+        };
+        let mut triangles = BTreeSet::new();
+        for edit in stroke {
+            let center = model.local_point(edit.hit.position);
+            match crate::support_regions::triangles_in_brush(
+                &model.mesh,
+                center,
+                self.support_region_radius,
+            ) {
+                Ok(selected) => triangles.extend(selected),
+                Err(error) => {
+                    self.set_error(error);
+                    return;
+                }
+            }
+            triangles.insert(edit.hit.triangle_index as u32);
+        }
+        let triangles: Vec<u32> = triangles.into_iter().collect();
+        let mut region = existing.unwrap_or_else(|| crate::support_regions::SupportRegion {
+            id: 0,
+            name: self.support_region_name.clone(),
+            kind: crate::support_regions::SupportRegionKind::Enforcer,
+            preset_name: self.support_region_preset.clone(),
+            profile: self
+                .support_presets
+                .profile(&self.support_region_preset)
+                .unwrap_or_else(|| self.scene.support_profile()),
+            triangles: Vec::new(),
+        });
+        if !erase {
+            let creating = region.id == 0;
+            region.kind = match first.action {
+                viewport::RegionPaintAction::Enforce if creating => self.support_region_kind,
+                viewport::RegionPaintAction::Enforce => {
+                    crate::support_regions::SupportRegionKind::Enforcer
+                }
+                viewport::RegionPaintAction::Block => {
+                    crate::support_regions::SupportRegionKind::Blocker
+                }
+                viewport::RegionPaintAction::Erase => region.kind,
+            };
+            region.preset_name = self.support_region_preset.clone();
+            region.profile = self
+                .support_presets
+                .profile(&self.support_region_preset)
+                .unwrap_or_else(|| self.scene.support_profile());
+        }
+        match self
+            .scene
+            .paint_support_region(model_id, region, &triangles, erase)
+        {
+            Ok(region_id) => {
+                self.scene.select(model_id);
+                self.selected_support_region = Some(region_id);
+                self.invalidate_job();
+                self.status = localized(
+                    self.language,
+                    "Support region updated",
+                    "Область поддержек обновлена",
+                )
+                .into();
+                self.status_is_error = false;
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    fn support_preset_controls(&mut self, ui: &mut egui::Ui) {
+        let names = self.support_presets.names();
+        ui.label(localized(
+            self.language,
+            "Named preset",
+            "Именованный пресет",
+        ));
+        let mut selection = self.support_preset_selection.clone();
+        egui::ComboBox::from_id_salt("named-support-preset")
+            .selected_text(&selection)
+            .show_ui(ui, |ui| {
+                for name in names {
+                    ui.selectable_value(&mut selection, name.clone(), name);
+                }
+            });
+        if selection != self.support_preset_selection {
+            self.support_preset_selection = selection.clone();
+            self.support_preset_name = selection.clone();
+            if let Some(profile) = self.support_presets.profile(&selection) {
+                if self.scene.set_support_profile(profile) {
+                    self.invalidate_job();
+                }
+            }
+        }
+        ui.label(localized(self.language, "Preset name", "Имя пресета"));
+        ui.text_edit_singleline(&mut self.support_preset_name);
+        if ui
+            .button(localized(
+                self.language,
+                "Save current as preset",
+                "Сохранить текущие как пресет",
+            ))
+            .clicked()
+        {
+            match self
+                .support_presets
+                .save(&self.support_preset_name, self.scene.support_profile())
+            {
+                Ok(()) => {
+                    self.support_preset_selection = self.support_preset_name.trim().to_owned();
+                    self.status = localized(
+                        self.language,
+                        "Support preset saved",
+                        "Пресет поддержек сохранён",
+                    )
+                    .into();
+                    self.status_is_error = false;
+                }
+                Err(error) => self.set_error(error),
+            }
+        }
+        let user_selected = self
+            .support_presets
+            .user_presets()
+            .iter()
+            .any(|preset| preset.name == self.support_preset_selection);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    user_selected,
+                    egui::Button::new(localized(self.language, "Rename", "Переименовать")),
+                )
+                .clicked()
+            {
+                let selected = self.support_preset_selection.clone();
+                match self
+                    .support_presets
+                    .rename(&selected, &self.support_preset_name)
+                {
+                    Ok(()) => {
+                        self.support_preset_selection = self.support_preset_name.trim().to_owned()
+                    }
+                    Err(error) => self.set_error(error),
+                }
+            }
+            if ui
+                .add_enabled(
+                    user_selected,
+                    egui::Button::new(localized(self.language, "Delete preset", "Удалить пресет")),
+                )
+                .clicked()
+            {
+                let selected = self.support_preset_selection.clone();
+                match self.support_presets.delete(&selected) {
+                    Ok(_) => self.support_preset_selection = "Middle".into(),
+                    Err(error) => self.set_error(error),
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .button(localized(self.language, "Import JSON", "Импорт JSON"))
+                .clicked()
+            {
+                self.import_support_presets();
+            }
+            if ui
+                .button(localized(self.language, "Export JSON", "Экспорт JSON"))
+                .clicked()
+            {
+                self.export_support_presets();
+            }
+        });
+    }
+
+    fn import_support_presets(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("JSON", &["json"])
+            .pick_file()
+        else {
+            return;
+        };
+        let result = std::fs::read_to_string(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|text| self.support_presets.import_json(&text));
+        match result {
+            Ok(count) => {
+                self.status = format!(
+                    "{count} · {}",
+                    localized(
+                        self.language,
+                        "Support presets imported",
+                        "Пресеты поддержек импортированы"
+                    )
+                );
+                self.status_is_error = false;
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    fn export_support_presets(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("JSON", &["json"])
+            .set_file_name("support-presets.json")
+            .save_file()
+        else {
+            return;
+        };
+        match self.support_presets.export_json().and_then(|text| {
+            lumislice_mdl::util::atomic_write(&path, text.as_bytes())
+                .map_err(|error| error.to_string())
+        }) {
+            Ok(()) => {
+                self.status = localized(
+                    self.language,
+                    "Support presets exported",
+                    "Пресеты поддержек экспортированы",
+                )
+                .into();
+                self.status_is_error = false;
+            }
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    fn support_region_controls(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
+        ui.label(
+            RichText::new(localized(
+                self.language,
+                "Enforcer / blocker regions",
+                "Области принудительных поддержек / запрета",
+            ))
+            .strong(),
+        );
+        if ui
+            .checkbox(
+                &mut self.support_region_painting,
+                localized(self.language, "Paint regions", "Раскраска областей"),
+            )
+            .changed()
+            && self.support_region_painting
+        {
+            self.manual_supports = false;
+            self.drain_placement = false;
+            self.base_face_placement = false;
+            self.measurement.set_kind(None);
+            self.set_workspace_tab(WorkspaceTab::Prepare);
+        }
+        ui.label(
+            RichText::new(localized(
+                self.language,
+                "Left: enforcer · Right: blocker · Shift+drag: erase",
+                "ЛКМ: принудительные · ПКМ: запрет · Shift+перетаскивание: стирание",
+            ))
+            .color(theme::MUTED)
+            .small(),
+        );
+        layout::property_grid(ui, "support-region-brush", |ui| {
+            ui.label(localized(
+                self.language,
+                "Brush radius, mm",
+                "Радиус кисти, мм",
+            ));
+            layout::property_value(
+                ui,
+                egui::DragValue::new(&mut self.support_region_radius)
+                    .range(0.1..=100.0)
+                    .speed(0.2),
+            );
+            ui.end_row();
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .button(localized(
+                    self.language,
+                    "New enforcer",
+                    "Новая принудительная",
+                ))
+                .clicked()
+            {
+                self.selected_support_region = None;
+                self.support_region_kind = crate::support_regions::SupportRegionKind::Enforcer;
+                self.support_region_name = "Enforcer".into();
+                self.support_region_painting = true;
+            }
+            if ui
+                .button(localized(self.language, "New blocker", "Новая запретная"))
+                .clicked()
+            {
+                self.selected_support_region = None;
+                self.support_region_kind = crate::support_regions::SupportRegionKind::Blocker;
+                self.support_region_name = "Blocker".into();
+                self.support_region_painting = true;
+            }
+        });
+        let regions = self
+            .scene
+            .selected_model()
+            .map(|model| model.support_regions.clone())
+            .unwrap_or_default();
+        for region in &regions {
+            let selected = self.selected_support_region == Some(region.id);
+            let label = format!(
+                "#{} {} · {} · {} triangles",
+                region.id,
+                region.name,
+                match region.kind {
+                    crate::support_regions::SupportRegionKind::Enforcer =>
+                        localized(self.language, "Enforcer", "Принудительная"),
+                    crate::support_regions::SupportRegionKind::Blocker =>
+                        localized(self.language, "Blocker", "Запретная"),
+                },
+                region.triangles.len()
+            );
+            let response = if selected {
+                theme::selected_button(ui, label, true, None)
+            } else {
+                theme::secondary_button(ui, label, true, None)
+            };
+            if response.clicked() {
+                self.selected_support_region = Some(region.id);
+                self.support_region_name = region.name.clone();
+                self.support_region_kind = region.kind;
+                self.support_region_preset = region.preset_name.clone();
+            }
+        }
+        let Some(mut region) = self
+            .selected_support_region
+            .and_then(|id| regions.iter().find(|region| region.id == id))
+            .cloned()
+        else {
+            return;
+        };
+        let region_id = region.id;
+        let mut changed = false;
+        ui.label(localized(self.language, "Region name", "Имя области"));
+        if ui
+            .text_edit_singleline(&mut self.support_region_name)
+            .changed()
+        {
+            region.name = self.support_region_name.clone();
+            changed = true;
+        }
+        let mut kind = region.kind;
+        egui::ComboBox::from_id_salt("support-region-kind")
+            .selected_text(match kind {
+                crate::support_regions::SupportRegionKind::Enforcer => {
+                    localized(self.language, "Enforcer", "Принудительная")
+                }
+                crate::support_regions::SupportRegionKind::Blocker => {
+                    localized(self.language, "Blocker", "Запретная")
+                }
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut kind,
+                    crate::support_regions::SupportRegionKind::Enforcer,
+                    localized(self.language, "Enforcer", "Принудительная"),
+                );
+                ui.selectable_value(
+                    &mut kind,
+                    crate::support_regions::SupportRegionKind::Blocker,
+                    localized(self.language, "Blocker", "Запретная"),
+                );
+            });
+        if kind != region.kind {
+            region.kind = kind;
+            self.support_region_kind = kind;
+            changed = true;
+        }
+        let mut preset = region.preset_name.clone();
+        egui::ComboBox::from_id_salt("support-region-preset")
+            .selected_text(&preset)
+            .show_ui(ui, |ui| {
+                for name in self.support_presets.names() {
+                    ui.selectable_value(&mut preset, name.clone(), name);
+                }
+            });
+        if preset != region.preset_name {
+            region.preset_name = preset.clone();
+            self.support_region_preset = preset.clone();
+            if let Some(profile) = self.support_presets.profile(&preset) {
+                region.profile = profile;
+            }
+            changed = true;
+        }
+        changed |= support_profile_editor(
+            ui,
+            "selected-support-region-profile",
+            self.language,
+            &mut region.profile,
+        );
+        if changed {
+            match self
+                .scene
+                .update_support_region(self.scene.selected().unwrap_or(0), region)
+            {
+                Ok(true) => self.invalidate_job(),
+                Ok(false) => {}
+                Err(error) => self.set_error(error),
+            }
+        }
+        if ui
+            .button(localized(self.language, "Delete region", "Удалить область"))
+            .clicked()
+        {
+            match self
+                .scene
+                .delete_support_region(self.scene.selected().unwrap_or(0), region_id)
+            {
+                Ok(true) => {
+                    self.selected_support_region = None;
+                    self.invalidate_job();
+                }
+                Ok(false) => {}
+                Err(error) => self.set_error(error),
+            }
+        }
+    }
+
     fn supports_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let language = self.language;
         let support_count = self
@@ -6216,6 +6909,8 @@ impl LumisliceApp {
         if selected_level != self.support_level {
             self.change_support_level(selected_level, ctx);
         }
+        self.support_preset_controls(ui);
+        self.support_region_controls(ui);
 
         ui.add_enabled_ui(self.busy.is_none(), |ui| {
             let mut global = self.scene.support_profile();
@@ -7336,13 +8031,65 @@ impl LumisliceApp {
         let to = self.layer_png_to.saturating_sub(1) as usize;
         match crate::layer_io::read_png_range(job, from, to, &paths) {
             Ok(images) => {
-                let job = Arc::make_mut(self.job.as_mut().unwrap());
-                match self.layer_editor.replace_range(job, from, &images) {
-                    Ok(true) => self.finish_layer_edit(Text::LayerImportDone),
-                    Ok(false) => {}
-                    Err(error) => self.set_error(error),
-                }
+                self.pending_layer_png_import = Some(PendingLayerPngImport { from, images });
             }
+            Err(error) => self.set_error(error),
+        }
+    }
+
+    fn layer_png_confirmation(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending_layer_png_import.as_ref() else {
+            return;
+        };
+        let from = pending.from + 1;
+        let to = pending.from + pending.images.len();
+        let mut decision = None;
+        egui::Window::new(localized(
+            self.language,
+            "Replace layer pixels?",
+            "Заменить пиксели слоёв?",
+        ))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.label(localized(
+                self.language,
+                "PNG import will replace the selected layer range. You can undo this edit.",
+                "Импорт PNG заменит выбранный диапазон слоёв. Это изменение можно отменить.",
+            ));
+            ui.label(format!("{}: {from}–{to}", self.t(Text::LayerStrokeRange)));
+            ui.horizontal(|ui| {
+                if ui
+                    .button(localized(self.language, "Replace layers", "Заменить слои"))
+                    .clicked()
+                {
+                    decision = Some(true);
+                }
+                if ui.button(self.t(Text::Cancel)).clicked() {
+                    decision = Some(false);
+                }
+            });
+        });
+        let Some(approved) = decision else {
+            return;
+        };
+        let pending = self
+            .pending_layer_png_import
+            .take()
+            .and_then(|pending| pending.approved(approved));
+        let Some(pending) = pending else {
+            return;
+        };
+        let Some(job) = self.job.as_mut() else {
+            return;
+        };
+        match self
+            .layer_editor
+            .replace_range(Arc::make_mut(job), pending.from, &pending.images)
+        {
+            Ok(true) => self.finish_layer_edit(Text::LayerImportDone),
+            Ok(false) => {}
             Err(error) => self.set_error(error),
         }
     }
@@ -8227,7 +8974,7 @@ impl LumisliceApp {
                                         index == self.command_palette_selected,
                                         label,
                                     )
-                                    .shortcut_text(command.shortcut_display()),
+                                    .shortcut_text(self.shortcuts.shortcut(command)),
                                 )
                                 .on_hover_text(self.command_hint(command, command.hint()));
                             if navigated && index == self.command_palette_selected {
@@ -8260,20 +9007,80 @@ impl LumisliceApp {
 
     fn shortcut_map(&mut self, ctx: &egui::Context) {
         if !self.show_shortcuts {
+            self.shortcut_capture = None;
             return;
+        }
+        if let Some(command) = self.shortcut_capture {
+            let captured = ctx.input(|input| {
+                input.events.iter().find_map(|event| match event {
+                    egui::Event::Key {
+                        key,
+                        modifiers,
+                        pressed: true,
+                        ..
+                    } if *key == egui::Key::Escape => Some(Err(())),
+                    egui::Event::Key {
+                        key,
+                        modifiers,
+                        pressed: true,
+                        ..
+                    } => crate::shortcuts::KeyBinding::from_input(*key, *modifiers).map(Ok),
+                    _ => None,
+                })
+            });
+            match captured {
+                Some(Ok(binding)) => {
+                    self.shortcut_error = self.shortcuts.rebind(command, binding).err();
+                    self.shortcut_capture = None;
+                }
+                Some(Err(())) => {
+                    self.shortcut_capture = None;
+                    self.shortcut_error = None;
+                }
+                None => {}
+            }
         }
         let mut open = self.show_shortcuts;
         egui::Window::new(self.t(Text::ShortcutMap))
             .open(&mut open)
             .collapsible(false)
-            .resizable(false)
+            .resizable(true)
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 80.0))
             .show(ctx, |ui| {
-                ui.set_min_width(420.0);
-                ui.label(format!("{} · Ctrl+Space", self.t(Text::CommandPalette)));
+                ui.set_min_width(590.0);
+                ui.label(format!(
+                    "{} · {}",
+                    self.t(Text::CommandPalette),
+                    self.shortcuts.shortcut(Command::OpenPalette)
+                ));
+                if self.shortcut_capture.is_some() {
+                    ui.label(
+                        RichText::new(localized(
+                            self.language,
+                            "Press a key combination; Esc cancels",
+                            "Нажмите сочетание клавиш; Esc отменяет",
+                        ))
+                        .color(theme::ACCENT),
+                    );
+                }
+                if let Some(error) = &self.shortcut_error {
+                    ui.label(RichText::new(error).color(egui::Color32::from_rgb(255, 135, 125)));
+                }
+                if ui
+                    .button(localized(
+                        self.language,
+                        "Reset shortcuts to defaults",
+                        "Сбросить сочетания клавиш",
+                    ))
+                    .clicked()
+                {
+                    self.shortcuts.reset();
+                    self.shortcut_capture = None;
+                    self.shortcut_error = None;
+                }
                 ui.separator();
                 egui::ScrollArea::vertical()
-                    .max_height(420.0)
+                    .max_height(480.0)
                     .show(ui, |ui| {
                         for command in Command::INVENTORY {
                             ui.horizontal(|ui| {
@@ -8281,8 +9088,23 @@ impl LumisliceApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
+                                        if ui
+                                            .button(localized(self.language, "Rebind", "Изменить"))
+                                            .clicked()
+                                        {
+                                            self.shortcut_capture = Some(*command);
+                                            self.shortcut_error = None;
+                                        }
+                                        if ui
+                                            .button(localized(self.language, "Clear", "Очистить"))
+                                            .clicked()
+                                        {
+                                            self.shortcuts.clear(*command);
+                                            self.shortcut_capture = None;
+                                            self.shortcut_error = None;
+                                        }
                                         ui.label(
-                                            RichText::new(command.shortcut_display())
+                                            RichText::new(self.shortcuts.shortcut(*command))
                                                 .color(theme::MUTED),
                                         );
                                     },
@@ -8292,6 +9114,9 @@ impl LumisliceApp {
                     });
             });
         self.show_shortcuts = open;
+        if !open {
+            self.shortcut_capture = None;
+        }
     }
 
     fn about(&mut self, ui: &mut egui::Ui) {
@@ -8383,13 +9208,26 @@ impl eframe::App for LumisliceApp {
                     theme::TEXT
                 };
                 ui.label(RichText::new(&self.status).color(color));
-                if self.agent_ipc.as_ref().is_some_and(|ipc| ipc.is_active()) {
-                    ui.separator();
-                    ui.label(RichText::new(self.t(Text::AgentActive)).color(theme::ACCENT));
-                    if ui.button(self.t(Text::DisconnectAgent)).clicked() {
-                        if let Some(ipc) = &self.agent_ipc {
-                            ipc.disconnect();
-                        }
+                ui.separator();
+                if ui.button(self.t(Text::AgentControl)).clicked() {
+                    self.show_agent_settings = true;
+                }
+                if let Some(ipc) = &self.agent_ipc {
+                    let active = ipc.is_active();
+                    ui.label(
+                        RichText::new(self.t(if active {
+                            Text::AgentActive
+                        } else {
+                            Text::AgentInactive
+                        }))
+                        .color(if active {
+                            theme::ACCENT
+                        } else {
+                            theme::MUTED
+                        }),
+                    );
+                    if active && ui.button(self.t(Text::DisconnectAgent)).clicked() {
+                        ipc.disconnect();
                     }
                 }
                 if self.busy == Some(Operation::Slice) {
@@ -8437,6 +9275,8 @@ impl eframe::App for LumisliceApp {
                             settings: &self.view_settings,
                             select_base_face: self.base_face_placement,
                             thickness_heatmap: &self.thickness_heatmap,
+                            selected_drain: self.selected_drain,
+                            paint_support_regions: self.support_region_painting,
                         },
                     );
                     if self.busy.is_some() {
@@ -8447,6 +9287,31 @@ impl eframe::App for LumisliceApp {
                         event.support_marker_clicked = None;
                         event.support_removed = None;
                         event.support_moved = None;
+                        event.drain_selected = None;
+                        event.drain_moved = None;
+                        event.drain_drag_finished = false;
+                        event.region_stroke.clear();
+                    }
+                    if let Some(selection) = event.drain_selected {
+                        self.select_drain(selection);
+                    }
+                    if let Some(edit) = event.drain_moved {
+                        if let Some(model) = self.scene.model(edit.selection.model_id) {
+                            self.selected_drain = Some(edit.selection);
+                            self.drain_center = model.local_point(edit.position);
+                            self.drain_drag_active = true;
+                        }
+                    }
+                    if event.drain_drag_finished && self.drain_drag_active {
+                        if let Some(selection) = self.selected_drain {
+                            self.start_mesh_operation(
+                                Operation::DrainEdit(selection.drain_index),
+                                ui.ctx(),
+                            );
+                        }
+                    }
+                    if !event.region_stroke.is_empty() {
+                        self.apply_region_stroke(&event.region_stroke);
                     }
                     if let Some(selection) = event.support_selected {
                         self.selected_support = Some(selection);
@@ -8468,8 +9333,34 @@ impl eframe::App for LumisliceApp {
                     }
                     if let Some(hit) = event.measurement_hit {
                         if self.drain_placement {
-                            self.drain_center = hit.position;
-                            self.drain_direction = hit.normal.map(|value| -value);
+                            if let Some(model_id) = hit.model_id.or_else(|| self.scene.selected()) {
+                                if let Some(model) = self.scene.model(model_id) {
+                                    self.drain_center = model.local_point(hit.position);
+                                    let normal_tip = [
+                                        hit.position[0] + hit.normal[0],
+                                        hit.position[1] + hit.normal[1],
+                                        hit.position[2] + hit.normal[2],
+                                    ];
+                                    let local_tip = model.local_point(normal_tip);
+                                    let local = self.drain_center;
+                                    let mut direction = [
+                                        local[0] - local_tip[0],
+                                        local[1] - local_tip[1],
+                                        local[2] - local_tip[2],
+                                    ];
+                                    let length = direction
+                                        .iter()
+                                        .map(|value| value * value)
+                                        .sum::<f32>()
+                                        .sqrt();
+                                    if length > f32::EPSILON {
+                                        direction = direction.map(|value| value / length);
+                                    }
+                                    self.drain_direction = direction;
+                                    self.scene.select(model_id);
+                                    self.selected_drain = None;
+                                }
+                            }
                             self.drain_placement = false;
                             self.measurement.set_kind(None);
                             self.status = self.t(Text::DrainPositionSet).to_owned();
@@ -8479,6 +9370,11 @@ impl eframe::App for LumisliceApp {
                         }
                     }
                     if let Some(selection) = event.selected {
+                        if self.scene.selected() != Some(selection.id) {
+                            self.selected_drain = None;
+                            self.selected_support_region = None;
+                            self.drain_drag_active = false;
+                        }
                         if selection.keep_selection {
                             if self.scene.activate_selected(selection.id)
                                 && self.slice_scope == SliceScope::Active
@@ -8574,6 +9470,8 @@ impl eframe::App for LumisliceApp {
         self.generation.show(ui.ctx(), self.language);
         self.command_palette(ui.ctx());
         self.shortcut_map(ui.ctx());
+        self.layer_png_confirmation(ui.ctx());
+        self.agent_control_windows(ui.ctx());
         self.about(ui);
         self.persist_preferences();
     }
@@ -9436,18 +10334,25 @@ fn support_regeneration_target(
 fn run_support_generation(
     id: ModelId,
     mesh: Mesh,
+    regions: Vec<crate::support_regions::SupportRegion>,
     level: SupportLevel,
     profile: SupportProfile,
     machine: lumislice_core::MachineProfile,
     layer_height: f32,
 ) -> WorkerResult {
-    engine::automatic_supports_with_profile_and_machine(&mesh, profile, &machine, layer_height)
-        .map(|contacts| WorkerResult::SupportsGenerated {
-            id,
-            contacts,
-            level,
-        })
-        .unwrap_or_else(|error| WorkerResult::Failed { error })
+    crate::support_regions::automatic_supports_with_regions(
+        &mesh,
+        &regions,
+        profile,
+        &machine,
+        layer_height,
+    )
+    .map(|contacts| WorkerResult::SupportsGenerated {
+        id,
+        contacts,
+        level,
+    })
+    .unwrap_or_else(|error| WorkerResult::Failed { error })
 }
 
 fn command_button(
@@ -9515,7 +10420,9 @@ mod tests {
                 id,
                 contacts,
                 level,
-            } => assert!(scene.regenerate_auto_supports_from_world(id, contacts, level)),
+            } => {
+                assert!(scene.regenerate_auto_supports_with_regions_from_world(id, contacts, level))
+            }
             WorkerResult::Failed { error } => panic!("support generation failed: {error}"),
             _ => panic!("unexpected worker result"),
         }
@@ -9554,6 +10461,7 @@ mod tests {
         let medium = run_support_generation(
             id,
             scene.selected_model().unwrap().world_mesh(),
+            Vec::new(),
             SupportLevel::Medium,
             SupportProfile::load(SupportLevel::Medium).unwrap(),
             PrinterDatabase::built_in().unwrap().printers()[0].machine_profile(),
@@ -9583,6 +10491,7 @@ mod tests {
         let light = run_support_generation(
             id,
             scene.selected_model().unwrap().world_mesh(),
+            Vec::new(),
             SupportLevel::Light,
             SupportProfile::load(SupportLevel::Light).unwrap(),
             PrinterDatabase::built_in().unwrap().printers()[0].machine_profile(),
@@ -9630,6 +10539,78 @@ mod tests {
         assert!((pillar_diameter - 0.8).abs() < 0.0002);
         assert!((tip_diameter - 0.5).abs() < 0.0002);
         assert!((tip_end - tip_start - 2.5).abs() < 0.0001);
+    }
+
+    #[test]
+    fn support_generation_applies_blockers_and_enforcer_profiles() {
+        let mut mesh = cube_at([0.0, 0.0, 0.0], 4.0);
+        mesh.tris.extend(cube_at([0.0, 0.0, 6.0], 1.0).tris);
+        let triangle_count = mesh.tris.len() as u32;
+        let machine = PrinterDatabase::built_in().unwrap().printers()[0].machine_profile();
+        let profile = SupportProfile::load(SupportLevel::Heavy).unwrap();
+        let region = |kind, preset_name, profile| crate::support_regions::SupportRegion {
+            id: 1,
+            name: "Painted".into(),
+            kind,
+            preset_name,
+            profile,
+            triangles: (0..triangle_count).collect(),
+        };
+        let blocked = run_support_generation(
+            1,
+            mesh.clone(),
+            vec![region(
+                crate::support_regions::SupportRegionKind::Blocker,
+                "Middle".into(),
+                profile,
+            )],
+            SupportLevel::Medium,
+            profile,
+            machine.clone(),
+            0.05,
+        );
+        match blocked {
+            WorkerResult::SupportsGenerated { contacts, .. } => assert!(contacts.is_empty()),
+            WorkerResult::Failed { error } => panic!("support generation failed: {error}"),
+            _ => panic!("unexpected worker result"),
+        }
+
+        let heavy = profile;
+        let enforced = run_support_generation(
+            1,
+            mesh,
+            vec![region(
+                crate::support_regions::SupportRegionKind::Enforcer,
+                "Heavy".into(),
+                heavy,
+            )],
+            SupportLevel::Medium,
+            profile,
+            machine,
+            0.05,
+        );
+        match enforced {
+            WorkerResult::SupportsGenerated { contacts, .. } => {
+                assert!(!contacts.is_empty());
+                assert!(contacts
+                    .iter()
+                    .all(|contact| contact.parameters == Some(heavy)));
+            }
+            WorkerResult::Failed { error } => panic!("support generation failed: {error}"),
+            _ => panic!("unexpected worker result"),
+        }
+    }
+
+    #[test]
+    fn png_import_images_are_released_only_after_approval() {
+        let pending = || PendingLayerPngImport {
+            from: 2,
+            images: vec![lumislice_core::LayerImage::new(8, 6)],
+        };
+        assert!(pending().approved(false).is_none());
+        let approved = pending().approved(true).unwrap();
+        assert_eq!(approved.from, 2);
+        assert_eq!(approved.images.len(), 1);
     }
 
     #[test]

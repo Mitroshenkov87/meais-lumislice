@@ -21,6 +21,10 @@ const fn default_light_pwm() -> u16 {
     255
 }
 
+const fn default_grayscale_gamma() -> f32 {
+    1.0
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum MorphologyOperation {
@@ -51,6 +55,8 @@ pub struct GrayscaleRange {
     pub min: u8,
     pub mid: u8,
     pub max: u8,
+    #[serde(default = "default_grayscale_gamma")]
+    pub gamma: f32,
     pub display_correction: f32,
 }
 
@@ -60,6 +66,7 @@ impl Default for GrayscaleRange {
             min: 0,
             mid: 128,
             max: 255,
+            gamma: 1.0,
             display_correction: 1.0,
         }
     }
@@ -74,6 +81,11 @@ impl GrayscaleRange {
         if self.is_identity() {
             return pixel;
         }
+        let pixel = if self.gamma == 1.0 {
+            pixel
+        } else {
+            (255.0 * (f32::from(pixel) / 255.0).powf(self.gamma)).round() as u8
+        };
         let (start, end, fraction) = if pixel <= 128 {
             (self.min, self.mid, f32::from(pixel) / 128.0)
         } else {
@@ -460,6 +472,7 @@ impl PrintSettings {
         if self.grayscale.min >= self.grayscale.mid || self.grayscale.mid >= self.grayscale.max {
             return Err("grayscale values must satisfy min < mid < max".into());
         }
+        validate_float("grayscale gamma", self.grayscale.gamma, 0.1, 5.0)?;
         validate_float(
             "display correction",
             self.grayscale.display_correction,
@@ -713,6 +726,11 @@ mod tests {
         assert!(settings.validate().is_ok());
 
         let mut json = serde_json::to_value(&settings).unwrap();
+        let mut old_grayscale = json.clone();
+        old_grayscale["grayscale"]
+            .as_object_mut()
+            .unwrap()
+            .remove("gamma");
         let object = json.as_object_mut().unwrap();
         for field in [
             "variable_layers",
@@ -746,6 +764,9 @@ mod tests {
         assert!(!old.adaptive_layers.enabled);
         assert!(old.model_overrides.is_empty());
         assert!(old.grayscale.is_identity());
+        let migrated: PrintSettings = serde_json::from_value(old_grayscale).unwrap();
+        assert_eq!(migrated.grayscale.gamma, 1.0);
+        assert!(migrated.validate().is_ok());
         assert_eq!(old.printer_mask, PrinterMask::default());
         assert!(old.validate().is_ok());
     }
@@ -756,12 +777,30 @@ mod tests {
             min: 10,
             mid: 100,
             max: 200,
+            gamma: 1.0,
             display_correction: 2.0,
         };
         assert_eq!(range.map(0), 10);
         assert_eq!(range.map(64), 33);
         assert_eq!(range.map(128), 100);
         assert_eq!(range.map(255), 200);
+    }
+
+    #[test]
+    fn grayscale_gamma_transform_precedes_range_and_display_correction() {
+        let mut range = GrayscaleRange {
+            gamma: 2.0,
+            ..GrayscaleRange::default()
+        };
+        assert_eq!(range.map(0), 0);
+        assert_eq!(range.map(128), 64);
+        assert_eq!(range.map(255), 255);
+        range.gamma = 0.5;
+        assert_eq!(range.map(128), 181);
+        range.gamma = 2.0;
+        range.mid = 64;
+        range.max = 200;
+        assert_eq!(range.map(128), 32);
     }
 
     #[test]
@@ -783,6 +822,11 @@ mod tests {
         assert!(settings.validate().is_err());
         settings.xy_compensation_mm = 0.0;
         settings.morphology_radius_px = MAX_MORPHOLOGY_RADIUS_PX + 1;
+        assert!(settings.validate().is_err());
+        settings.morphology_radius_px = 0;
+        settings.grayscale.gamma = 0.0;
+        assert!(settings.validate().is_err());
+        settings.grayscale.gamma = f32::NAN;
         assert!(settings.validate().is_err());
     }
 }

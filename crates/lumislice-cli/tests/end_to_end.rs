@@ -478,3 +478,28 @@ fn obj_and_advanced_options_run_through_the_real_cli_binary() {
             .any(|pixel| *pixel != 0 && *pixel != 255)
     }));
 }
+
+#[test]
+fn control_json_flag_emits_machine_readable_success_and_errors() {
+    let result = Command::new(env!("CARGO_BIN_EXE_lumislice"))
+        .args(["control", "session.info", "--json"])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["result"]["backend"], "headless");
+    assert!(result.stderr.is_empty());
+
+    let result = Command::new(env!("CARGO_BIN_EXE_lumislice"))
+        .args(["control", "not.registered", "--json"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
+    assert_eq!(value["ok"], false);
+    assert!(value["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Unknown control operation"));
+}

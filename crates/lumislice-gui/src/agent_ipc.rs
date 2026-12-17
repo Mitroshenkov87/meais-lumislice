@@ -21,7 +21,13 @@ pub struct AgentIpc {
     active: Arc<AtomicBool>,
     endpoint: PathBuf,
     session_id: String,
-    read_only: bool,
+    read_only: Arc<AtomicBool>,
+}
+
+pub struct AgentSession {
+    pub session_id: String,
+    pub endpoint: PathBuf,
+    pub read_only: bool,
 }
 
 impl AgentIpc {
@@ -46,8 +52,10 @@ impl AgentIpc {
             .as_nanos();
         let session_id = format!("gui-{}-{unique}", std::process::id());
         let active = Arc::new(AtomicBool::new(false));
+        let read_only = Arc::new(AtomicBool::new(read_only));
         let (sender, receiver) = mpsc::channel::<AgentRequest>();
         let thread_active = Arc::clone(&active);
+        let thread_read_only = Arc::clone(&read_only);
         let thread_session_id = session_id.clone();
         let repaint = ctx.clone();
         std::thread::Builder::new()
@@ -59,7 +67,7 @@ impl AgentIpc {
                             thread_active.store(true, Ordering::Release);
                             handle_client(
                                 stream,
-                                read_only,
+                                &thread_read_only,
                                 &thread_session_id,
                                 &sender,
                                 &thread_active,
@@ -98,8 +106,10 @@ impl AgentIpc {
             .as_nanos();
         let session_id = format!("gui-{}-{unique}", std::process::id());
         let active = Arc::new(AtomicBool::new(false));
+        let read_only = Arc::new(AtomicBool::new(read_only));
         let (sender, receiver) = mpsc::channel::<AgentRequest>();
         let thread_active = Arc::clone(&active);
+        let thread_read_only = Arc::clone(&read_only);
         let thread_session_id = session_id.clone();
         let thread_endpoint = endpoint.clone();
         let repaint = ctx.clone();
@@ -131,7 +141,7 @@ impl AgentIpc {
                     }
                     handle_windows_client(
                         pipe,
-                        read_only,
+                        &thread_read_only,
                         &thread_session_id,
                         &sender,
                         &thread_active,
@@ -172,7 +182,22 @@ impl AgentIpc {
     }
 
     pub fn read_only(&self) -> bool {
-        self.read_only
+        self.read_only.load(Ordering::Acquire)
+    }
+
+    pub fn set_read_only(&self, read_only: bool) {
+        self.read_only.store(read_only, Ordering::Release);
+    }
+
+    pub fn sessions(&self) -> Vec<AgentSession> {
+        if !self.is_active() {
+            return Vec::new();
+        }
+        vec![AgentSession {
+            session_id: self.session_id.clone(),
+            endpoint: self.endpoint.clone(),
+            read_only: self.read_only(),
+        }]
     }
 
     pub fn endpoint(&self) -> &Path {
@@ -226,7 +251,7 @@ fn prepare_endpoint(endpoint: &Path) -> Result<(), String> {
 #[cfg(unix)]
 fn handle_client(
     mut stream: std::os::unix::net::UnixStream,
-    server_read_only: bool,
+    server_read_only: &AtomicBool,
     session_id: &str,
     sender: &Sender<AgentRequest>,
     active: &AtomicBool,
@@ -251,7 +276,7 @@ fn handle_client(
     if hello.protocol_version != IPC_PROTOCOL_VERSION {
         return;
     }
-    let read_only = server_read_only || hello.read_only;
+    let read_only = server_read_only.load(Ordering::Acquire) || hello.read_only;
     let response = IpcServerHello {
         protocol_version: IPC_PROTOCOL_VERSION,
         session_id: session_id.into(),
@@ -317,7 +342,7 @@ fn handle_client(
 #[cfg(windows)]
 fn handle_windows_client(
     mut stream: std::fs::File,
-    server_read_only: bool,
+    server_read_only: &AtomicBool,
     session_id: &str,
     sender: &Sender<AgentRequest>,
     active: &AtomicBool,
@@ -338,7 +363,7 @@ fn handle_windows_client(
     if hello.protocol_version != IPC_PROTOCOL_VERSION {
         return;
     }
-    let read_only = server_read_only || hello.read_only;
+    let read_only = server_read_only.load(Ordering::Acquire) || hello.read_only;
     let response = IpcServerHello {
         protocol_version: IPC_PROTOCOL_VERSION,
         session_id: session_id.into(),
@@ -569,6 +594,33 @@ fn peer_uid(_stream: &std::os::unix::net::UnixStream) -> std::io::Result<libc::u
 mod tests {
     use super::*;
     use lumislice_control::{ControlResult, GuiSession, STATE_URI};
+
+    #[test]
+    fn session_list_and_live_read_only_toggle_reflect_server_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let endpoint = directory.path().join("agent.sock");
+        let server =
+            AgentIpc::spawn(Some(endpoint.clone()), false, &egui::Context::default()).unwrap();
+        assert!(server.sessions().is_empty());
+        assert!(!server.read_only());
+        server.set_read_only(true);
+        assert!(server.read_only());
+        let client = GuiSession::connect(&endpoint, false).unwrap();
+        for _ in 0..100 {
+            if server.is_active() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let sessions = server.sessions();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].session_id, server.session_id());
+        assert_eq!(sessions[0].endpoint, endpoint);
+        assert!(sessions[0].read_only);
+        server.disconnect();
+        assert!(server.sessions().is_empty());
+        drop(client);
+    }
 
     #[test]
     fn same_user_handshake_forwards_versioned_commands() {

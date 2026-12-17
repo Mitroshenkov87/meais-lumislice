@@ -16,3 +16,4 @@ pub mod print_settings;
 pub mod printer_mask;
 pub mod project;
 pub mod scene;
+pub mod support_regions;

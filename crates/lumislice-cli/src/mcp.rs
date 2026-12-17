@@ -249,6 +249,18 @@ fn handle_request(
                 }
             }
         }
+        "resources/list" => Some(rpc_result(
+            id.clone().unwrap_or(Value::Null),
+            json!({
+                "resources": [{
+                    "uri": STATE_URI,
+                    "name": "Lumislice session state",
+                    "description": "Current project, scene, settings and job state.",
+                    "mimeType": "application/json",
+                }],
+                "nextCursor": Value::Null,
+            }),
+        )),
         "resources/read" => {
             let response_id = id.clone().unwrap_or(Value::Null);
             let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");

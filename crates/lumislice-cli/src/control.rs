@@ -25,7 +25,7 @@ pub const LEGACY_CLI_PARITY: &[(&str, &[&str])] = &[
 
 pub fn run(arguments: &[String]) -> Result<(), String> {
     let Some(operation) = arguments.first() else {
-        return Err("Usage: lumislice control <operation> [JSON arguments] [--backend headless|gui] [--project path] [--endpoint path] [--read-only] [--wait-ms n] [--approve]".into());
+        return Err("Usage: lumislice control <operation> [JSON arguments] [--backend headless|gui] [--project path] [--endpoint path] [--read-only] [--wait-ms n] [--approve] [--json]".into());
     };
     if !cli_operation_names().contains(&operation.as_str()) {
         return Err(format!("Unknown control operation: {operation}"));
@@ -36,6 +36,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     let mut read_only = false;
     let mut wait_ms = 60_000;
     let mut approve = false;
+    let mut compact_json = false;
     let mut json_argument = None;
     let mut index = 1;
     while index < arguments.len() {
@@ -66,6 +67,7 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
                     .map_err(|_| "--wait-ms requires an integer".to_owned())?;
             }
             "--approve" => approve = true,
+            "--json" => compact_json = true,
             option if option.starts_with("--") => {
                 return Err(format!("Unknown control option: {option}"));
             }
@@ -160,10 +162,13 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
             .wait_operation(&operation_id, Duration::from_millis(wait_ms))
             .map_err(|error| format!("{}: {}", error.code, error.message))?;
     }
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?
-    );
+    let output = if compact_json {
+        serde_json::to_string(&result)
+    } else {
+        serde_json::to_string_pretty(&result)
+    }
+    .map_err(|error| error.to_string())?;
+    println!("{output}");
     Ok(())
 }
 

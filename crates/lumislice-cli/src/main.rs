@@ -15,7 +15,7 @@ const USAGE: &str =
        lumislice mcp --backend headless [--project path]
        lumislice mcp --backend gui [--endpoint path] [--read-only]
        lumislice control <operation> [JSON arguments] [--backend headless|gui] [--project path]
-                       [--endpoint path] [--read-only] [--wait-ms n] [--approve]
+                       [--endpoint path] [--read-only] [--wait-ms n] [--approve] [--json]
 
 Options:
   --layer-height <mm>     Layer height (default: 0.05)
@@ -179,8 +179,18 @@ struct ArgumentOverrides {
 }
 
 fn main() {
+    let mut arguments = env::args().skip(1);
+    let control_json = arguments.next().as_deref() == Some("control")
+        && arguments.any(|argument| argument == "--json");
     if let Err(error) = run() {
-        eprintln!("error: {error}");
+        if control_json {
+            eprintln!(
+                "{}",
+                serde_json::json!({"ok": false, "error": {"message": error.to_string()}})
+            );
+        } else {
+            eprintln!("error: {error}");
+        }
         std::process::exit(1);
     }
 }
