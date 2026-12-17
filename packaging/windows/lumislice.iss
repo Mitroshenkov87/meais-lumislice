@@ -1,11 +1,13 @@
 ﻿; Lumislice installer script for Inno Setup 6.
 ;
 ; Build from the repository root, for example:
-;   ISCC.exe /DAppVersion=10.11.0 /DArtifactVersion=v10.11.0 ^
-;            /DSourceDir=C:\path\to\stage /O"dist" packaging\windows\lumislice.iss
+;   ISCC.exe /DAppVersion=10.12.0 /DArtifactVersion=v10.12.0 ^
+;            /DNumericVersion=10.12.0.0 /DSourceDir=C:\path\to\stage ^
+;            /O"dist" packaging\windows\lumislice.iss
 ;
-; SourceDir must contain lumislice.exe (desktop app) and lumislice-cli.exe.
-; Licenses, samples and the icon are taken from the repository checkout.
+; SourceDir must contain lumislice.exe, lumislice-cli.exe and generation\.
+; generation\ is produced by packaging/generation/stage.py for Windows.
+; Samples and the icon are taken from the repository checkout.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -21,9 +23,9 @@
   #define SourceDir RepoDir + "\stage"
 #endif
 
-#define AppName "Lumislice"
+#define AppName "MEAIS Lumislice"
 #define AppExeName "lumislice.exe"
-#define AppUrl "https://github.com/Mitroshenkov87/lumislice"
+#define AppUrl "https://github.com/Mitroshenkov87/meais-lumislice"
 
 [Setup]
 AppId={{1B81E8A1-DF12-453C-B198-BD3359E44340}
@@ -37,7 +39,7 @@ AppUpdatesURL={#AppUrl}/releases
 VersionInfoVersion={#NumericVersion}
 VersionInfoProductName={#AppName}
 VersionInfoDescription={#AppName} installer
-DefaultDirName={autopf}\Lumislice
+DefaultDirName={autopf}\MEAIS Lumislice
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -60,18 +62,19 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [CustomMessages]
-english.ProjectFileType=Lumislice project
-russian.ProjectFileType=Проект Lumislice
+english.ProjectFileType=MEAIS Lumislice project
+russian.ProjectFileType=Проект MEAIS Lumislice
 english.SamplesGroup=Sample models
 russian.SamplesGroup=Примеры моделей
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "assoc"; Description: "{cm:AssocFileExtension,Lumislice,.lmsproj}"
+Name: "assoc"; Description: "{cm:AssocFileExtension,MEAIS Lumislice,.lmsproj}"
 
 [Files]
 Source: "{#SourceDir}\lumislice.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\lumislice-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\generation\*"; DestDir: "{app}\generation"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#RepoDir}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoDir}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoDir}\assets\cube.stl"; DestDir: "{app}\samples"; Flags: ignoreversion

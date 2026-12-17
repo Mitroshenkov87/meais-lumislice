@@ -1,4 +1,4 @@
-use crate::tools::{ToolbarTool, ViewMode};
+use crate::tools::{ToolbarTool, WorkspaceTab};
 use eframe::egui;
 
 pub fn paint(
@@ -7,7 +7,7 @@ pub fn paint(
     button_rect: egui::Rect,
     color: egui::Color32,
 ) {
-    let rect = egui::Rect::from_center_size(button_rect.center(), egui::vec2(20.0, 20.0));
+    let rect = egui::Rect::from_center_size(button_rect.center(), egui::vec2(22.0, 22.0));
     let stroke = egui::Stroke::new(1.6, color);
     match tool {
         ToolbarTool::Open => {
@@ -246,16 +246,16 @@ pub fn paint(
     }
 }
 
-pub fn paint_mode(
+pub fn paint_workspace(
     painter: &egui::Painter,
-    mode: ViewMode,
+    tab: WorkspaceTab,
     button_rect: egui::Rect,
     color: egui::Color32,
 ) {
-    let rect = egui::Rect::from_center_size(button_rect.center(), egui::vec2(20.0, 20.0));
+    let rect = egui::Rect::from_center_size(button_rect.center(), egui::vec2(22.0, 22.0));
     let stroke = egui::Stroke::new(1.6, color);
-    match mode {
-        ViewMode::Model => {
+    match tab {
+        WorkspaceTab::Prepare => {
             lines(
                 painter,
                 rect,
@@ -276,7 +276,7 @@ pub fn paint_mode(
             );
             line(painter, rect, stroke, [0.5, 0.5], [0.5, 0.9]);
         }
-        ViewMode::Layers => {
+        WorkspaceTab::Preview => {
             for y in [0.25, 0.5, 0.75] {
                 lines(
                     painter,
@@ -291,6 +291,28 @@ pub fn paint_mode(
                     ],
                 );
             }
+        }
+        WorkspaceTab::Print => {
+            lines(
+                painter,
+                rect,
+                stroke,
+                &[[0.25, 0.45], [0.25, 0.15], [0.75, 0.15], [0.75, 0.45]],
+            );
+            lines(
+                painter,
+                rect,
+                stroke,
+                &[
+                    [0.12, 0.45],
+                    [0.88, 0.45],
+                    [0.88, 0.82],
+                    [0.12, 0.82],
+                    [0.12, 0.45],
+                ],
+            );
+            line(painter, rect, stroke, [0.3, 0.62], [0.7, 0.62]);
+            line(painter, rect, stroke, [0.3, 0.75], [0.6, 0.75]);
         }
     }
 }

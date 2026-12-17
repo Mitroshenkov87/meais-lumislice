@@ -1,12 +1,14 @@
 use crate::theme;
 use eframe::egui;
+use std::collections::BTreeMap;
 
-pub const MENU_HEIGHT: f32 = 28.0;
-pub const TOOLBAR_HEIGHT: f32 = 36.0;
+pub const MENU_HEIGHT: f32 = 40.0;
+pub const TOOLBAR_HEIGHT: f32 = 44.0;
 pub const STATUS_HEIGHT: f32 = 24.0;
+pub const MODELS_PANEL_WIDTH: f32 = 240.0;
 pub const RIGHT_PANEL_WIDTH: f32 = 320.0;
 pub const COLLAPSED_PANEL_WIDTH: f32 = 36.0;
-pub const TOOL_BUTTON_SIZE: egui::Vec2 = egui::Vec2::new(30.0, 26.0);
+pub const TOOL_BUTTON_SIZE: egui::Vec2 = egui::Vec2::new(36.0, 32.0);
 pub const TOOLBAR_GROUP_COUNT: usize = 4;
 
 const TOOL_SPACING: f32 = 2.0;
@@ -17,13 +19,34 @@ const TOOLBAR_HORIZONTAL_MARGIN: f32 = 16.0;
 pub fn menu_bar() -> egui::Panel {
     egui::Panel::top("menu-bar")
         .exact_size(MENU_HEIGHT)
-        .frame(bar_frame(1))
+        .frame(bar_frame(3))
 }
 
 pub fn toolbar() -> egui::Panel {
     egui::Panel::top("fixed-toolbar")
         .exact_size(TOOLBAR_HEIGHT)
         .frame(bar_frame(4))
+}
+
+pub fn models<R>(
+    ui: &mut egui::Ui,
+    expanded: &mut bool,
+    add_contents: impl FnOnce(&mut egui::Ui, bool) -> R,
+) -> egui::InnerResponse<R> {
+    let panel_frame = egui::Frame::NONE
+        .fill(theme::PANEL)
+        .inner_margin(egui::Margin::same(8));
+    let collapsed = egui::Panel::left("models-panel-collapsed")
+        .resizable(true)
+        .exact_size(COLLAPSED_PANEL_WIDTH)
+        .max_size(COLLAPSED_PANEL_WIDTH + 8.0)
+        .frame(panel_frame);
+    let expanded_panel = egui::Panel::left("models-panel")
+        .resizable(true)
+        .default_size(MODELS_PANEL_WIDTH)
+        .size_range(180.0..=340.0)
+        .frame(panel_frame);
+    egui::Panel::show_switched(ui, expanded, collapsed, expanded_panel, add_contents)
 }
 
 pub fn status_bar() -> egui::Panel {
@@ -38,19 +61,24 @@ fn bar_frame(vertical_margin: i8) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(8, vertical_margin))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct EditorPanels {
     pub right_open: bool,
+    pub models_open: bool,
     pub advanced_open: bool,
     pub exact_values_open: bool,
+    pub sections: BTreeMap<String, bool>,
 }
 
 impl Default for EditorPanels {
     fn default() -> Self {
         Self {
             right_open: true,
+            models_open: true,
             advanced_open: false,
             exact_values_open: false,
+            sections: BTreeMap::new(),
         }
     }
 }
@@ -89,6 +117,19 @@ pub fn controls<R>(
     egui::Panel::show_switched(ui, expanded, collapsed, expanded_panel, add_contents)
 }
 
+fn section_state_id() -> egui::Id {
+    egui::Id::unique("editor-section-states")
+}
+
+pub fn restore_sections(ctx: &egui::Context, sections: &BTreeMap<String, bool>) {
+    ctx.data_mut(|data| data.insert_temp(section_state_id(), sections.clone()));
+}
+
+pub fn saved_sections(ctx: &egui::Context) -> BTreeMap<String, bool> {
+    ctx.data(|data| data.get_temp(section_state_id()))
+        .unwrap_or_default()
+}
+
 pub fn section<R>(
     ui: &mut egui::Ui,
     id: &'static str,
@@ -97,14 +138,42 @@ pub fn section<R>(
     open: Option<bool>,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::CollapsingResponse<R> {
-    egui::CollapsingHeader::new(title)
-        .id_salt(id)
-        .default_open(default_open)
-        .open(open)
+    let persisted_open = open.is_none().then(|| {
+        saved_sections(ui.ctx())
+            .get(id)
+            .copied()
+            .unwrap_or(default_open)
+    });
+    let effective_open = open.or(persisted_open);
+    let response = egui::Frame::NONE
+        .fill(theme::FIELD)
+        .stroke(egui::Stroke::new(1.0, theme::BORDER))
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
-            add_contents(ui)
+            egui::CollapsingHeader::new(title)
+                .id_salt(id)
+                .default_open(default_open)
+                .open(effective_open)
+                .show_background(false)
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    add_contents(ui)
+                })
         })
+        .inner;
+    if let Some(was_open) = persisted_open {
+        if response.header_response.clicked() {
+            ui.ctx().data_mut(|data| {
+                data.get_temp_mut_or_insert_with::<BTreeMap<String, bool>>(
+                    section_state_id(),
+                    BTreeMap::new,
+                )
+                .insert(id.to_owned(), !was_open);
+            });
+        }
+    }
+    response
 }
 
 pub fn property_grid<R>(
@@ -197,6 +266,7 @@ mod tests {
     fn advanced_and_exact_sections_start_closed_and_close_together() {
         let mut panels = EditorPanels::default();
         assert!(panels.right_open);
+        assert!(panels.models_open);
         assert!(!panels.advanced_open);
         assert!(!panels.exact_values_open);
         panels.toggle_advanced();
@@ -207,8 +277,81 @@ mod tests {
     }
 
     #[test]
+    fn every_section_state_survives_a_ui_context_round_trip() {
+        let ctx = egui::Context::default();
+        let sections = [
+            ("prepare-print-settings-section".to_owned(), true),
+            ("transform-section".to_owned(), false),
+            ("supports-section".to_owned(), true),
+            ("viewport-settings-section".to_owned(), false),
+        ]
+        .into_iter()
+        .collect();
+        restore_sections(&ctx, &sections);
+        assert_eq!(saved_sections(&ctx), sections);
+    }
+
+    #[test]
+    fn clicking_a_section_updates_its_persisted_state() {
+        let ctx = egui::Context::default();
+        let mut header_rect = egui::Rect::NOTHING;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            header_rect = section(ui, "click-test", "Settings", false, None, |_| {})
+                .header_response
+                .rect;
+        });
+        output.drop_without_applying_deltas();
+        let position = header_rect.center();
+        for pressed in [true, false] {
+            let input = egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                section(ui, "click-test", "Settings", false, None, |_| {});
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(saved_sections(&ctx).get("click-test"), Some(&true));
+    }
+
+    #[test]
+    fn models_panel_supports_expanded_and_collapsed_states() {
+        for expanded in [false, true] {
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                let mut state = expanded;
+                models(ui, &mut state, |ui, shown| {
+                    assert_eq!(shown, expanded);
+                    ui.label("Models");
+                });
+            });
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
     fn shell_layout_does_not_panic_at_target_and_small_sizes() {
-        for size in [egui::vec2(1280.0, 800.0), egui::vec2(640.0, 480.0)] {
+        for size in [
+            egui::vec2(1280.0, 800.0),
+            egui::vec2(1920.0, 1080.0),
+            egui::vec2(640.0, 480.0),
+        ] {
             let ctx = egui::Context::default();
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
@@ -224,10 +367,14 @@ mod tests {
                         ui.menu_button("Вид", |_| {});
                         ui.menu_button("Принтер", |_| {});
                         ui.menu_button("Справка", |_| {});
+                        let _ = ui.button("Prepare");
+                        let _ = ui.button("Preview");
+                        let _ = ui.button("Print");
                     });
                 });
                 toolbar().show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        let _ = ui.button("Platform 1");
                         for _ in 0..13 {
                             ui.add(egui::Button::new("+").min_size(TOOL_BUTTON_SIZE));
                         }
@@ -235,6 +382,12 @@ mod tests {
                 });
                 status_bar().show(ui, |ui| {
                     ui.label("ЛКМ — модель, ПКМ — орбита, СКМ — сдвиг");
+                });
+                let mut expanded = true;
+                models(ui, &mut expanded, |ui, expanded| {
+                    if expanded {
+                        ui.label("Models");
+                    }
                 });
                 let mut expanded = true;
                 controls(ui, &mut expanded, |ui, expanded| {

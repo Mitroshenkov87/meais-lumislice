@@ -26,6 +26,10 @@ The graphical application uses these components:
   https://github.com/image-rs/image
 - bytemuck by Lokathor and contributors, licensed under Zlib OR Apache-2.0 OR MIT.
   https://github.com/Lokathor/bytemuck
+- skrifa by the Google Fonts fontations contributors, licensed under MIT OR Apache-2.0.
+  https://github.com/googlefonts/fontations
+- Ubuntu Light, embedded by epaint_default_fonts and used for model text labels, licensed under Ubuntu-font-1.0.
+  https://design.ubuntu.com/font
 
 Anycubic output uses these components:
 - serde_json by the serde contributors, licensed under MIT OR Apache-2.0.
@@ -35,4 +39,21 @@ Anycubic output uses these components:
 - png by the image-rs contributors, licensed under MIT OR Apache-2.0.
   https://github.com/image-rs/image-png
 
-Other Rust crates and embedded fonts retain their own licenses, listed in docs/third-party.md and in each crate's package metadata.
+Native text-to-model generation integrates these separately distributed components:
+- stable-diffusion.cpp by leejet and contributors, licensed under MIT.
+  https://github.com/leejet/stable-diffusion.cpp/tree/bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3
+- lux3d-core by FerrisMind, licensed under Apache-2.0, pinned at e0991344b2ad7e31cca1e79bfb47d76b1a9ce8bb.
+  https://github.com/FerrisMind/Lux3D
+- Candle by the Candle contributors and FerrisMind fork contributors, licensed under MIT OR Apache-2.0, pinned at be7d97eedce095de25ec9f9968bc66648ed41887.
+  https://github.com/FerrisMind/candle
+- dirs-sys 0.5.0 by dirs-rs contributors, licensed under MIT OR Apache-2.0; the vendored copy removes option-ext and uses standard Option equality for its sole contains helper call.
+  https://github.com/dirs-dev/dirs-sys-rs
+- Z-Image-Turbo, Qwen3 and the Comfy-Org Z-Image VAE, licensed under Apache-2.0.
+- BiRefNet by ZhengPeng, licensed under MIT.
+  https://github.com/ZhengPeng7/BiRefNet
+- TripoSG by VAST-AI-Research and contributors, licensed under MIT.
+  https://github.com/VAST-AI-Research/TripoSG
+- TripoSG-GGUF by oxide-lab, licensed under MIT with the VAST-AI-Research terms.
+  https://huggingface.co/oxide-lab/TripoSG-GGUF
+
+The exact runtime/model revisions and upstream sources are recorded in docs/third-party.md and crates/lumislice-gen/src/pins.rs. The pinned Lux3D, Candle, BiRefNet, and TripoSG license texts are distributed in docs/licenses. Other Rust crates and embedded fonts retain their own licenses, listed in docs/third-party.md and in each crate's package metadata.

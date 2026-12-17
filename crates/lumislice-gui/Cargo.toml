@@ -11,14 +11,20 @@ workspace = true
 
 [dependencies]
 lumislice-core = { path = "../lumislice-core" }
+lumislice-control = { path = "../lumislice-control" }
 lumislice-fileformats = { path = "../lumislice-fileformats" }
+lumislice-gen = { path = "../lumislice-gen" }
+lumislice-gen-protocol = { path = "../lumislice-gen-protocol" }
+lumislice-mdl = { path = "../lumislice-mdl" }
 lumislice-mesh-ops = { path = "../lumislice-mesh-ops" }
 lumislice-slice = { path = "../lumislice-slice" }
 lumislice-supports = { path = "../lumislice-supports" }
+lumislice-workflow = { path = "../lumislice-workflow" }
 eframe.workspace = true
 egui-wgpu.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
+base64.workspace = true
 rfd.workspace = true
 stl_io.workspace = true
 tobj.workspace = true
@@ -30,5 +36,14 @@ toml.workspace = true
 zip.workspace = true
 sha2.workspace = true
 
-[target.'cfg(windows)'.build-dependencies]
+[build-dependencies]
 winresource = "0.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

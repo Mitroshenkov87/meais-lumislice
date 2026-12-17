@@ -164,6 +164,12 @@ fn u32_at(data: &[u8], offset: usize) -> Result<u32> {
     ))
 }
 
+fn u16_at(data: &[u8], offset: usize) -> Result<u16> {
+    Ok(u16::from_le_bytes(
+        bytes_at(data, offset, 2, "u16")?.try_into().unwrap(),
+    ))
+}
+
 fn f32_at(data: &[u8], offset: usize) -> Result<f32> {
     Ok(f32::from_bits(u32_at(data, offset)?))
 }
@@ -303,10 +309,13 @@ pub fn write(job: &PrintJob, material: &EncryptionMaterial) -> Result<Vec<u8>> {
     for (index, layer) in job.layers.iter().enumerate() {
         let record_off = as_u32(out.len(), "layer-record offset")?;
         let data_off = record_off + LAYER_DEF_LEN as u32;
-        let mut encoded = if job.anti_alias_level == 1 {
-            encode_rle(&layer.image.pixels.to_vec())
+        let pixels = layer.image.pixels.to_vec();
+        let grayscale =
+            job.anti_alias_level > 1 || pixels.iter().any(|pixel| *pixel != 0 && *pixel != 255);
+        let mut encoded = if grayscale {
+            encode_rle_grayscale(&pixels)
         } else {
-            encode_rle_grayscale(&layer.image.pixels.to_vec())
+            encode_rle(&pixels)
         };
         layer_rle_crypt(material.layer_xor_key, index as u32, &mut encoded);
         let data_len = as_u32(encoded.len(), "layer RLE size")?;
@@ -325,15 +334,15 @@ pub fn write(job: &PrintJob, material: &EncryptionMaterial) -> Result<Vec<u8>> {
         put_u32(&mut record, 0x24, 0);
         put_f32(&mut record, 0x28, layer.params.lift_height_mm);
         put_f32(&mut record, 0x2C, layer.params.lift_speed_mm_min);
-        put_f32(&mut record, 0x30, 0.0);
-        put_f32(&mut record, 0x34, 0.0);
+        put_f32(&mut record, 0x30, layer.params.lift_height_2_mm);
+        put_f32(&mut record, 0x34, layer.params.lift_speed_2_mm_min);
         put_f32(&mut record, 0x38, layer.params.retract_speed_mm_min);
-        put_f32(&mut record, 0x3C, 0.0);
-        put_f32(&mut record, 0x40, 0.0);
-        put_f32(&mut record, 0x44, 0.0);
-        put_f32(&mut record, 0x48, 0.0);
+        put_f32(&mut record, 0x3C, layer.params.retract_height_2_mm);
+        put_f32(&mut record, 0x40, layer.params.retract_speed_2_mm_min);
+        put_f32(&mut record, 0x44, layer.params.rest_before_lift_s);
+        put_f32(&mut record, 0x48, layer.params.rest_after_lift_s);
         put_f32(&mut record, 0x4C, layer.params.light_off_delay_s);
-        put_f32(&mut record, 0x50, 255.0);
+        put_f32(&mut record, 0x50, f32::from(layer.params.light_pwm));
         put_u32(&mut record, 0x54, 0);
         out.extend_from_slice(&record);
         out.extend_from_slice(&encoded);
@@ -383,10 +392,16 @@ pub fn write(job: &PrintJob, material: &EncryptionMaterial) -> Result<Vec<u8>> {
     put_f32(settings, 0x70, cost);
     put_f32(settings, 0x74, 0.0);
     put_u32(settings, 0x78, 1);
-    put_u16(settings, 0x7C, 255);
-    put_u16(settings, 0x7E, 255);
+    put_u16(settings, 0x7C, job.normal.light_pwm);
+    put_u16(settings, 0x7E, job.bottom.light_pwm);
     put_u32(settings, 0x80, material.layer_xor_key);
-    put_f32(settings, 0x9C, 0.0);
+    put_f32(settings, 0x84, job.bottom.lift_height_2_mm);
+    put_f32(settings, 0x88, job.bottom.lift_speed_2_mm_min);
+    put_f32(settings, 0x8C, job.normal.lift_height_2_mm);
+    put_f32(settings, 0x90, job.normal.lift_speed_2_mm_min);
+    put_f32(settings, 0x94, job.normal.retract_height_2_mm);
+    put_f32(settings, 0x98, job.normal.retract_speed_2_mm_min);
+    put_f32(settings, 0x9C, job.normal.rest_after_lift_s);
     put_u32(settings, 0xA0, machine_name_off);
     put_u32(
         settings,
@@ -402,15 +417,15 @@ pub fn write(job: &PrintJob, material: &EncryptionMaterial) -> Result<Vec<u8>> {
     put_f32(settings, 0xB8, 0.0);
     put_u32(settings, 0xBC, job.transition_layers);
     put_f32(settings, 0xC0, job.bottom.retract_speed_mm_min);
-    put_f32(settings, 0xC4, 0.0);
+    put_f32(settings, 0xC4, job.bottom.retract_speed_2_mm_min);
     put_u32(settings, 0xC8, 0);
     put_f32(settings, 0xCC, 4.0);
     put_u32(settings, 0xD0, 0);
     put_f32(settings, 0xD4, 4.0);
     put_f32(settings, 0xD8, job.normal.light_off_delay_s);
-    put_f32(settings, 0xDC, 0.0);
-    put_f32(settings, 0xE0, 0.0);
-    put_f32(settings, 0xE4, 0.0);
+    put_f32(settings, 0xDC, job.normal.rest_after_lift_s);
+    put_f32(settings, 0xE0, job.normal.rest_before_lift_s);
+    put_f32(settings, 0xE4, job.bottom.retract_height_2_mm);
     put_u32(settings, 0xE8, 0);
     put_u32(settings, 0xEC, 0);
     put_u32(settings, 0xF0, 4);
@@ -510,12 +525,24 @@ pub fn read(data: &[u8], material: &EncryptionMaterial) -> Result<PrintJob> {
         lift_speed_mm_min: f32_at(&settings, 0x60)?,
         retract_speed_mm_min: f32_at(&settings, 0x64)?,
         light_off_delay_s: f32_at(&settings, 0xB4)?,
+        rest_before_lift_s: f32_at(&settings, 0xE0)?,
+        rest_after_lift_s: f32_at(&settings, 0xDC)?,
+        lift_height_2_mm: f32_at(&settings, 0x8C)?,
+        lift_speed_2_mm_min: f32_at(&settings, 0x90)?,
+        retract_height_2_mm: f32_at(&settings, 0x94)?,
+        retract_speed_2_mm_min: f32_at(&settings, 0x98)?,
+        light_pwm: u16_at(&settings, 0x7C)?,
     };
     let bottom = LayerParams {
         exposure_s: f32_at(&settings, 0x2C)?,
         lift_height_mm: f32_at(&settings, 0x54)?,
         lift_speed_mm_min: f32_at(&settings, 0x58)?,
         retract_speed_mm_min: f32_at(&settings, 0xC0)?,
+        lift_height_2_mm: f32_at(&settings, 0x84)?,
+        lift_speed_2_mm_min: f32_at(&settings, 0x88)?,
+        retract_height_2_mm: f32_at(&settings, 0xE4)?,
+        retract_speed_2_mm_min: f32_at(&settings, 0xC4)?,
+        light_pwm: u16_at(&settings, 0x7E)?,
         ..normal
     };
     let layer_xor_key = u32_at(&settings, 0x80)?;
@@ -577,6 +604,13 @@ pub fn read(data: &[u8], material: &EncryptionMaterial) -> Result<PrintJob> {
                 lift_speed_mm_min: f32_at(record, 0x2C)?,
                 retract_speed_mm_min: f32_at(record, 0x38)?,
                 light_off_delay_s: f32_at(record, 0x4C)?,
+                rest_before_lift_s: f32_at(record, 0x44)?,
+                rest_after_lift_s: f32_at(record, 0x48)?,
+                lift_height_2_mm: f32_at(record, 0x30)?,
+                lift_speed_2_mm_min: f32_at(record, 0x34)?,
+                retract_height_2_mm: f32_at(record, 0x3C)?,
+                retract_speed_2_mm_min: f32_at(record, 0x40)?,
+                light_pwm: f32_at(record, 0x50)? as u16,
             },
         });
     }
@@ -624,6 +658,7 @@ mod tests {
             lift_speed_mm_min: 60.0,
             retract_speed_mm_min: 150.0,
             light_off_delay_s: 0.5,
+            ..LayerParams::default()
         };
         let mut image = LayerImage::new(16, 16);
         for y in 3..11 {
@@ -729,6 +764,16 @@ mod tests {
         assert_eq!(settings[0xA8], 0x0F);
         assert_eq!(u32_at(&settings, 0xF0).unwrap(), 4);
         assert_eq!(u32_at(&settings, 0xF4).unwrap(), 2);
+    }
+
+    #[test]
+    fn aa1_grayscale_pixels_use_grayscale_rle() {
+        let mut job = demo_job();
+        job.layers[0].image.pixels.raw_mut()[5] = 200;
+        let material = EncryptionMaterial::uvtools_compatible();
+        let bytes = write(&job, &material).unwrap();
+        let decoded = read(&bytes, &material).unwrap();
+        assert_eq!(decoded.layers[0].image.pixels[5], 201);
     }
 
     #[test]

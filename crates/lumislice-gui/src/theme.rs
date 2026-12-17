@@ -1,20 +1,17 @@
 use eframe::egui::{self, Color32, FontFamily, FontId, Response, Stroke, TextStyle, Vec2};
 
-pub const BACKGROUND: Color32 = Color32::from_rgb(0x1A, 0x0F, 0x22);
-pub const PURPLE_LIGHT: Color32 = Color32::from_rgb(0x8A, 0x52, 0xB0);
-pub const PURPLE_DARK: Color32 = Color32::from_rgb(0x53, 0x29, 0x6E);
-pub const PANEL_ALT: Color32 = Color32::from_rgb(0x3E, 0x1B, 0x4F);
-pub const PANEL: Color32 = Color32::from_rgb(0x2A, 0x12, 0x33);
-pub const FIELD: Color32 = Color32::from_rgb(0x12, 0x0A, 0x18);
-pub const BORDER: Color32 = Color32::from_rgb(0x53, 0x35, 0x60);
-pub const GOLD: Color32 = Color32::from_rgb(0xF2, 0xB2, 0x33);
-#[cfg(test)]
-pub const GOLD_DARK: Color32 = Color32::from_rgb(0xD9, 0x92, 0x1C);
-pub const PRIMARY_FILL: Color32 = Color32::from_rgb(0x6E, 0x3A, 0x93);
-pub const TEXT: Color32 = Color32::from_rgb(0xF1, 0xEA, 0xDC);
-pub const MUTED: Color32 = Color32::from_rgb(0xC9, 0xB9, 0xD0);
-pub const DISABLED_TEXT: Color32 = Color32::from_rgb(0xB9, 0xA9, 0xC4);
-pub const VIEWPORT: Color32 = BACKGROUND;
+pub const BACKGROUND: Color32 = Color32::from_rgb(0x0E, 0x0E, 0x10);
+pub const ACCENT: Color32 = Color32::from_rgb(0xD9, 0xA4, 0x41);
+pub const ACCENT_DARK: Color32 = Color32::from_rgb(0x3A, 0x2D, 0x17);
+pub const PANEL_ALT: Color32 = Color32::from_rgb(0x22, 0x22, 0x26);
+pub const PANEL: Color32 = Color32::from_rgb(0x14, 0x14, 0x16);
+pub const FIELD: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1D);
+pub const BORDER: Color32 = Color32::from_rgb(0x26, 0x26, 0x2A);
+pub const PRIMARY_FILL: Color32 = ACCENT_DARK;
+pub const TEXT: Color32 = Color32::from_rgb(0xD6, 0xD6, 0xD9);
+pub const MUTED: Color32 = Color32::from_rgb(0x8E, 0x8E, 0x93);
+pub const DISABLED_TEXT: Color32 = MUTED;
+pub const VIEWPORT: Color32 = Color32::from_rgb(0x0B, 0x0B, 0x0D);
 
 pub fn apply(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
@@ -24,33 +21,33 @@ pub fn apply(ctx: &egui::Context) {
     visuals.extreme_bg_color = FIELD;
     visuals.text_edit_bg_color = Some(FIELD);
     visuals.faint_bg_color = FIELD;
-    visuals.code.bg_color = PURPLE_DARK;
+    visuals.code.bg_color = ACCENT_DARK;
     visuals.override_text_color = None;
     visuals.weak_text_color = Some(MUTED);
     visuals.disabled_alpha = 1.0;
-    visuals.hyperlink_color = PURPLE_LIGHT;
-    visuals.selection.bg_fill = PURPLE_DARK;
-    visuals.selection.stroke = Stroke::new(1.0, TEXT);
-    visuals.widgets.noninteractive.bg_fill = PANEL;
-    visuals.widgets.noninteractive.weak_bg_fill = PANEL;
+    visuals.hyperlink_color = ACCENT;
+    visuals.selection.bg_fill = ACCENT_DARK;
+    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+    visuals.widgets.noninteractive.bg_fill = FIELD;
+    visuals.widgets.noninteractive.weak_bg_fill = FIELD;
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.widgets.inactive.bg_fill = PANEL;
-    visuals.widgets.inactive.weak_bg_fill = PANEL;
+    visuals.widgets.inactive.bg_fill = FIELD;
+    visuals.widgets.inactive.weak_bg_fill = FIELD;
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
     visuals.widgets.hovered.bg_fill = PANEL_ALT;
     visuals.widgets.hovered.weak_bg_fill = PANEL_ALT;
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, PURPLE_LIGHT);
-    visuals.widgets.active.bg_fill = PURPLE_DARK;
-    visuals.widgets.active.weak_bg_fill = PURPLE_DARK;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, BORDER);
+    visuals.widgets.active.bg_fill = PANEL_ALT;
+    visuals.widgets.active.weak_bg_fill = PANEL_ALT;
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, TEXT);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, PURPLE_LIGHT);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, BORDER);
     visuals.widgets.open.bg_fill = PANEL_ALT;
     visuals.widgets.open.weak_bg_fill = PANEL_ALT;
     visuals.widgets.open.fg_stroke = Stroke::new(1.0, TEXT);
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, PURPLE_LIGHT);
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, BORDER);
     visuals.window_stroke = Stroke::new(1.0, BORDER);
 
     ctx.set_theme(egui::Theme::Dark);
@@ -154,23 +151,18 @@ fn apply_primary_button_style(visuals: &mut egui::Visuals) {
         &mut visuals.widgets.active,
         &mut visuals.widgets.open,
     ] {
-        set_state(state, PRIMARY_FILL, TEXT, GOLD);
+        set_state(state, PRIMARY_FILL, TEXT, ACCENT);
     }
 }
 
 fn apply_selected_button_style(visuals: &mut egui::Visuals) {
-    set_state(
-        &mut visuals.widgets.inactive,
-        PURPLE_DARK,
-        TEXT,
-        PURPLE_LIGHT,
-    );
+    set_state(&mut visuals.widgets.inactive, ACCENT_DARK, TEXT, ACCENT);
 }
 
 fn apply_disabled_button_style(visuals: &mut egui::Visuals) {
     visuals.disabled_alpha = 1.0;
-    visuals.widgets.noninteractive.bg_fill = PANEL;
-    visuals.widgets.noninteractive.weak_bg_fill = PANEL;
+    visuals.widgets.noninteractive.bg_fill = FIELD;
+    visuals.widgets.noninteractive.weak_bg_fill = FIELD;
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, DISABLED_TEXT);
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
 }
@@ -228,14 +220,30 @@ mod tests {
     }
 
     #[test]
+    fn dark_charcoal_uses_the_owner_retuned_palette() {
+        assert_eq!(BACKGROUND, Color32::from_rgb(0x0E, 0x0E, 0x10));
+        assert_eq!(PANEL, Color32::from_rgb(0x14, 0x14, 0x16));
+        assert_eq!(FIELD, Color32::from_rgb(0x1A, 0x1A, 0x1D));
+        assert_eq!(PANEL_ALT, Color32::from_rgb(0x22, 0x22, 0x26));
+        assert_eq!(BORDER, Color32::from_rgb(0x26, 0x26, 0x2A));
+        assert_eq!(VIEWPORT, Color32::from_rgb(0x0B, 0x0B, 0x0D));
+        assert_eq!(TEXT, Color32::from_rgb(0xD6, 0xD6, 0xD9));
+        assert_eq!(MUTED, Color32::from_rgb(0x8E, 0x8E, 0x93));
+        assert_eq!(ACCENT, Color32::from_rgb(0xD9, 0xA4, 0x41));
+        assert!(luminance(BACKGROUND) < 0.08);
+        assert!(luminance(PANEL) < 0.08);
+        assert!(luminance(VIEWPORT) < 0.08);
+    }
+
+    #[test]
     fn key_color_pairs_meet_wcag_contrast_targets() {
-        for background in [FIELD, PANEL, PANEL_ALT, BORDER, PURPLE_DARK, PRIMARY_FILL] {
-            assert_light_readable_text("ivory text", TEXT, background, 4.5);
+        for background in [FIELD, PANEL, PANEL_ALT, BORDER, ACCENT_DARK, PRIMARY_FILL] {
+            assert_light_readable_text("primary text", TEXT, background, 4.5);
         }
         assert!(contrast(DISABLED_TEXT, PANEL) >= 4.5);
         assert!(
-            contrast(TEXT, GOLD_DARK) < 4.5,
-            "the primary fallback is only needed while amber lacks contrast"
+            contrast(TEXT, ACCENT) < 4.5,
+            "light text must not be placed directly on the amber accent"
         );
     }
 
@@ -260,13 +268,8 @@ mod tests {
             visuals.widgets.noninteractive.bg_fill,
             4.5,
         );
-        assert_eq!(visuals.selection.stroke.color, TEXT);
-        assert_light_readable_text(
-            "selected chip",
-            visuals.selection.stroke.color,
-            visuals.selection.bg_fill,
-            4.5,
-        );
+        assert_eq!(visuals.selection.stroke.color, ACCENT);
+        assert!(contrast(visuals.selection.stroke.color, visuals.selection.bg_fill) >= 4.5);
 
         let mut primary = visuals.clone();
         apply_primary_button_style(&mut primary);
@@ -278,7 +281,7 @@ mod tests {
         ] {
             assert_eq!(state.fg_stroke.color, TEXT, "{name} text");
             assert_eq!(state.bg_fill, PRIMARY_FILL, "{name} fill");
-            assert_eq!(state.bg_stroke.color, GOLD, "{name} border");
+            assert_eq!(state.bg_stroke.color, ACCENT, "{name} border");
             assert_light_readable_text(name, state.fg_stroke.color, state.bg_fill, 4.5);
         }
 

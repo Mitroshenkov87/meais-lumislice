@@ -14,16 +14,16 @@ Each file is a ZIP archive containing:
 
 The codec quantizes each pixel to its high nibble. Runs from 1 to 15 pixels use one byte for intermediate gray values. Black and white runs use a four-bit color code and a 12-bit length, split at 4095 pixels. Encoding and decoding tests cover long runs, mixed gray values, truncated streams and full archive round trips.
 
-## Binary variants not currently written
+## Binary variants
 
-The shared binary `ANYCUBIC` container is not implemented. The CLI returns an explicit error for these suffixes rather than selecting a different output format:
+`lumislice-fileformats::anycubic_binary` writes and reads the shared binary `ANYCUBIC` container in versions 1 and 515–518. Central `OutputFormat` parsing and native dispatch support:
 
 - `pws`, `pw0`, `pwx`, `dlp`, `dl2p`, `pwmx`, `pmx2`, `pwmb`, `px6s`, `pwmo`.
 - `pwms`, `pwma`, `pmsq`, `pwc`.
 - `pm3`, `pm3m`, `pm3r`, `pm3n`, `pm4n`.
 - `pm5`, `pm5s`, `m5sp`.
 
-The `pw0Img` layer-entry name used inside the archive does not make the older `.pw0` binary file an archive. These container variants require separate headers, section tables and layer definitions.
+PWS uses the PWS run codec; the other binary variants use PW0 nibble RLE with the generation-appropriate headers, section tables, machine metadata, previews, and layer definitions. The declared `pws` alternate for the original Anycubic Photon resolves to this binary writer. The `pw0Img` layer-entry name inside an Anycubic ZIP archive does not make the older `.pw0` binary file an archive.
 
 ## Validation
 

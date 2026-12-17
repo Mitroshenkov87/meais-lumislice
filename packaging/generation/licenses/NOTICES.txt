@@ -1,0 +1,29 @@
+Lumislice native generation third-party notices
+
+Lux3D 0.3.0, FerrisMind/Lux3D, commit e0991344b2ad7e31cca1e79bfb47d76b1a9ce8bb.
+Copyright 2026 FerrisMind. Licensed under Apache-2.0. Lumislice integration
+changes, when present in the generated binary's build provenance, are modified
+files and carry notices in their source. See APACHE-2.0.txt.
+
+Candle, FerrisMind/candle, commit be7d97eedce095de25ec9f9968bc66648ed41887.
+Licensed under MIT OR Apache-2.0. See Candle-MIT.txt and APACHE-2.0.txt.
+
+dirs-sys 0.5.0, dirs-dev/dirs-sys-rs, crates.io SHA-256
+e01a3366d27ee9890022452ee61b2b63a67e6f13f58900b651ff5665f0bb1fab.
+Copyright (c) 2018-2019 dirs-rs contributors. Licensed under MIT OR Apache-2.0.
+See dirs-sys-MIT.txt and APACHE-2.0.txt. The vendored source removes option-ext
+and uses standard Option equality for its sole contains helper call. No MPL-2.0
+source is included.
+
+stable-diffusion.cpp, commit bb5af6a8ae0eb55b76586a1b0874e11dfdd701b3.
+Copyright (c) 2023 leejet. Licensed under MIT. See stable-diffusion.cpp-MIT.txt.
+
+TripoSG-1.5B-Q8_0.gguf: MIT; see TripoSG-MIT.md.
+BiRefNet model.safetensors: MIT; see BiRefNet-MIT.txt.
+Z-Image-Turbo Q4_K GGUF: Apache-2.0; see APACHE-2.0.txt.
+Qwen3-4B-Instruct-2507 Q4_K_M GGUF: Apache-2.0; see APACHE-2.0.txt.
+Z-Image VAE ae.safetensors: Apache-2.0; see APACHE-2.0.txt.
+
+Exact model revisions, URLs, byte sizes and hashes are recorded in
+manifests/models.json. CUDA runtime packs are optional MDL downloads and are
+not part of the ordinary Vulkan application packages.

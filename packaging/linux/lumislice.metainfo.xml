@@ -3,7 +3,7 @@
   <id>io.github.mitroshenkov87.lumislice</id>
   <metadata_license>MIT</metadata_license>
   <project_license>MIT OR Apache-2.0</project_license>
-  <name>Lumislice</name>
+  <name>MEAIS Lumislice</name>
   <summary>Resin 3D printer slicer</summary>
   <summary xml:lang="ru">Слайсер для фотополимерных 3D-принтеров</summary>
   <developer id="io.github.mitroshenkov87">
@@ -21,8 +21,8 @@
   </description>
   <launchable type="desktop-id">lumislice.desktop</launchable>
   <icon type="stock">lumislice</icon>
-  <url type="homepage">https://github.com/Mitroshenkov87/lumislice</url>
-  <url type="bugtracker">https://github.com/Mitroshenkov87/lumislice/issues</url>
+  <url type="homepage">https://github.com/Mitroshenkov87/meais-lumislice</url>
+  <url type="bugtracker">https://github.com/Mitroshenkov87/meais-lumislice/issues</url>
   <categories>
     <category>Graphics</category>
     <category>3DGraphics</category>
@@ -35,6 +35,7 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="10.12.0" date="2026-12-17"/>
     <release version="10.11.0" date="2026-12-10"/>
   </releases>
 </component>

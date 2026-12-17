@@ -81,8 +81,8 @@
     selectTab(OS === 'linux' ? 'linux' : 'windows');
   }
 
-  /* ---------- Latest release: real download links ---------- */
-  var API = 'https://api.github.com/repos/Mitroshenkov87/lumislice/releases/latest';
+  /* ---------- Optional live links on localized release listings ---------- */
+  var API = 'https://api.github.com/repos/Mitroshenkov87/meais-lumislice/releases/latest';
   var CACHE_KEY = 'lumislice-release-v1';
   var CACHE_MS = 15 * 60 * 1000;
   var PATTERNS = {
@@ -165,7 +165,7 @@
       .catch(function () { /* keep the releases/latest fallback links */ });
   }
 
-  loadRelease();
+  if ($all('[data-asset]').length) loadRelease();
 
   /* ---------- Copy buttons on code blocks ---------- */
   if (navigator.clipboard && window.isSecureContext) {

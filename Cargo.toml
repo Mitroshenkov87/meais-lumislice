@@ -2,19 +2,24 @@
 resolver = "2"
 members = [
     "crates/lumislice-cli",
+    "crates/lumislice-control",
     "crates/lumislice-core",
     "crates/lumislice-fileformats",
     "crates/lumislice-gui",
+    "crates/lumislice-gen",
+    "crates/lumislice-gen-protocol",
+    "crates/lumislice-mdl",
     "crates/lumislice-mesh-ops",
     "crates/lumislice-slice",
     "crates/lumislice-supports",
+    "crates/lumislice-workflow",
 ]
 
 [workspace.package]
-version = "10.11.0"
+version = "10.12.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/Mitroshenkov87/lumislice"
+repository = "https://github.com/Mitroshenkov87/meais-lumislice"
 authors = ["Lumislice contributors"]
 
 [workspace.dependencies]
@@ -29,6 +34,8 @@ eframe = { version = "0.38", default-features = false, features = ["default_font
 egui-wgpu = { version = "0.38", default-features = false }
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
 bytemuck = { version = "1", features = ["derive"] }
+pollster = "1"
+base64 = "0.22"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 stl_io = "0.11"
 tobj = { version = "4", default-features = false }
@@ -37,6 +44,14 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
 zip = { version = "9.9", default-features = false }
 png = "0.18"
+rayon = "1.12"
+epaint_default_fonts = "0.38"
+skrifa = "0.22.3"
+resvg = { version = "0.51", default-features = false }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Pipes", "Win32_System_Threading"] }
+
+[patch.crates-io]
+dirs-sys = { path = "vendor/dirs-sys" }
 
 [workspace.lints.clippy]
 chunks_exact_to_as_chunks = "allow"
@@ -45,3 +60,17 @@ manual_is_multiple_of = "allow"
 manual_repeat_n = "allow"
 needless_range_loop = "allow"
 unnecessary_map_or = "allow"
+
+# Smaller debug builds: keep line tables for backtraces, drop full variable debug info.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+debug = false

@@ -2,11 +2,22 @@
 
 pub mod estimate;
 pub mod material;
+pub mod output_capability;
 pub mod printer;
 
 pub use estimate::PrintEstimate;
 pub use material::{ResinDatabase, ResinProfile};
+pub use output_capability::{OutputFormatCapability, OutputFormatCatalog};
 pub use printer::{MachineProfile, Printer, PrinterDatabase, PrinterDefaults};
+
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LatticePattern {
+    #[default]
+    ThreeAxis,
+    Bcc,
+    Fcc,
+}
 
 /// A monochrome (8-bit grayscale) layer bitmap. `0` = cured off, `255` = full cure.
 #[derive(Clone, Debug)]
@@ -69,13 +80,57 @@ impl LayerImage {
 }
 
 /// Per-layer exposure and motion parameters.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayerParams {
     pub exposure_s: f32,
     pub lift_height_mm: f32,
     pub lift_speed_mm_min: f32,
     pub retract_speed_mm_min: f32,
     pub light_off_delay_s: f32,
+    pub rest_before_lift_s: f32,
+    pub rest_after_lift_s: f32,
+    pub lift_height_2_mm: f32,
+    pub lift_speed_2_mm_min: f32,
+    pub retract_height_2_mm: f32,
+    pub retract_speed_2_mm_min: f32,
+    pub light_pwm: u16,
+}
+
+impl Default for LayerParams {
+    fn default() -> Self {
+        Self {
+            exposure_s: 2.5,
+            lift_height_mm: 6.0,
+            lift_speed_mm_min: 60.0,
+            retract_speed_mm_min: 150.0,
+            light_off_delay_s: 0.5,
+            rest_before_lift_s: 0.0,
+            rest_after_lift_s: 0.0,
+            lift_height_2_mm: 0.0,
+            lift_speed_2_mm_min: 0.0,
+            retract_height_2_mm: 0.0,
+            retract_speed_2_mm_min: 0.0,
+            light_pwm: 255,
+        }
+    }
+}
+
+impl LayerParams {
+    pub fn has_extended_motion(&self) -> bool {
+        self.rest_before_lift_s != 0.0
+            || self.rest_after_lift_s != 0.0
+            || self.lift_height_2_mm != 0.0
+            || self.lift_speed_2_mm_min != 0.0
+            || self.retract_height_2_mm != 0.0
+            || self.retract_speed_2_mm_min != 0.0
+            || self.light_pwm != 255
+    }
+}
+
+impl Layer {
+    pub fn height_mm(&self, previous_z_mm: f32) -> f32 {
+        (self.z_mm - previous_z_mm).max(0.0)
+    }
 }
 
 /// The whole job handed to a file writer: machine geometry, global params, layers.

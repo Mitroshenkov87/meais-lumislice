@@ -2,11 +2,13 @@
 # Build a Lumislice AppImage.
 #
 # Usage: make-appimage.sh <version> <gui-binary> <cli-binary> <outdir>
-#   version     release version or tag, e.g. v10.11.0
+#   version     release version or tag, e.g. v10.12.0
 #   gui-binary  built lumislice-gui executable (becomes usr/bin/lumislice)
 #   cli-binary  built lumislice CLI executable (becomes usr/bin/lumislice-cli)
 #   outdir      directory that receives lumislice-<version>-linux-x86_64.AppImage
 #
+# LUMISLICE_GENERATION_DIR must name a Linux generation/stage.py directory.
+# LUMISLICE_APPIMAGETOOL can select a local appimagetool without a download.
 # appimagetool is taken from PATH, or downloaded from the official AppImage
 # release page. It is run with --appimage-extract-and-run so FUSE is not needed.
 #
@@ -23,6 +25,7 @@ version="$1"
 gui_binary="$2"
 cli_binary="$3"
 outdir="$4"
+generation_dir="${LUMISLICE_GENERATION_DIR:-}"
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_dir="$(cd "${script_dir}/../.." && pwd)"
@@ -34,10 +37,14 @@ for file in "$gui_binary" "$cli_binary"; do
         exit 1
     fi
 done
+if [[ ! -f "${generation_dir}/build-manifest.json" || ! -f "${generation_dir}/lumislice-gen-vulkan" || ! -f "${generation_dir}/sd-cli" ]]; then
+    echo "error: set LUMISLICE_GENERATION_DIR to a complete Linux generation/stage.py directory" >&2
+    exit 1
+fi
 
 mkdir -p "$outdir"
 outdir="$(cd "$outdir" && pwd)"
-work="$(mktemp -d)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/lumislice-appimage.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 appdir="${work}/Lumislice.AppDir"
 
@@ -46,7 +53,8 @@ install -d "${appdir}/usr/bin" \
     "${appdir}/usr/share/metainfo" \
     "${appdir}/usr/share/mime/packages" \
     "${appdir}/usr/share/lumislice/samples" \
-    "${appdir}/usr/share/doc/lumislice"
+    "${appdir}/usr/share/doc/lumislice" \
+    "${appdir}/usr/lib/lumislice"
 
 install -m 0755 "$gui_binary" "${appdir}/usr/bin/lumislice"
 install -m 0755 "$cli_binary" "${appdir}/usr/bin/lumislice-cli"
@@ -71,6 +79,7 @@ install -m 0644 "${repo_dir}/assets/cube.stl" "${repo_dir}/assets/overhang.stl" 
     "${appdir}/usr/share/lumislice/samples/"
 install -m 0644 "${repo_dir}/LICENSE-MIT" "${repo_dir}/LICENSE-APACHE" \
     "${appdir}/usr/share/doc/lumislice/"
+cp -R "$generation_dir" "${appdir}/usr/lib/lumislice/generation"
 
 cat >"${appdir}/AppRun" <<'EOF'
 #!/bin/sh
@@ -85,7 +94,9 @@ EOF
 chmod 0755 "${appdir}/AppRun"
 
 appimagetool_args=()
-if command -v appimagetool >/dev/null; then
+if [[ -n "${LUMISLICE_APPIMAGETOOL:-}" ]]; then
+    appimagetool="$LUMISLICE_APPIMAGETOOL"
+elif command -v appimagetool >/dev/null; then
     appimagetool="$(command -v appimagetool)"
     # An appimagetool AppImage on PATH honours this instead of the CLI flag.
     export APPIMAGE_EXTRACT_AND_RUN=1

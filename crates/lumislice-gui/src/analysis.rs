@@ -5,12 +5,41 @@ use std::collections::{BTreeMap, HashMap};
 
 pub type HighlightMap = BTreeMap<ModelId, Vec<FaceHighlight>>;
 
+#[derive(Clone, Debug)]
+pub struct ThicknessHeatMap {
+    pub model_id: ModelId,
+    pub threshold_mm: f32,
+    pub maximum_mm: f32,
+    pub face_thickness_mm: Vec<Option<[f32; 3]>>,
+}
+
+impl ThicknessHeatMap {
+    pub fn new(
+        model_id: ModelId,
+        report: &lumislice_mesh_ops::ThicknessReport,
+        threshold_mm: f32,
+    ) -> Self {
+        let maximum_mm = report
+            .p95_mm
+            .unwrap_or(threshold_mm * 2.0)
+            .max(threshold_mm * 2.0)
+            .max(threshold_mm + 0.001);
+        Self {
+            model_id,
+            threshold_mm,
+            maximum_mm,
+            face_thickness_mm: report.face_thickness_mm.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FaceHighlight {
     #[default]
     None,
     Overhang,
     Island,
+    Suction,
 }
 
 pub fn highlight_faces(
@@ -40,6 +69,21 @@ pub fn highlight_faces(
                     &mut visited,
                     &mut highlights,
                 );
+            }
+        }
+    }
+    let cavities = lumislice_mesh_ops::analyze_suction(mesh).sealed_cavities;
+    if !cavities.is_empty() {
+        for highlight in &mut highlights {
+            if *highlight == FaceHighlight::None {
+                *highlight = FaceHighlight::Suction;
+            }
+        }
+    }
+    for cavity in cavities {
+        for index in cavity.triangle_indices {
+            if let Some(highlight) = highlights.get_mut(index) {
+                *highlight = FaceHighlight::Suction;
             }
         }
     }
@@ -170,6 +214,18 @@ mod tests {
         assert!(highlights[12..]
             .iter()
             .all(|highlight| *highlight == FaceHighlight::Island));
+    }
+
+    #[test]
+    fn sealed_cavity_is_marked_for_suction_analysis() {
+        let shell = lumislice_mesh_ops::hollow(&cube(10.0, 0.0), 2.0).unwrap();
+        let highlights = highlight_faces(&shell, 45.0, 0.05);
+        assert!(highlights
+            .iter()
+            .any(|highlight| *highlight == FaceHighlight::Suction));
+        assert!(highlight_faces(&cube(10.0, 0.0), 45.0, 0.05)
+            .iter()
+            .all(|highlight| *highlight != FaceHighlight::Suction));
     }
 
     #[test]

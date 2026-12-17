@@ -366,15 +366,15 @@ fn write_layer_data_ex<W: Write>(
     let params = &layer.params;
     w.write_f32::<LittleEndian>(params.lift_height_mm)?;
     w.write_f32::<LittleEndian>(params.lift_speed_mm_min)?;
-    w.write_f32::<LittleEndian>(0.0)?; // lift height 2
-    w.write_f32::<LittleEndian>(0.0)?; // lift speed 2
+    w.write_f32::<LittleEndian>(params.lift_height_2_mm)?;
+    w.write_f32::<LittleEndian>(params.lift_speed_2_mm_min)?;
     w.write_f32::<LittleEndian>(params.retract_speed_mm_min)?;
-    w.write_f32::<LittleEndian>(0.0)?; // retract height 2
-    w.write_f32::<LittleEndian>(0.0)?; // retract speed 2
-    w.write_f32::<LittleEndian>(0.0)?; // rest before lift
-    w.write_f32::<LittleEndian>(0.0)?; // rest after lift
+    w.write_f32::<LittleEndian>(params.retract_height_2_mm)?;
+    w.write_f32::<LittleEndian>(params.retract_speed_2_mm_min)?;
+    w.write_f32::<LittleEndian>(params.rest_before_lift_s)?;
+    w.write_f32::<LittleEndian>(params.rest_after_lift_s)?;
     w.write_f32::<LittleEndian>(params.light_off_delay_s)?; // rest after retract
-    w.write_f32::<LittleEndian>(255.0)?; // light PWM
+    w.write_f32::<LittleEndian>(f32::from(params.light_pwm))?;
     Ok(())
 }
 
@@ -427,6 +427,14 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
     let n = u32::try_from(job.layers.len())
         .map_err(|_| Error::Invalid("layer count exceeds u32::MAX".into()))?;
 
+    let grayscale = job.anti_alias_level > 1
+        || job.layers.iter().any(|layer| {
+            layer
+                .image
+                .pixels
+                .runs()
+                .any(|(pixel, _)| pixel != 0 && pixel != 255)
+        });
     // Validate and encode all layers first so we know exact sizes.
     let mut encoded: Vec<Vec<u8>> = Vec::with_capacity(job.layers.len());
     for (i, layer) in job.layers.iter().enumerate() {
@@ -437,10 +445,10 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
                 i, layer.image.width, layer.image.height, px_w, px_h
             )));
         }
-        encoded.push(if job.anti_alias_level == 1 {
-            encode_rle(&layer.image.pixels.to_vec())
-        } else {
+        encoded.push(if grayscale {
             encode_rle_grayscale(&layer.image.pixels.to_vec())
+        } else {
+            encode_rle(&layer.image.pixels.to_vec())
         });
     }
 
@@ -529,8 +537,8 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
     buf.write_u32::<LittleEndian>(print_params_off)?; // 0x54
     buf.write_u32::<LittleEndian>(PRINT_PARAMS_LEN)?; // 0x58
     buf.write_u32::<LittleEndian>(1)?; // 0x5C image group count (CTB = 1)
-    buf.write_u16::<LittleEndian>(255)?; // 0x60 light PWM
-    buf.write_u16::<LittleEndian>(255)?; // 0x62 bottom light PWM
+    buf.write_u16::<LittleEndian>(job.normal.light_pwm)?; // 0x60 light PWM
+    buf.write_u16::<LittleEndian>(job.bottom.light_pwm)?; // 0x62 bottom light PWM
     buf.write_u32::<LittleEndian>(0)?; // 0x64 encryption key (0 = unencrypted)
     buf.write_u32::<LittleEndian>(slicer_info_off)?; // 0x68
     buf.write_u32::<LittleEndian>(SLICER_INFO_LEN)?; // 0x6C
@@ -559,20 +567,16 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
 
     // 4. SlicerInfo block (0x4C packed bytes).
     debug_assert_eq!(buf.len() as u32, slicer_info_off);
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x00 bottom lift height 2
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x04 bottom lift speed 2
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x08 lift height 2
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x0C lift speed 2
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x10 retract height 2
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x14 retract speed 2
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x18 rest time after lift
+    buf.write_f32::<LittleEndian>(job.bottom.lift_height_2_mm)?; // 0x00 bottom lift height 2
+    buf.write_f32::<LittleEndian>(job.bottom.lift_speed_2_mm_min)?; // 0x04 bottom lift speed 2
+    buf.write_f32::<LittleEndian>(job.normal.lift_height_2_mm)?; // 0x08 lift height 2
+    buf.write_f32::<LittleEndian>(job.normal.lift_speed_2_mm_min)?; // 0x0C lift speed 2
+    buf.write_f32::<LittleEndian>(job.normal.retract_height_2_mm)?; // 0x10 retract height 2
+    buf.write_f32::<LittleEndian>(job.normal.retract_speed_2_mm_min)?; // 0x14 retract speed 2
+    buf.write_f32::<LittleEndian>(job.normal.rest_after_lift_s)?; // 0x18 rest time after lift
     buf.write_u32::<LittleEndian>(machine_name_off)?; // 0x1C
     buf.write_u32::<LittleEndian>(machine_name_size)?; // 0x20
-    buf.write_u8(if job.anti_alias_level == 1 {
-        0x07
-    } else {
-        0x0F
-    })?; // 0x24
+    buf.write_u8(if grayscale { 0x0F } else { 0x07 })?; // 0x24
     buf.write_u16::<LittleEndian>(0)?; // 0x25 padding
     buf.write_u8(0x40)?; // 0x27 per-layer settings, v4
     buf.write_u32::<LittleEndian>(job.modified_timestamp_minutes)?; // 0x28
@@ -593,15 +597,15 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
     // 6. PrintParametersV4 (21 fields plus 380 reserved bytes).
     debug_assert_eq!(buf.len() as u32, print_params_v4_off);
     buf.write_f32::<LittleEndian>(job.bottom.retract_speed_mm_min)?; // 0x00
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x04 bottom retract speed 2
+    buf.write_f32::<LittleEndian>(job.bottom.retract_speed_2_mm_min)?; // 0x04 bottom retract speed 2
     buf.write_u32::<LittleEndian>(0)?; // 0x08 padding
     buf.write_f32::<LittleEndian>(4.0)?; // 0x0C observed constant 4
     buf.write_u32::<LittleEndian>(0)?; // 0x10 padding
     buf.write_f32::<LittleEndian>(4.0)?; // 0x14 observed constant 4
     buf.write_f32::<LittleEndian>(job.normal.light_off_delay_s)?; // 0x18 rest time after retract
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x1C rest time after lift
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x20 rest time before lift
-    buf.write_f32::<LittleEndian>(0.0)?; // 0x24 bottom retract height 2
+    buf.write_f32::<LittleEndian>(job.normal.rest_after_lift_s)?; // 0x1C rest time after lift
+    buf.write_f32::<LittleEndian>(job.normal.rest_before_lift_s)?; // 0x20 rest time before lift
+    buf.write_f32::<LittleEndian>(job.bottom.retract_height_2_mm)?; // 0x24 bottom retract height 2
     buf.write_f32::<LittleEndian>(0.0)?; // 0x28 unknown
     buf.write_u32::<LittleEndian>(0)?; // 0x2C unknown
     buf.write_u32::<LittleEndian>(3)?; // 0x30 unknown 3 (inferred from observed output)
@@ -644,6 +648,197 @@ pub fn write(job: &PrintJob) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
+pub fn read(data: &[u8]) -> Result<PrintJob> {
+    let magic = read_u32(data, 0)?;
+    if !matches!(magic, MAGIC_CTB | MAGIC_CTB_V4) {
+        return Err(Error::Invalid("not an unencrypted CTB container".into()));
+    }
+    let version = read_u32(data, 4)?;
+    if version != VERSION {
+        return Err(Error::UnsupportedVersion(version));
+    }
+    let resolution = (read_u32(data, 0x34)?, read_u32(data, 0x38)?);
+    let expected_pixels = resolution
+        .0
+        .checked_mul(resolution.1)
+        .and_then(|count| usize::try_from(count).ok())
+        .filter(|count| *count > 0)
+        .ok_or_else(|| Error::Invalid("invalid CTB resolution".into()))?;
+    let layer_count = read_u32(data, 0x44)? as usize;
+    let table_offset = read_u32(data, 0x40)? as usize;
+    read_bytes(
+        data,
+        table_offset,
+        layer_count
+            .checked_mul(LAYER_DEF_LEN as usize)
+            .ok_or_else(|| Error::Invalid("CTB layer table overflow".into()))?,
+        "CTB layer table",
+    )?;
+    let print_params = read_u32(data, 0x54)? as usize;
+    let slicer_info = read_u32(data, 0x68)? as usize;
+    read_bytes(
+        data,
+        print_params,
+        PRINT_PARAMS_LEN as usize,
+        "CTB print parameters",
+    )?;
+    read_bytes(
+        data,
+        slicer_info,
+        SLICER_INFO_LEN as usize,
+        "CTB slicer info",
+    )?;
+    let print_params_v4 = read_u32(data, slicer_info + 0x40)? as usize;
+    read_bytes(
+        data,
+        print_params_v4,
+        PRINT_PARAMS_V4_LEN as usize,
+        "CTB v4 print parameters",
+    )?;
+    let normal = LayerParams {
+        exposure_s: read_f32(data, 0x24)?,
+        lift_height_mm: read_f32(data, print_params + 0x08)?,
+        lift_speed_mm_min: read_f32(data, print_params + 0x0C)?,
+        retract_speed_mm_min: read_f32(data, print_params + 0x10)?,
+        light_off_delay_s: read_f32(data, slicer_info + 0x34)?,
+        rest_before_lift_s: read_f32(data, print_params_v4 + 0x20)?,
+        rest_after_lift_s: read_f32(data, slicer_info + 0x18)?,
+        lift_height_2_mm: read_f32(data, slicer_info + 0x08)?,
+        lift_speed_2_mm_min: read_f32(data, slicer_info + 0x0C)?,
+        retract_height_2_mm: read_f32(data, slicer_info + 0x10)?,
+        retract_speed_2_mm_min: read_f32(data, slicer_info + 0x14)?,
+        light_pwm: read_u16(data, 0x60)?,
+    };
+    let bottom = LayerParams {
+        exposure_s: read_f32(data, 0x28)?,
+        lift_height_mm: read_f32(data, print_params)?,
+        lift_speed_mm_min: read_f32(data, print_params + 0x04)?,
+        retract_speed_mm_min: read_f32(data, print_params_v4)?,
+        lift_height_2_mm: read_f32(data, slicer_info)?,
+        lift_speed_2_mm_min: read_f32(data, slicer_info + 0x04)?,
+        retract_height_2_mm: read_f32(data, print_params_v4 + 0x24)?,
+        retract_speed_2_mm_min: read_f32(data, print_params_v4 + 0x04)?,
+        light_pwm: read_u16(data, 0x62)?,
+        ..normal
+    };
+    let name_offset = read_u32(data, slicer_info + 0x1C)? as usize;
+    let name_len = read_u32(data, slicer_info + 0x20)? as usize;
+    let machine_name = if name_len == 0 {
+        "Imported CTB".into()
+    } else {
+        std::str::from_utf8(read_bytes(data, name_offset, name_len, "CTB machine name")?)
+            .map_err(|_| Error::Invalid("CTB machine name is not UTF-8".into()))?
+            .to_owned()
+    };
+    let anti_alias_level = read_u32(data, slicer_info + 0x2C)?;
+    if !(1..=16).contains(&anti_alias_level) {
+        return Err(Error::Invalid(
+            "CTB anti-alias level is outside 1..=16".into(),
+        ));
+    }
+    let mut layers = Vec::with_capacity(layer_count);
+    for index in 0..layer_count {
+        let table_record = table_offset + index * LAYER_DEF_LEN as usize;
+        let data_offset = read_u32(data, table_record + 12)? as usize;
+        let data_len = read_u32(data, table_record + 16)? as usize;
+        let record_offset = data_offset
+            .checked_sub(LAYER_DATA_EX_LEN as usize)
+            .ok_or_else(|| {
+                Error::Invalid(format!("CTB layer {index} has no extended definition"))
+            })?;
+        let record = read_bytes(
+            data,
+            record_offset,
+            LAYER_DATA_EX_LEN as usize,
+            "CTB extended layer definition",
+        )?;
+        if read_u32(record, 24)? != LAYER_DATA_EX_LEN {
+            return Err(Error::Invalid(format!(
+                "CTB layer {index} extended definition has an unexpected size"
+            )));
+        }
+        let pixels = decode_rle(
+            read_bytes(data, data_offset, data_len, "CTB layer RLE")?,
+            expected_pixels,
+        )?;
+        layers.push(lumislice_core::Layer {
+            image: lumislice_core::LayerImage {
+                width: resolution.0,
+                height: resolution.1,
+                pixels: pixels.into(),
+            },
+            z_mm: read_f32(record, 0)?,
+            params: LayerParams {
+                exposure_s: read_f32(record, 4)?,
+                lift_height_mm: read_f32(record, 40)?,
+                lift_speed_mm_min: read_f32(record, 44)?,
+                retract_speed_mm_min: read_f32(record, 56)?,
+                light_off_delay_s: read_f32(record, 76)?,
+                rest_before_lift_s: read_f32(record, 68)?,
+                rest_after_lift_s: read_f32(record, 72)?,
+                lift_height_2_mm: read_f32(record, 48)?,
+                lift_speed_2_mm_min: read_f32(record, 52)?,
+                retract_height_2_mm: read_f32(record, 60)?,
+                retract_speed_2_mm_min: read_f32(record, 64)?,
+                light_pwm: read_f32(record, 80)? as u16,
+            },
+        });
+    }
+    Ok(PrintJob {
+        machine_name,
+        resolution,
+        display_mm: (read_f32(data, 0x08)?, read_f32(data, 0x0C)?),
+        machine_z_mm: read_f32(data, 0x10)?,
+        layer_height_mm: read_f32(data, 0x20)?,
+        bottom_layers: read_u32(data, 0x30)?,
+        bottom,
+        normal,
+        transition_layers: read_u32(data, slicer_info + 0x3C)?,
+        anti_alias_level,
+        blur_level: 0,
+        resin_density_g_ml: 1.1,
+        resin_cost_per_kg: 30.0,
+        support_volume_ml: 0.0,
+        modified_timestamp_minutes: read_u32(data, slicer_info + 0x28)?,
+        layers,
+    })
+}
+
+fn read_bytes<'a>(data: &'a [u8], offset: usize, len: usize, name: &str) -> Result<&'a [u8]> {
+    let end = offset
+        .checked_add(len)
+        .ok_or_else(|| Error::Invalid(format!("{name} range overflow")))?;
+    data.get(offset..end)
+        .ok_or_else(|| Error::Invalid(format!("{name} is outside the file")))
+}
+
+fn read_u16(data: &[u8], offset: usize) -> Result<u16> {
+    Ok(u16::from_le_bytes(
+        read_bytes(data, offset, 2, "CTB field")?
+            .try_into()
+            .unwrap(),
+    ))
+}
+
+fn read_u32(data: &[u8], offset: usize) -> Result<u32> {
+    Ok(u32::from_le_bytes(
+        read_bytes(data, offset, 4, "CTB field")?
+            .try_into()
+            .unwrap(),
+    ))
+}
+
+fn read_f32(data: &[u8], offset: usize) -> Result<f32> {
+    let value = f32::from_bits(read_u32(data, offset)?);
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(Error::Invalid(format!(
+            "CTB field at {offset:#x} is not finite"
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -658,6 +853,7 @@ mod tests {
             lift_speed_mm_min: 60.0,
             retract_speed_mm_min: 150.0,
             light_off_delay_s: 0.5,
+            ..LayerParams::default()
         };
         let mut img = LayerImage::new(64, 64);
         for y in 20..40 {

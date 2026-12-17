@@ -1,10 +1,13 @@
-use crate::analysis::{FaceHighlight, HighlightMap};
-use crate::scene::{ModelId, Scene, SceneModel, SceneSupport, SupportId, SupportOrigin, Transform};
+use crate::analysis::{FaceHighlight, HighlightMap, ThicknessHeatMap};
+use crate::collision::CollisionHighlightMap;
+use crate::measurement::{Measurement, MeasurementValue, SurfaceSample};
+use crate::scene::{ModelId, Scene, SceneModel, SupportId, SupportOrigin, Transform};
+use crate::support_mesh::{SupportMesh, SupportMeshCache};
 use crate::theme;
 use eframe::egui::{self, PaintCallbackInfo};
 use eframe::egui_wgpu::{self, wgpu};
 use lumislice_core::MachineProfile;
-use lumislice_supports::SupportProfile;
+use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 use wgpu::util::DeviceExt as _;
@@ -28,6 +31,237 @@ impl Default for Orbit {
     }
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(default)]
+pub struct ViewSettings {
+    pub background_color: [u8; 3],
+    pub platform_color: [u8; 3],
+    pub grid_color: [u8; 3],
+    pub model_color: [u8; 3],
+    pub show_grid: bool,
+    pub grid_spacing_mm: f32,
+    pub light_direction: [f32; 3],
+    pub light_intensity: f32,
+}
+
+impl Default for ViewSettings {
+    fn default() -> Self {
+        Self {
+            background_color: [0x0B, 0x0B, 0x0D],
+            platform_color: [0x0E, 0x0E, 0x10],
+            grid_color: [0x26, 0x26, 0x2A],
+            model_color: [0x80, 0x87, 0x94],
+            show_grid: true,
+            grid_spacing_mm: 10.0,
+            light_direction: [0.35, 0.55, 0.9],
+            light_intensity: 1.0,
+        }
+    }
+}
+
+impl ViewSettings {
+    pub fn sanitized(mut self) -> Self {
+        if !self.grid_spacing_mm.is_finite() {
+            self.grid_spacing_mm = 10.0;
+        }
+        self.grid_spacing_mm = self.grid_spacing_mm.clamp(0.5, 100.0);
+        if !self.light_intensity.is_finite() {
+            self.light_intensity = 1.0;
+        }
+        self.light_intensity = self.light_intensity.clamp(0.05, 2.0);
+        if !self.light_direction.iter().all(|value| value.is_finite())
+            || dot(self.light_direction, self.light_direction) <= 1.0e-12
+        {
+            self.light_direction = Self::default().light_direction;
+        }
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SectionAxis {
+    #[default]
+    X,
+    Y,
+    Z,
+}
+
+#[derive(Clone, Debug)]
+pub struct ClippingPlane {
+    pub enabled: bool,
+    pub axis: SectionAxis,
+    pub position_mm: f32,
+    pub flipped: bool,
+    pub capped: bool,
+    cache_signature: Option<[u32; 4]>,
+    cache_keys: HashMap<ModelId, (usize, [u32; 9])>,
+    caps: HashMap<ModelId, Vec<[[f32; 3]; 3]>>,
+}
+
+impl Default for ClippingPlane {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            axis: SectionAxis::Z,
+            position_mm: 0.0,
+            flipped: false,
+            capped: true,
+            cache_signature: None,
+            cache_keys: HashMap::new(),
+            caps: HashMap::new(),
+        }
+    }
+}
+
+impl ClippingPlane {
+    pub fn normal_offset(&self) -> ([f32; 3], f32) {
+        let axis = match self.axis {
+            SectionAxis::X => 0,
+            SectionAxis::Y => 1,
+            SectionAxis::Z => 2,
+        };
+        let mut normal = [0.0; 3];
+        normal[axis] = if self.flipped { -1.0 } else { 1.0 };
+        (normal, normal[axis] * self.position_mm)
+    }
+
+    pub fn signature(&self) -> [u32; 4] {
+        let (normal, offset) = self.normal_offset();
+        [
+            normal[0].to_bits(),
+            normal[1].to_bits(),
+            normal[2].to_bits(),
+            offset.to_bits(),
+        ]
+    }
+
+    pub fn caps(&self) -> &HashMap<ModelId, Vec<[[f32; 3]; 3]>> {
+        &self.caps
+    }
+
+    pub fn clear_caps(&mut self) {
+        self.caps.clear();
+        self.cache_keys.clear();
+    }
+
+    pub fn install_caps(
+        &mut self,
+        signature: [u32; 4],
+        caps: HashMap<ModelId, Vec<[[f32; 3]; 3]>>,
+    ) {
+        if self.signature() == signature {
+            self.caps = caps;
+        }
+    }
+
+    pub fn uniform(&self) -> [f32; 8] {
+        let (normal, offset) = self.normal_offset();
+        [
+            normal[0],
+            normal[1],
+            normal[2],
+            offset,
+            if self.enabled { 1.0 } else { 0.0 },
+            0.0,
+            0.0,
+            0.0,
+        ]
+    }
+
+    fn geometry_plane(&self) -> lumislice_mesh_ops::Plane {
+        let (normal, _) = self.normal_offset();
+        let mut point = [0.0; 3];
+        point[match self.axis {
+            SectionAxis::X => 0,
+            SectionAxis::Y => 1,
+            SectionAxis::Z => 2,
+        }] = self.position_mm;
+        lumislice_mesh_ops::Plane::new(point, normal)
+    }
+
+    pub fn caps_for_models(
+        &mut self,
+        models: &[SceneModel],
+    ) -> &HashMap<ModelId, Vec<[[f32; 3]; 3]>> {
+        let (normal, offset) = self.normal_offset();
+        let signature = [
+            normal[0].to_bits(),
+            normal[1].to_bits(),
+            normal[2].to_bits(),
+            offset.to_bits(),
+        ];
+        if self.cache_signature != Some(signature) {
+            self.caps.clear();
+            self.cache_keys.clear();
+            self.cache_signature = Some(signature);
+        }
+        if !self.enabled || !self.capped {
+            self.caps.clear();
+            self.cache_keys.clear();
+            return &self.caps;
+        }
+        let visible: HashMap<_, _> = models
+            .iter()
+            .filter(|model| !model.hidden)
+            .map(|model| (model.id, model))
+            .collect();
+        self.caps.retain(|id, _| visible.contains_key(id));
+        self.cache_keys.retain(|id, _| visible.contains_key(id));
+        for (id, model) in visible {
+            let transform = model.transform;
+            let transform_key = [
+                transform.position[0].to_bits(),
+                transform.position[1].to_bits(),
+                transform.position[2].to_bits(),
+                transform.rotation_deg[0].to_bits(),
+                transform.rotation_deg[1].to_bits(),
+                transform.rotation_deg[2].to_bits(),
+                transform.scale_percent[0].to_bits(),
+                transform.scale_percent[1].to_bits(),
+                transform.scale_percent[2].to_bits(),
+            ];
+            let mesh_key = Arc::as_ptr(&model.mesh) as usize;
+            if self
+                .cache_keys
+                .get(&id)
+                .is_some_and(|(mesh, transform)| *mesh == mesh_key && *transform == transform_key)
+            {
+                continue;
+            }
+            let world_mesh = model.world_mesh();
+            let caps = lumislice_mesh_ops::cut(&world_mesh, self.geometry_plane())
+                .map(|cut| {
+                    cut.tris
+                        .into_iter()
+                        .filter(|triangle| {
+                            triangle
+                                .iter()
+                                .all(|point| (dot(*point, normal) - offset).abs() <= 0.001)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.cache_keys.insert(id, (mesh_key, transform_key));
+            self.caps.insert(id, caps);
+        }
+        &self.caps
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ViewportOptions<'a> {
+    pub collision_highlights: &'a Arc<CollisionHighlightMap>,
+    pub measurement: &'a Measurement,
+    pub settings: &'a ViewSettings,
+    pub select_base_face: bool,
+    pub thickness_heatmap: &'a Option<Arc<ThicknessHeatMap>>,
+    pub selected_drain: Option<DrainSelection>,
+    pub paint_support_regions: bool,
+    pub clipping: &'a ClippingPlane,
+    pub section_caps: &'a HashMap<ModelId, Vec<[[f32; 3]; 3]>>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GizmoMode {
     #[default]
@@ -42,6 +276,15 @@ pub struct TransformEdit {
     pub transform: Transform,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SupportAuthoringMode {
+    #[default]
+    Single,
+    Freehand,
+    Contour,
+    TwoPoint,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SupportSelection {
     pub model_id: ModelId,
@@ -54,15 +297,56 @@ pub struct SupportSurfaceEdit {
     pub position: [f32; 3],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DrainSelection {
+    pub model_id: ModelId,
+    pub drain_index: usize,
+}
+
 #[derive(Clone, Copy, Debug)]
+pub struct DrainSurfaceEdit {
+    pub selection: DrainSelection,
+    pub position: [f32; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionPaintAction {
+    Enforce,
+    Block,
+    Erase,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RegionPaintEdit {
+    pub hit: SurfaceHit,
+    pub action: RegionPaintAction,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ModelSelection {
+    pub id: ModelId,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub keep_selection: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct ViewportEvent {
     pub rect: egui::Rect,
-    pub selected: Option<ModelId>,
+    pub selected: Option<ModelSelection>,
     pub transform: Option<TransformEdit>,
     pub support_added: Option<SupportSurfaceEdit>,
+    pub support_stroke: Vec<SupportSurfaceEdit>,
+    pub support_marker_clicked: Option<SupportSelection>,
     pub support_removed: Option<SupportSelection>,
     pub support_moved: Option<SupportSurfaceEdit>,
     pub support_selected: Option<SupportSelection>,
+    pub measurement_hit: Option<SurfaceSample>,
+    pub base_face_hit: Option<SurfaceHit>,
+    pub drain_selected: Option<DrainSelection>,
+    pub drain_moved: Option<DrainSurfaceEdit>,
+    pub drain_drag_finished: bool,
+    pub region_stroke: Vec<RegionPaintEdit>,
 }
 
 impl Default for ViewportEvent {
@@ -72,9 +356,17 @@ impl Default for ViewportEvent {
             selected: None,
             transform: None,
             support_added: None,
+            support_stroke: Vec::new(),
+            support_marker_clicked: None,
             support_removed: None,
             support_moved: None,
             support_selected: None,
+            measurement_hit: None,
+            base_face_hit: None,
+            drain_selected: None,
+            drain_moved: None,
+            drain_drag_finished: false,
+            region_stroke: Vec::new(),
         }
     }
 }
@@ -113,6 +405,9 @@ enum GizmoDrag {
 pub struct GizmoState {
     drag: Option<GizmoDrag>,
     support_drag: Option<SupportSelection>,
+    drain_drag: Option<DrainSelection>,
+    support_stroke: Vec<SupportSurfaceEdit>,
+    region_stroke: Vec<RegionPaintEdit>,
 }
 
 #[repr(C)]
@@ -127,6 +422,8 @@ struct ViewportResources {
     pipeline: wgpu::RenderPipeline,
     camera_bind_group: wgpu::BindGroup,
     camera_buffer: wgpu::Buffer,
+    lighting_buffer: wgpu::Buffer,
+    section_buffer: wgpu::Buffer,
 }
 
 struct FrameGeometry {
@@ -145,16 +442,38 @@ pub fn initialize(cc: &eframe::CreationContext<'_>) {
     });
     let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Lumislice camera layout"),
-        entries: &[wgpu::BindGroupLayoutEntry {
-            binding: 0,
-            visibility: wgpu::ShaderStages::VERTEX,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: NonZeroU64::new(64),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(64),
+                },
+                count: None,
             },
-            count: None,
-        }],
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(16),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(32),
+                },
+                count: None,
+            },
+        ],
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Lumislice viewport layout"),
@@ -203,13 +522,33 @@ pub fn initialize(cc: &eframe::CreationContext<'_>) {
         contents: bytemuck::cast_slice(&[0.0_f32; 16]),
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     });
+    let lighting_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Lumislice lighting"),
+        contents: bytemuck::cast_slice(&[0.0_f32; 4]),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
+    let section_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Lumislice section plane"),
+        contents: bytemuck::cast_slice(&[0.0_f32; 8]),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
     let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Lumislice camera bind group"),
         layout: &camera_layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: camera_buffer.as_entire_binding(),
-        }],
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: lighting_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: section_buffer.as_entire_binding(),
+            },
+        ],
     });
     render_state
         .renderer
@@ -219,6 +558,8 @@ pub fn initialize(cc: &eframe::CreationContext<'_>) {
             pipeline,
             camera_bind_group,
             camera_buffer,
+            lighting_buffer,
+            section_buffer,
         });
 }
 
@@ -249,10 +590,15 @@ pub fn show(
     orbit: &mut Orbit,
     mode: GizmoMode,
     state: &mut GizmoState,
+    support_cache: &mut SupportMeshCache,
     manual_supports: bool,
+    authoring_mode: SupportAuthoringMode,
     selected_support: Option<SupportSelection>,
+    options: ViewportOptions<'_>,
 ) -> ViewportEvent {
     let geometry = ViewGeometry::from(machine);
+    let measuring = options.measurement.active();
+    let surface_picking = measuring || options.select_base_face;
     let available = ui.available_size().max(egui::vec2(240.0, 240.0));
     let (rect, response) = ui.allocate_exact_size(available, egui::Sense::click_and_drag());
     let aspect = rect.width() / rect.height().max(1.0);
@@ -264,7 +610,7 @@ pub fn show(
         aspect,
     );
     let drag = response.drag_motion();
-    if response.dragged_by(egui::PointerButton::Secondary) {
+    if response.dragged_by(egui::PointerButton::Secondary) && !options.paint_support_regions {
         orbit.yaw += drag.x * 0.008;
         orbit.pitch = (orbit.pitch - drag.y * 0.008).clamp(0.12, 1.45);
     }
@@ -296,8 +642,13 @@ pub fn show(
         let pointer = ui.input(|input| input.pointer.latest_pos());
         let over_selected = pointer
             .and_then(|position| pick_model(scene.models(), &camera, rect, position))
-            .is_some_and(|id| scene.selected() == Some(id));
-        if !manual_supports && modifiers.ctrl && over_selected && scroll.abs() > f32::EPSILON {
+            .is_some_and(|id| scene.is_selected(id));
+        if !manual_supports
+            && !surface_picking
+            && modifiers.ctrl
+            && over_selected
+            && scroll.abs() > f32::EPSILON
+        {
             if let Some(model) = scene.selected_model() {
                 let mut transform = model.transform;
                 transform.scale_percent =
@@ -322,14 +673,52 @@ pub fn show(
     let pointer_over_selected = response
         .hover_pos()
         .and_then(|position| pick_model(scene.models(), &camera, rect, position))
-        .is_some_and(|id| scene.selected() == Some(id));
-    let show_gizmo =
-        should_show_gizmo(manual_supports, pointer_over_selected, state.drag.is_some());
+        .is_some_and(|id| scene.is_selected(id));
+    let show_gizmo = should_show_gizmo(
+        manual_supports || options.paint_support_regions,
+        surface_picking,
+        pointer_over_selected,
+        state.drag.is_some(),
+    );
     let gizmo = show_gizmo
-        .then(|| GizmoGeometry::new(scene.selected_model(), &camera, rect, mode, modifiers.shift))
+        .then(|| GizmoGeometry::new(scene, &camera, rect, mode, modifiers.shift))
         .flatten();
     let markers = manual_supports.then(|| support_markers(scene, &camera, rect));
-    if manual_supports {
+    let drain_markers = drain_markers(scene, &camera, rect);
+    if options.paint_support_regions {
+        let primary = response.drag_started_by(egui::PointerButton::Primary);
+        let secondary = response.drag_started_by(egui::PointerButton::Secondary);
+        if primary || secondary {
+            if let Some(position) = response.interact_pointer_pos() {
+                let action = if modifiers.shift {
+                    RegionPaintAction::Erase
+                } else if secondary {
+                    RegionPaintAction::Block
+                } else {
+                    RegionPaintAction::Enforce
+                };
+                state.region_stroke = pick_surface(scene.models(), &camera, rect, position)
+                    .map(|hit| vec![RegionPaintEdit { hit, action }])
+                    .unwrap_or_default();
+            }
+        }
+        if (response.dragged_by(egui::PointerButton::Primary)
+            || response.dragged_by(egui::PointerButton::Secondary))
+            && !state.region_stroke.is_empty()
+        {
+            if let Some(position) = response.interact_pointer_pos() {
+                let first = state.region_stroke[0];
+                if let Some(hit) = pick_surface(scene.models(), &camera, rect, position)
+                    .filter(|hit| hit.model_id == first.hit.model_id)
+                {
+                    state.region_stroke.push(RegionPaintEdit {
+                        hit,
+                        action: first.action,
+                    });
+                }
+            }
+        }
+    } else if manual_supports {
         let hovered = response.hover_pos().and_then(|position| {
             markers
                 .as_deref()
@@ -342,6 +731,24 @@ pub fn show(
                     .as_deref()
                     .and_then(|markers| pick_support(markers, position));
                 event.support_selected = state.support_drag;
+                if state.support_drag.is_none()
+                    && matches!(
+                        authoring_mode,
+                        SupportAuthoringMode::Freehand | SupportAuthoringMode::Contour
+                    )
+                {
+                    state.support_stroke = pick_surface(scene.models(), &camera, rect, position)
+                        .map(|hit| {
+                            vec![SupportSurfaceEdit {
+                                selection: SupportSelection {
+                                    model_id: hit.model_id,
+                                    support_id: 0,
+                                },
+                                position: hit.position,
+                            }]
+                        })
+                        .unwrap_or_default();
+                }
             }
         }
         if response.dragged_by(egui::PointerButton::Primary) {
@@ -356,6 +763,21 @@ pub fn show(
                         position: hit.position,
                     });
                 }
+            } else if !state.support_stroke.is_empty() {
+                if let Some(position) = response.interact_pointer_pos() {
+                    let model_id = state.support_stroke[0].selection.model_id;
+                    if let Some(hit) = pick_surface(scene.models(), &camera, rect, position)
+                        .filter(|hit| hit.model_id == model_id)
+                    {
+                        state.support_stroke.push(SupportSurfaceEdit {
+                            selection: SupportSelection {
+                                model_id,
+                                support_id: 0,
+                            },
+                            position: hit.position,
+                        });
+                    }
+                }
             }
         }
         if response.clicked() {
@@ -364,7 +786,11 @@ pub fn show(
                     .as_deref()
                     .and_then(|markers| pick_support(markers, position))
                 {
-                    event.support_removed = Some(selection);
+                    if authoring_mode == SupportAuthoringMode::TwoPoint {
+                        event.support_marker_clicked = Some(selection);
+                    } else {
+                        event.support_removed = Some(selection);
+                    }
                 } else if let Some(hit) = pick_surface(scene.models(), &camera, rect, position) {
                     event.support_added = Some(SupportSurfaceEdit {
                         selection: SupportSelection {
@@ -376,54 +802,116 @@ pub fn show(
                 }
             }
         }
+    } else if surface_picking {
+        if response.clicked() {
+            let hit = response
+                .interact_pointer_pos()
+                .and_then(|position| pick_surface(scene.models(), &camera, rect, position));
+            if options.select_base_face {
+                event.base_face_hit = hit;
+            } else {
+                event.measurement_hit = hit.map(|hit| SurfaceSample {
+                    position: hit.position,
+                    normal: hit.normal,
+                    model_id: Some(hit.model_id),
+                });
+            }
+        }
     } else {
         if response.drag_started_by(egui::PointerButton::Primary) {
             if let Some(position) = response.interact_pointer_pos() {
-                begin_gizmo_drag(
-                    scene,
-                    &camera,
-                    rect,
-                    mode,
-                    modifiers.shift,
-                    gizmo.as_ref(),
-                    position,
-                    state,
-                    &mut event,
-                );
+                state.drain_drag = pick_drain(&drain_markers, position);
+                if state.drain_drag.is_some() {
+                    event.drain_selected = state.drain_drag;
+                } else {
+                    begin_gizmo_drag(
+                        scene,
+                        &camera,
+                        rect,
+                        mode,
+                        modifiers.shift,
+                        gizmo.as_ref(),
+                        position,
+                        state,
+                        &mut event,
+                    );
+                }
             }
         }
         if response.dragged_by(egui::PointerButton::Primary) {
-            if let (Some(drag), Some(position)) = (state.drag, response.interact_pointer_pos()) {
+            if let (Some(selection), Some(position)) =
+                (state.drain_drag, response.interact_pointer_pos())
+            {
+                if let Some(hit) = pick_surface(scene.models(), &camera, rect, position)
+                    .filter(|hit| hit.model_id == selection.model_id)
+                {
+                    event.drain_moved = Some(DrainSurfaceEdit {
+                        selection,
+                        position: hit.position,
+                    });
+                }
+            } else if let (Some(drag), Some(position)) =
+                (state.drag, response.interact_pointer_pos())
+            {
                 event.transform = update_gizmo_drag(drag, &camera, rect, position);
             }
         }
         if response.clicked() {
-            event.selected = response
-                .interact_pointer_pos()
-                .and_then(|position| pick_model(scene.models(), &camera, rect, position));
+            let position = response.interact_pointer_pos();
+            event.drain_selected =
+                position.and_then(|position| pick_drain(&drain_markers, position));
+            if event.drain_selected.is_none() {
+                event.selected = position
+                    .and_then(|position| pick_model(scene.models(), &camera, rect, position))
+                    .map(|id| ModelSelection {
+                        id,
+                        ctrl: modifiers.ctrl,
+                        shift: modifiers.shift,
+                        keep_selection: false,
+                    });
+            }
         }
     }
-    if response.drag_stopped_by(egui::PointerButton::Primary) {
+    if response.drag_stopped_by(egui::PointerButton::Primary)
+        || response.drag_stopped_by(egui::PointerButton::Secondary)
+    {
         state.drag = None;
         state.support_drag = None;
+        event.drain_drag_finished = state.drain_drag.take().is_some();
+        if !state.support_stroke.is_empty() {
+            event.support_stroke = std::mem::take(&mut state.support_stroke);
+        }
+        if !state.region_stroke.is_empty() {
+            event.region_stroke = std::mem::take(&mut state.region_stroke);
+        }
     }
 
-    ui.painter().rect_filled(rect, 10.0, theme::VIEWPORT);
+    ui.painter()
+        .rect_filled(rect, 10.0, color32(options.settings.background_color));
+    let support_meshes =
+        support_cache.meshes_for(scene.models(), scene.support_profile(), ui.ctx());
     ui.painter().add(egui_wgpu::Callback::new_paint_callback(
         rect,
         ViewportCallback {
             models: scene.models().to_vec(),
-            selected: scene.selected(),
+            selected: scene.selected_ids().iter().copied().collect(),
+            active: scene.selected(),
             selected_support,
             plate: geometry.plate,
             build_height_mm: geometry.build_height_mm,
             out_of_bounds: out_of_bounds.to_vec(),
             highlights: Arc::clone(highlights),
+            collision_highlights: Arc::clone(options.collision_highlights),
+            thickness_heatmap: options.thickness_heatmap.clone(),
+            settings: options.settings.clone(),
             orbit: *orbit,
             aspect,
             // Support columns are shown whenever they exist; the editable markers
             // stay exclusive to the manual-supports mode.
             show_supports: manual_supports || scene.models().iter().any(|m| !m.supports.is_empty()),
+            support_meshes,
+            section: options.clipping.uniform(),
+            section_caps: options.section_caps.clone(),
         },
     ));
     if let Some(gizmo) = gizmo {
@@ -436,20 +924,29 @@ pub fn show(
             event.support_selected.or(selected_support),
         );
     }
+    paint_drain_markers(ui.painter(), &drain_markers, options.selected_drain);
+    paint_measurement(ui.painter(), &camera, rect, options.measurement);
     event
 }
 
 struct ViewportCallback {
     models: Vec<SceneModel>,
-    selected: Option<ModelId>,
+    selected: Vec<ModelId>,
+    active: Option<ModelId>,
     selected_support: Option<SupportSelection>,
     plate: [f32; 2],
     build_height_mm: f32,
     out_of_bounds: Vec<ModelId>,
     highlights: Arc<HighlightMap>,
+    collision_highlights: Arc<CollisionHighlightMap>,
+    thickness_heatmap: Option<Arc<ThicknessHeatMap>>,
+    settings: ViewSettings,
     orbit: Orbit,
     aspect: f32,
     show_supports: bool,
+    support_meshes: HashMap<ModelId, Arc<SupportMesh>>,
+    section: [f32; 8],
+    section_caps: HashMap<ModelId, Vec<[[f32; 3]; 3]>>,
 }
 
 impl egui_wgpu::CallbackTrait for ViewportCallback {
@@ -474,17 +971,34 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 0,
                 bytemuck::cast_slice(&camera.view_projection),
             );
+            queue.write_buffer(
+                &viewport.lighting_buffer,
+                0,
+                bytemuck::cast_slice(&lighting_uniform(&self.settings)),
+            );
+            queue.write_buffer(
+                &viewport.section_buffer,
+                0,
+                bytemuck::cast_slice(&self.section),
+            );
         }
         let vertices = build_vertices(
             self.plate,
             self.build_height_mm,
             &self.models,
-            self.selected,
+            &self.selected,
+            self.active,
             &self.out_of_bounds,
             &self.highlights,
+            &self.collision_highlights,
+            self.thickness_heatmap.as_deref(),
+            &self.settings,
             &camera,
             self.show_supports,
             self.selected_support,
+            &self.support_meshes,
+            self.section,
+            &self.section_caps,
         );
         if !vertices.is_empty() {
             let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -662,7 +1176,7 @@ fn paint_support_markers(
             theme::TEXT
         } else {
             match marker.origin {
-                SupportOrigin::Auto => theme::PURPLE_LIGHT,
+                SupportOrigin::Auto => theme::ACCENT,
                 SupportOrigin::Manual => theme::MUTED,
             }
         };
@@ -670,15 +1184,89 @@ fn paint_support_markers(
         painter.circle_stroke(
             marker.position,
             if is_selected { 9.0 } else { 6.0 },
-            egui::Stroke::new(1.0, theme::PURPLE_DARK),
+            egui::Stroke::new(1.0, theme::ACCENT_DARK),
         );
     }
 }
 
 #[derive(Clone, Copy, Debug)]
-struct SurfaceHit {
-    model_id: ModelId,
-    position: [f32; 3],
+struct ProjectedDrain {
+    selection: DrainSelection,
+    position: egui::Pos2,
+    depth: f32,
+}
+
+fn drain_markers(scene: &Scene, camera: &Camera, rect: egui::Rect) -> Vec<ProjectedDrain> {
+    scene
+        .models()
+        .iter()
+        .filter(|model| !model.hidden)
+        .flat_map(|model| {
+            model
+                .hollowing_recipe
+                .as_ref()
+                .into_iter()
+                .flat_map(|recipe| recipe.drains.iter().enumerate())
+                .filter_map(move |(drain_index, drain)| {
+                    let world = model.world_point(drain.center_mm);
+                    Some(ProjectedDrain {
+                        selection: DrainSelection {
+                            model_id: model.id,
+                            drain_index,
+                        },
+                        position: camera.project(rect, world)?,
+                        depth: camera.depth(world),
+                    })
+                })
+        })
+        .collect()
+}
+
+fn pick_drain(markers: &[ProjectedDrain], pointer: egui::Pos2) -> Option<DrainSelection> {
+    markers
+        .iter()
+        .filter_map(|marker| {
+            let distance = marker.position.distance(pointer);
+            (distance <= 14.0).then_some((distance, marker.depth, marker.selection))
+        })
+        .min_by(|left, right| {
+            left.0
+                .total_cmp(&right.0)
+                .then_with(|| left.1.total_cmp(&right.1))
+        })
+        .map(|(_, _, selection)| selection)
+}
+
+fn paint_drain_markers(
+    painter: &egui::Painter,
+    markers: &[ProjectedDrain],
+    selected: Option<DrainSelection>,
+) {
+    for marker in markers {
+        let selected = selected == Some(marker.selection);
+        painter.circle_filled(
+            marker.position,
+            if selected { 6.0 } else { 4.0 },
+            if selected {
+                theme::TEXT
+            } else {
+                egui::Color32::from_rgb(0x70, 0xC8, 0xD8)
+            },
+        );
+        painter.circle_stroke(
+            marker.position,
+            if selected { 9.0 } else { 6.0 },
+            egui::Stroke::new(1.0, theme::ACCENT_DARK),
+        );
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SurfaceHit {
+    pub model_id: ModelId,
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub triangle_index: usize,
 }
 
 fn pick_surface(
@@ -690,19 +1278,28 @@ fn pick_surface(
     let direction = camera.ray(rect, position, rect.width() / rect.height().max(1.0));
     models
         .iter()
+        .filter(|model| !model.hidden)
         .flat_map(|model| {
             let mesh = model.world_mesh();
-            mesh.tris.into_iter().filter_map(move |triangle| {
-                ray_triangle(camera.eye, direction, triangle).map(|distance| {
-                    (
-                        distance,
-                        SurfaceHit {
-                            model_id: model.id,
-                            position: add(camera.eye, scale(direction, distance)),
-                        },
-                    )
+            mesh.tris
+                .into_iter()
+                .enumerate()
+                .filter_map(move |(triangle_index, triangle)| {
+                    ray_triangle(camera.eye, direction, triangle).map(|distance| {
+                        (
+                            distance,
+                            SurfaceHit {
+                                model_id: model.id,
+                                position: add(camera.eye, scale(direction, distance)),
+                                normal: normalize(cross(
+                                    sub(triangle[1], triangle[0]),
+                                    sub(triangle[2], triangle[0]),
+                                )),
+                                triangle_index,
+                            },
+                        )
+                    })
                 })
-            })
         })
         .min_by(|left, right| left.0.total_cmp(&right.0))
         .map(|(_, hit)| hit)
@@ -743,16 +1340,24 @@ struct GizmoGeometry {
 
 impl GizmoGeometry {
     fn new(
-        model: Option<&SceneModel>,
+        scene: &Scene,
         camera: &Camera,
         rect: egui::Rect,
         mode: GizmoMode,
         shift: bool,
     ) -> Option<Self> {
-        let model = model?;
-        let center_world = model.transform.position;
+        scene.selected_model()?;
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for model in scene.selected_models() {
+            let (model_lo, model_hi) = model.world_bounds();
+            for axis in 0..3 {
+                lo[axis] = lo[axis].min(model_lo[axis]);
+                hi[axis] = hi[axis].max(model_hi[axis]);
+            }
+        }
+        let center_world = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, lo[2]];
         let center_screen = camera.project(rect, center_world)?;
-        let (lo, hi) = model.world_bounds();
         let model_size = (0..3)
             .map(|axis| hi[axis] - lo[axis])
             .fold(0.0_f32, f32::max);
@@ -843,8 +1448,13 @@ impl GizmoGeometry {
     }
 }
 
-fn should_show_gizmo(manual_supports: bool, pointer_over_selected: bool, dragging: bool) -> bool {
-    !manual_supports && (pointer_over_selected || dragging)
+fn should_show_gizmo(
+    manual_supports: bool,
+    measuring: bool,
+    pointer_over_selected: bool,
+    dragging: bool,
+) -> bool {
+    !manual_supports && !measuring && (pointer_over_selected || dragging)
 }
 
 fn paint_gizmo(painter: &egui::Painter, gizmo: &GizmoGeometry, mode: GizmoMode, shift: bool) {
@@ -865,7 +1475,7 @@ fn paint_gizmo(painter: &egui::Painter, gizmo: &GizmoGeometry, mode: GizmoMode, 
             3.0,
             egui::Stroke::new(
                 1.0,
-                egui::Color32::from_rgba_unmultiplied(0xF1, 0xEA, 0xDC, 160),
+                egui::Color32::from_rgba_unmultiplied(0xD6, 0xD6, 0xD9, 160),
             ),
         );
     }
@@ -875,12 +1485,12 @@ fn paint_gizmo(painter: &egui::Painter, gizmo: &GizmoGeometry, mode: GizmoMode, 
             painter.rect_filled(
                 rect,
                 1.0,
-                egui::Color32::from_rgba_unmultiplied(0xF1, 0xEA, 0xDC, 150),
+                egui::Color32::from_rgba_unmultiplied(0xD6, 0xD6, 0xD9, 150),
             );
             painter.rect_stroke(
                 rect,
                 1.0,
-                egui::Stroke::new(1.0, theme::PURPLE_LIGHT),
+                egui::Stroke::new(1.0, theme::ACCENT),
                 egui::StrokeKind::Inside,
             );
         }
@@ -938,7 +1548,12 @@ fn begin_gizmo_drag(
     let Some(model) = scene.model(id) else {
         return;
     };
-    event.selected = Some(id);
+    event.selected = Some(ModelSelection {
+        id,
+        ctrl: false,
+        shift: false,
+        keep_selection: scene.is_selected(id),
+    });
     let original = model.transform;
     let operation = if shift {
         Some(GizmoHit::Rotate(match hit {
@@ -1066,7 +1681,10 @@ fn uniform_scale(start_distance: f32, current_distance: f32, original: [f32; 3])
     } else {
         1.0
     };
-    original.map(|scale| (scale * ratio).clamp(1.0, 10000.0))
+    original.map(|scale| {
+        let magnitude = (scale.abs() * ratio).clamp(1.0, 10000.0);
+        magnitude.copysign(scale)
+    })
 }
 
 fn ray_plane(
@@ -1120,6 +1738,7 @@ fn pick_model(
     let direction = camera.ray(rect, position, aspect);
     models
         .iter()
+        .filter(|model| !model.hidden)
         .filter_map(|model| {
             let (lo, hi) = model.world_bounds();
             ray_aabb(camera.eye, direction, lo, hi).map(|distance| (distance, model.id))
@@ -1149,39 +1768,130 @@ fn ray_aabb(origin: [f32; 3], direction: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -
     (far >= 0.0).then_some(near.max(0.0))
 }
 
-fn push_build_volume(vertices: &mut Vec<Vertex>, plate: [f32; 2], height: f32) {
+fn color32(color: [u8; 3]) -> egui::Color32 {
+    egui::Color32::from_rgb(color[0], color[1], color[2])
+}
+
+fn linear_color(color: [u8; 3]) -> [f32; 4] {
+    [
+        f32::from(color[0]) / 255.0,
+        f32::from(color[1]) / 255.0,
+        f32::from(color[2]) / 255.0,
+        1.0,
+    ]
+}
+
+fn lighten(color: [f32; 4]) -> [f32; 4] {
+    [
+        color[0] + (1.0 - color[0]) * 0.35,
+        color[1] + (1.0 - color[1]) * 0.35,
+        color[2] + (1.0 - color[2]) * 0.35,
+        color[3],
+    ]
+}
+
+fn lighting_uniform(settings: &ViewSettings) -> [f32; 4] {
+    let settings = settings.clone().sanitized();
+    let direction = normalize(settings.light_direction);
+    [
+        direction[0],
+        direction[1],
+        direction[2],
+        settings.light_intensity,
+    ]
+}
+
+fn paint_measurement(
+    painter: &egui::Painter,
+    camera: &Camera,
+    rect: egui::Rect,
+    measurement: &Measurement,
+) {
+    for sample in measurement.samples() {
+        if let Some(position) = camera.project(rect, sample.position) {
+            painter.circle_filled(position, 4.0, theme::ACCENT);
+            painter.circle_stroke(position, 7.0, egui::Stroke::new(1.0, theme::TEXT));
+        }
+    }
+    let Some(result) = measurement.result() else {
+        return;
+    };
+    let label = match result.value {
+        MeasurementValue::PointPoint { distance_mm, .. }
+        | MeasurementValue::PointPlane { distance_mm, .. } => format!("{distance_mm:.3} mm"),
+        MeasurementValue::PlanePlane {
+            angle_degrees,
+            distance_mm,
+        } => distance_mm.map_or_else(
+            || format!("{angle_degrees:.2}°"),
+            |distance| format!("{angle_degrees:.2}° · {distance:.3} mm"),
+        ),
+    };
+    let label_position = result
+        .ruler
+        .and_then(|(start, end)| {
+            let start = camera.project(rect, start)?;
+            let end = camera.project(rect, end)?;
+            painter.line_segment([start, end], egui::Stroke::new(2.0, theme::ACCENT));
+            Some((start + end.to_vec2()) * 0.5)
+        })
+        .or_else(|| {
+            measurement
+                .samples()
+                .last()
+                .and_then(|sample| camera.project(rect, sample.position))
+        });
+    if let Some(position) = label_position {
+        painter.text(
+            position + egui::vec2(0.0, -10.0),
+            egui::Align2::CENTER_BOTTOM,
+            label,
+            egui::FontId::proportional(12.0),
+            theme::ACCENT,
+        );
+    }
+}
+
+fn push_build_volume(
+    vertices: &mut Vec<Vertex>,
+    plate: [f32; 2],
+    height: f32,
+    settings: &ViewSettings,
+) {
     push_quad(
         vertices,
         [0.0, 0.0, -0.08],
         [plate[0], 0.0, -0.08],
         [plate[0], plate[1], -0.08],
         [0.0, plate[1], -0.08],
-        [0.10, 0.035, 0.13, 1.0],
+        linear_color(settings.platform_color),
     );
     let line_width = plate[0].max(plate[1]) / 900.0;
-    let grid_color = [0.30, 0.13, 0.34, 1.0];
-    for index in 1..=(plate[0] / 10.0).ceil() as u32 {
-        let x = index as f32 * 10.0;
-        if x < plate[0] {
-            push_world_line(
-                vertices,
-                [x, 0.0, -0.03],
-                [x, plate[1], -0.03],
-                line_width,
-                grid_color,
-            );
+    let grid_color = linear_color(settings.grid_color);
+    if settings.show_grid {
+        for index in 1..=(plate[0] / settings.grid_spacing_mm).ceil() as u32 {
+            let x = index as f32 * settings.grid_spacing_mm;
+            if x < plate[0] {
+                push_world_line(
+                    vertices,
+                    [x, 0.0, -0.03],
+                    [x, plate[1], -0.03],
+                    line_width,
+                    grid_color,
+                );
+            }
         }
-    }
-    for index in 1..=(plate[1] / 10.0).ceil() as u32 {
-        let y = index as f32 * 10.0;
-        if y < plate[1] {
-            push_world_line(
-                vertices,
-                [0.0, y, -0.02],
-                [plate[0], y, -0.02],
-                line_width,
-                grid_color,
-            );
+        for index in 1..=(plate[1] / settings.grid_spacing_mm).ceil() as u32 {
+            let y = index as f32 * settings.grid_spacing_mm;
+            if y < plate[1] {
+                push_world_line(
+                    vertices,
+                    [0.0, y, -0.02],
+                    [plate[0], y, -0.02],
+                    line_width,
+                    grid_color,
+                );
+            }
         }
     }
     let bottom = [
@@ -1197,7 +1907,7 @@ fn push_build_volume(vertices: &mut Vec<Vertex>, plate: [f32; 2], height: f32) {
             *start,
             end,
             line_width * 1.6,
-            [0.58, 0.32, 0.68, 1.0],
+            [0.78, 0.64, 0.30, 1.0],
         );
         let top = [start[0], start[1], height];
         push_world_line(
@@ -1205,14 +1915,14 @@ fn push_build_volume(vertices: &mut Vec<Vertex>, plate: [f32; 2], height: f32) {
             *start,
             top,
             line_width * 1.4,
-            [0.42, 0.24, 0.52, 1.0],
+            [0.34, 0.36, 0.40, 1.0],
         );
         push_world_line(
             vertices,
             top,
             [end[0], end[1], height],
             line_width * 1.4,
-            [0.42, 0.24, 0.52, 1.0],
+            [0.34, 0.36, 0.40, 1.0],
         );
     }
     let marker = 10.0_f32.min(plate[0] * 0.2).min(plate[1] * 0.2);
@@ -1276,29 +1986,76 @@ fn build_vertices(
     plate: [f32; 2],
     build_height_mm: f32,
     models: &[SceneModel],
-    selected: Option<ModelId>,
+    selected: &[ModelId],
+    active: Option<ModelId>,
     out_of_bounds: &[ModelId],
     highlights: &HighlightMap,
+    collision_highlights: &CollisionHighlightMap,
+    thickness_heatmap: Option<&ThicknessHeatMap>,
+    settings: &ViewSettings,
     camera: &Camera,
     show_supports: bool,
     selected_support: Option<SupportSelection>,
+    support_meshes: &HashMap<ModelId, Arc<SupportMesh>>,
+    section: [f32; 8],
+    section_caps: &HashMap<ModelId, Vec<[[f32; 3]; 3]>>,
 ) -> Vec<Vertex> {
     let mut vertices = Vec::new();
-    push_build_volume(&mut vertices, plate, build_height_mm);
+    push_build_volume(&mut vertices, plate, build_height_mm, settings);
     let mut triangles = Vec::new();
-    for model in models {
+    for model in models.iter().filter(|model| !model.hidden) {
         let outside = out_of_bounds.contains(&model.id);
+        let model_color = linear_color(settings.model_color);
         let base_color = if outside {
             [0.95, 0.08, 0.12, 1.0]
-        } else if selected == Some(model.id) {
-            [0.78, 0.61, 0.88, 1.0]
+        } else if active == Some(model.id) {
+            lighten(model_color)
+        } else if selected.contains(&model.id) {
+            [0.78, 0.64, 0.30, 1.0]
         } else {
-            [0.48, 0.27, 0.66, 1.0]
+            model_color
         };
         let world_mesh = model.world_mesh();
         for (index, triangle) in world_mesh.tris.iter().enumerate() {
+            if section[4] > 0.5
+                && triangle.iter().all(|point| {
+                    (dot(*point, [section[0], section[1], section[2]]) - section[3]).abs() <= 0.001
+                })
+            {
+                continue;
+            }
+            let colliding = collision_highlights
+                .get(&model.id)
+                .and_then(|faces| faces.get(index))
+                .copied()
+                .unwrap_or(false);
+            let face_thickness = thickness_heatmap
+                .filter(|heatmap| heatmap.model_id == model.id)
+                .and_then(|heatmap| heatmap.face_thickness_mm.get(index))
+                .copied()
+                .flatten();
+            if !outside && !colliding {
+                if let (Some(heatmap), Some(values)) = (thickness_heatmap, face_thickness) {
+                    let colors = values.map(|value| {
+                        thickness_color(value, heatmap.threshold_mm, heatmap.maximum_mm)
+                    });
+                    push_render_triangle_with_colors(&mut triangles, camera, *triangle, colors);
+                    continue;
+                }
+            }
+            let region = model
+                .support_regions
+                .iter()
+                .find(|region| region.triangles.contains(&(index as u32)));
             let color = if outside {
                 base_color
+            } else if colliding {
+                [1.0, 0.12, 0.48, 1.0]
+            } else if let Some(region) = region {
+                match region.kind {
+                    crate::support_regions::SupportRegionKind::Enforcer => [0.10, 0.82, 0.42, 1.0],
+                    crate::support_regions::SupportRegionKind::Blocker => [0.92, 0.16, 0.28, 1.0],
+                }
             } else {
                 match highlights
                     .get(&model.id)
@@ -1309,31 +2066,42 @@ fn build_vertices(
                     FaceHighlight::None => base_color,
                     FaceHighlight::Overhang => [1.0, 0.32, 0.08, 1.0],
                     FaceHighlight::Island => [1.0, 0.08, 0.18, 1.0],
+                    FaceHighlight::Suction => [0.10, 0.72, 0.92, 1.0],
                 }
             };
             push_render_triangle(&mut triangles, camera, *triangle, color);
         }
+        if let Some(caps) = section_caps.get(&model.id) {
+            for triangle in caps {
+                push_render_triangle(&mut triangles, camera, *triangle, [0.88, 0.56, 0.18, 1.0]);
+            }
+        }
         if show_supports {
-            for support in model.world_supports() {
-                let selection = SupportSelection {
-                    model_id: model.id,
-                    support_id: support.id,
-                };
-                let color = if selected_support == Some(selection) {
-                    [0.90, 0.86, 0.80, 1.0]
-                } else {
-                    match support.origin {
-                        SupportOrigin::Auto => [0.56, 0.30, 0.78, 1.0],
-                        SupportOrigin::Manual => [0.65, 0.52, 0.72, 1.0],
-                    }
-                };
-                push_support_preview(&mut triangles, camera, &support, 0.0, color);
+            if let Some(support_mesh) = support_meshes.get(&model.id) {
+                for triangle in &support_mesh.triangles {
+                    let color = support_color(
+                        triangle.selection.is_some() && triangle.selection == selected_support,
+                    );
+                    let center = scale(
+                        add(
+                            add(triangle.positions[0], triangle.positions[1]),
+                            triangle.positions[2],
+                        ),
+                        1.0 / 3.0,
+                    );
+                    triangles.push((
+                        camera.depth(center),
+                        triangle.positions,
+                        triangle.normal,
+                        [color; 3],
+                    ));
+                }
             }
         }
     }
     triangles.sort_by(|left, right| right.0.total_cmp(&left.0));
-    for (_, triangle, normal, color) in triangles {
-        for position in triangle {
+    for (_, triangle, normal, colors) in triangles {
+        for (position, color) in triangle.into_iter().zip(colors) {
             vertices.push(Vertex {
                 position,
                 normal,
@@ -1344,7 +2112,26 @@ fn build_vertices(
     vertices
 }
 
-type RenderTriangle = (f32, [[f32; 3]; 3], [f32; 3], [f32; 4]);
+fn support_color(selected: bool) -> [f32; 4] {
+    let color = if selected { theme::ACCENT } else { theme::TEXT };
+    linear_color([color.r(), color.g(), color.b()])
+}
+
+type RenderTriangle = (f32, [[f32; 3]; 3], [f32; 3], [[f32; 4]; 3]);
+
+fn thickness_color(value: f32, threshold: f32, maximum: f32) -> [f32; 4] {
+    let red = [1.0, 0.04, 0.02];
+    let yellow = [1.0, 0.68, 0.04];
+    let blue = [0.04, 0.52, 0.95];
+    let color: [f32; 3] = if value <= threshold {
+        let fraction = (value / threshold.max(0.001)).clamp(0.0, 1.0);
+        std::array::from_fn(|axis| red[axis] + (yellow[axis] - red[axis]) * fraction)
+    } else {
+        let fraction = ((value - threshold) / (maximum - threshold).max(0.001)).clamp(0.0, 1.0);
+        std::array::from_fn(|axis| yellow[axis] + (blue[axis] - yellow[axis]) * fraction)
+    };
+    [color[0], color[1], color[2], 1.0]
+}
 
 fn push_render_triangle(
     triangles: &mut Vec<RenderTriangle>,
@@ -1352,85 +2139,21 @@ fn push_render_triangle(
     triangle: [[f32; 3]; 3],
     color: [f32; 4],
 ) {
+    push_render_triangle_with_colors(triangles, camera, triangle, [color; 3]);
+}
+
+fn push_render_triangle_with_colors(
+    triangles: &mut Vec<RenderTriangle>,
+    camera: &Camera,
+    triangle: [[f32; 3]; 3],
+    colors: [[f32; 4]; 3],
+) {
     let normal = normalize(cross(
         sub(triangle[1], triangle[0]),
         sub(triangle[2], triangle[0]),
     ));
     let center = scale(add(add(triangle[0], triangle[1]), triangle[2]), 1.0 / 3.0);
-    triangles.push((camera.depth(center), triangle, normal, color));
-}
-
-fn push_support_preview(
-    triangles: &mut Vec<RenderTriangle>,
-    camera: &Camera,
-    support: &SceneSupport,
-    platform_z: f32,
-    color: [f32; 4],
-) {
-    let Ok(profile) = SupportProfile::load(support.level) else {
-        return;
-    };
-    let tip_start = (support.position[2] - profile.contact_tip_length_mm).max(platform_z);
-    push_frustum(
-        triangles,
-        camera,
-        support.position,
-        platform_z,
-        tip_start,
-        profile.pillar_diameter_mm * 0.5,
-        profile.pillar_diameter_mm * 0.5,
-        color,
-    );
-    push_frustum(
-        triangles,
-        camera,
-        support.position,
-        tip_start,
-        support.position[2],
-        profile.pillar_diameter_mm * 0.5,
-        profile.contact_tip_diameter_mm * 0.5,
-        color,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn push_frustum(
-    triangles: &mut Vec<RenderTriangle>,
-    camera: &Camera,
-    center: [f32; 3],
-    bottom_z: f32,
-    top_z: f32,
-    bottom_radius: f32,
-    top_radius: f32,
-    color: [f32; 4],
-) {
-    if top_z - bottom_z <= 0.0001 {
-        return;
-    }
-    const SEGMENTS: usize = 16;
-    for index in 0..SEGMENTS {
-        let angle_a = index as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
-        let angle_b = (index + 1) as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
-        let point = |z: f32, radius: f32, angle: f32| {
-            [
-                center[0] + radius * angle.cos(),
-                center[1] + radius * angle.sin(),
-                z,
-            ]
-        };
-        let bottom_a = point(bottom_z, bottom_radius, angle_a);
-        let bottom_b = point(bottom_z, bottom_radius, angle_b);
-        let top_a = point(top_z, top_radius, angle_a);
-        let top_b = point(top_z, top_radius, angle_b);
-        push_render_triangle(triangles, camera, [bottom_a, bottom_b, top_b], color);
-        push_render_triangle(triangles, camera, [bottom_a, top_b, top_a], color);
-        push_render_triangle(
-            triangles,
-            camera,
-            [[center[0], center[1], top_z], top_a, top_b],
-            color,
-        );
-    }
+    triangles.push((camera.depth(center), triangle, normal, colors));
 }
 
 fn push_quad(
@@ -1598,6 +2321,11 @@ mod tests {
         );
         assert_eq!(uniform_scale(20.0, 0.0, [80.0, 90.0, 100.0]), [1.0; 3]);
         assert_eq!(uniform_scale(0.0, 20.0, [100.0; 3]), [100.0; 3]);
+        assert_eq!(
+            uniform_scale(20.0, 30.0, [-80.0, 90.0, 100.0]),
+            [-120.0, 135.0, 150.0]
+        );
+        assert_eq!(uniform_scale(20.0, 0.0, [-80.0; 3]), [-1.0; 3]);
     }
 
     #[test]
@@ -1646,10 +2374,281 @@ mod tests {
 
     #[test]
     fn gizmo_is_hidden_until_model_hover_or_drag() {
-        assert!(!should_show_gizmo(false, false, false));
-        assert!(should_show_gizmo(false, true, false));
-        assert!(should_show_gizmo(false, false, true));
-        assert!(!should_show_gizmo(true, true, true));
+        assert!(!should_show_gizmo(false, false, false, false));
+        assert!(should_show_gizmo(false, false, true, false));
+        assert!(should_show_gizmo(false, false, false, true));
+        assert!(!should_show_gizmo(true, false, true, true));
+        assert!(!should_show_gizmo(false, true, true, true));
+    }
+
+    #[test]
+    fn projection_picking_and_plane_coordinates_round_trip() {
+        let camera = Camera::new([100.0, 80.0], 100.0, &[], Orbit::default(), 800.0 / 600.0);
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(800.0, 600.0));
+        let world = [48.0, 37.0, 12.0];
+        let screen = camera.project(rect, world).unwrap();
+        let direction = camera.ray(rect, screen, 800.0 / 600.0);
+        let distance = dot(sub(world, camera.eye), direction);
+        let reconstructed = add(camera.eye, scale(direction, distance));
+        for axis in 0..3 {
+            assert!((reconstructed[axis] - world[axis]).abs() < 0.001);
+        }
+        let plane_hit = ray_plane(&camera, rect, screen, camera.forward, world).unwrap();
+        for axis in 0..3 {
+            assert!((plane_hit[axis] - world[axis]).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn surface_picking_returns_world_position_and_face_normal() {
+        let mesh = Arc::new(lumislice_slice::Mesh {
+            tris: vec![[[40.0, 40.0, 0.0], [60.0, 40.0, 0.0], [50.0, 60.0, 0.0]]],
+        });
+        let model = SceneModel {
+            id: 7,
+            name: "Triangle".into(),
+            source: None,
+            label_base_mesh: Arc::clone(&mesh),
+            preparation_base_mesh: Arc::clone(&mesh),
+            hollowing_recipe: None,
+            mesh,
+            labels: Vec::new(),
+            transform: Transform {
+                position: [50.0, 50.0, 0.0],
+                ..Transform::default()
+            },
+            supports: Vec::new(),
+            support_regions: Vec::new(),
+            hidden: false,
+            stack_spacer: false,
+        };
+        let models = [model];
+        let camera = Camera::new([100.0, 80.0], 100.0, &models, Orbit::default(), 4.0 / 3.0);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let centroid = [50.0, 140.0 / 3.0, 0.0];
+        let screen = camera.project(rect, centroid).unwrap();
+        let hit = pick_surface(&models, &camera, rect, screen).unwrap();
+        assert_eq!(hit.model_id, 7);
+        for axis in 0..3 {
+            assert!((hit.position[axis] - centroid[axis]).abs() < 0.001);
+            assert!((hit.normal[axis] - [0.0, 0.0, 1.0][axis]).abs() < 0.0001);
+        }
+    }
+
+    #[test]
+    fn support_colors_use_dark_charcoal_grey_and_amber() {
+        assert_eq!(
+            support_color(false),
+            linear_color([theme::TEXT.r(), theme::TEXT.g(), theme::TEXT.b()])
+        );
+        assert_eq!(
+            support_color(true),
+            linear_color([theme::ACCENT.r(), theme::ACCENT.g(), theme::ACCENT.b()])
+        );
+    }
+
+    #[test]
+    fn build_volume_vertices_follow_grid_color_spacing_and_visibility() {
+        let mut settings = ViewSettings {
+            grid_color: [12, 34, 56],
+            grid_spacing_mm: 10.0,
+            ..ViewSettings::default()
+        };
+        let mut visible = Vec::new();
+        push_build_volume(&mut visible, [40.0, 30.0], 50.0, &settings);
+        let grid_color = linear_color(settings.grid_color);
+        let grid_vertices = visible
+            .iter()
+            .filter(|vertex| vertex.color == grid_color)
+            .count();
+        assert!(grid_vertices > 0);
+        assert!(visible[..6]
+            .iter()
+            .all(|vertex| vertex.color == linear_color(settings.platform_color)));
+
+        settings.show_grid = false;
+        let mut hidden = Vec::new();
+        push_build_volume(&mut hidden, [40.0, 30.0], 50.0, &settings);
+        assert!(!hidden.iter().any(|vertex| vertex.color == grid_color));
+        assert!(hidden.len() < visible.len());
+
+        settings.show_grid = true;
+        settings.grid_spacing_mm = 20.0;
+        let mut wider = Vec::new();
+        push_build_volume(&mut wider, [40.0, 30.0], 50.0, &settings);
+        let wider_grid_vertices = wider
+            .iter()
+            .filter(|vertex| vertex.color == grid_color)
+            .count();
+        assert!(wider_grid_vertices < grid_vertices);
+    }
+
+    #[test]
+    fn model_vertices_use_custom_color_and_collision_highlight() {
+        let mesh = Arc::new(lumislice_slice::Mesh {
+            tris: vec![[[40.0, 40.0, 0.0], [60.0, 40.0, 0.0], [50.0, 60.0, 10.0]]],
+        });
+        let model = SceneModel {
+            id: 3,
+            name: "Triangle".into(),
+            source: None,
+            label_base_mesh: Arc::clone(&mesh),
+            preparation_base_mesh: Arc::clone(&mesh),
+            hollowing_recipe: None,
+            mesh,
+            labels: Vec::new(),
+            transform: Transform::default(),
+            supports: Vec::new(),
+            support_regions: Vec::new(),
+            hidden: false,
+            stack_spacer: false,
+        };
+        let models = [model];
+        let camera = Camera::new([100.0, 80.0], 100.0, &models, Orbit::default(), 1.0);
+        let settings = ViewSettings {
+            model_color: [10, 20, 30],
+            ..ViewSettings::default()
+        };
+        let collisions = CollisionHighlightMap::new();
+        let vertices = build_vertices(
+            [100.0, 80.0],
+            100.0,
+            &models,
+            &[],
+            None,
+            &[],
+            &HighlightMap::new(),
+            &collisions,
+            None,
+            &settings,
+            &camera,
+            false,
+            None,
+            &HashMap::new(),
+            [0.0; 8],
+            &HashMap::new(),
+        );
+        assert_eq!(vertices.last().unwrap().color, linear_color([10, 20, 30]));
+
+        let collisions = CollisionHighlightMap::from([(3, vec![true])]);
+        let vertices = build_vertices(
+            [100.0, 80.0],
+            100.0,
+            &models,
+            &[],
+            None,
+            &[],
+            &HighlightMap::new(),
+            &collisions,
+            None,
+            &settings,
+            &camera,
+            false,
+            None,
+            &HashMap::new(),
+            [0.0; 8],
+            &HashMap::new(),
+        );
+        assert_eq!(vertices.last().unwrap().color, [1.0, 0.12, 0.48, 1.0]);
+
+        let heatmap = ThicknessHeatMap {
+            model_id: 3,
+            threshold_mm: 1.0,
+            maximum_mm: 2.0,
+            face_thickness_mm: vec![Some([0.0, 1.0, 2.0])],
+        };
+        let collisions = CollisionHighlightMap::new();
+        let vertices = build_vertices(
+            [100.0, 80.0],
+            100.0,
+            &models,
+            &[],
+            None,
+            &[],
+            &HighlightMap::new(),
+            &collisions,
+            Some(&heatmap),
+            &settings,
+            &camera,
+            false,
+            None,
+            &HashMap::new(),
+            [0.0; 8],
+            &HashMap::new(),
+        );
+        let model_colors = &vertices[vertices.len() - 3..];
+        assert_eq!(model_colors[0].color, thickness_color(0.0, 1.0, 2.0));
+        assert_eq!(model_colors[1].color, thickness_color(1.0, 1.0, 2.0));
+        assert_eq!(model_colors[2].color, thickness_color(2.0, 1.0, 2.0));
+        assert_ne!(model_colors[0].color, model_colors[1].color);
+        assert_ne!(model_colors[1].color, model_colors[2].color);
+    }
+
+    #[test]
+    fn section_caps_follow_flip_and_are_cached_until_the_plane_changes() {
+        let mesh = crate::mesh_io::load_model(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/cube.stl")
+                .as_path(),
+        )
+        .unwrap();
+        let mut scene = Scene::default();
+        let id = scene.add_model("Cube".into(), None, Arc::new(mesh), [100.0, 100.0]);
+        let mut section = ClippingPlane {
+            enabled: true,
+            axis: SectionAxis::Z,
+            position_mm: 5.0,
+            ..ClippingPlane::default()
+        };
+        let area = |caps: &Vec<[[f32; 3]; 3]>| {
+            caps.iter()
+                .map(|triangle| {
+                    let normal =
+                        cross(sub(triangle[1], triangle[0]), sub(triangle[2], triangle[0]));
+                    dot(normal, normal).sqrt() * 0.5
+                })
+                .sum::<f32>()
+        };
+        assert!((area(&section.caps_for_models(scene.models())[&id]) - 100.0).abs() < 0.001);
+        let cached = section.caps_for_models(scene.models())[&id].as_ptr();
+        assert_eq!(
+            cached,
+            section.caps_for_models(scene.models())[&id].as_ptr()
+        );
+        section.flipped = true;
+        assert!((area(&section.caps_for_models(scene.models())[&id]) - 100.0).abs() < 0.001);
+        let (normal, offset) = section.normal_offset();
+        assert_eq!(normal, [0.0, 0.0, -1.0]);
+        assert_eq!(offset, -5.0);
+        section.position_mm = 20.0;
+        assert!(section.caps_for_models(scene.models())[&id].is_empty());
+    }
+
+    #[test]
+    fn lighting_uniform_is_normalized_and_invalid_settings_are_sanitized() {
+        let settings = ViewSettings {
+            light_direction: [0.0, 3.0, 4.0],
+            light_intensity: 0.75,
+            ..ViewSettings::default()
+        };
+        let uniform = lighting_uniform(&settings);
+        assert!((uniform[1] - 0.6).abs() < 0.0001);
+        assert!((uniform[2] - 0.8).abs() < 0.0001);
+        assert_eq!(uniform[3], 0.75);
+
+        let invalid = ViewSettings {
+            grid_spacing_mm: f32::NAN,
+            light_direction: [0.0; 3],
+            light_intensity: f32::INFINITY,
+            ..ViewSettings::default()
+        }
+        .sanitized();
+        assert_eq!(invalid.grid_spacing_mm, 10.0);
+        assert_eq!(
+            invalid.light_direction,
+            ViewSettings::default().light_direction
+        );
+        assert_eq!(invalid.light_intensity, 1.0);
     }
 
     #[test]

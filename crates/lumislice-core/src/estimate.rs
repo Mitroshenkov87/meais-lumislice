@@ -17,14 +17,17 @@ impl PrintEstimate {
             total
                 + f64::from(params.exposure_s)
                 + f64::from(params.light_off_delay_s)
+                + f64::from(params.rest_before_lift_s)
+                + f64::from(params.rest_after_lift_s)
                 + movement_seconds(params)
         });
         let pixel_area_mm2 = f64::from(job.display_mm.0) * f64::from(job.display_mm.1)
             / (f64::from(job.resolution.0) * f64::from(job.resolution.1));
+        let mut previous_z_mm = 0.0;
         let resin_volume_ml = job.layers.iter().fold(0.0_f64, |total, layer| {
-            total
-                + pixel_area_mm2 * layer.image.nonzero() as f64 * f64::from(job.layer_height_mm)
-                    / 1000.0
+            let height_mm = layer.height_mm(previous_z_mm);
+            previous_z_mm = layer.z_mm;
+            total + pixel_area_mm2 * layer.image.nonzero() as f64 * f64::from(height_mm) / 1000.0
         });
         let resin_weight_g = resin_volume_ml * f64::from(job.resin_density_g_ml);
         let resin_cost = resin_weight_g * f64::from(job.resin_cost_per_kg) / 1000.0;
@@ -49,7 +52,9 @@ fn movement_seconds(params: LayerParams) -> f64 {
     }
 
     seconds(params.lift_height_mm, params.lift_speed_mm_min)
+        + seconds(params.lift_height_2_mm, params.lift_speed_2_mm_min)
         + seconds(params.lift_height_mm, params.retract_speed_mm_min)
+        + seconds(params.retract_height_2_mm, params.retract_speed_2_mm_min)
 }
 
 #[cfg(test)]
@@ -64,6 +69,7 @@ mod tests {
             lift_speed_mm_min: 60.0,
             retract_speed_mm_min: 150.0,
             light_off_delay_s: 0.5,
+            ..LayerParams::default()
         };
         PrintJob {
             machine_name: "Estimate test".into(),
@@ -124,7 +130,10 @@ mod tests {
         first[..4].fill(255);
         let mut second = vec![0; 200];
         second[..2].fill(255);
-        job.layers = vec![layer(first, normal), layer(second, normal)];
+        let first = layer(first, normal);
+        let mut second = layer(second, normal);
+        second.z_mm = 1.0;
+        job.layers = vec![first, second];
 
         let estimate = PrintEstimate::from_job(&job);
         assert_eq!(estimate.layer_count, 2);
@@ -156,6 +165,34 @@ mod tests {
         assert!((estimate.resin_volume_ml - 0.002).abs() < 0.000_000_001);
         assert!((estimate.resin_weight_g - 0.0025).abs() < 0.000_000_001);
         assert!((estimate.resin_cost - 0.0001).abs() < 0.000_000_001);
+    }
+
+    #[test]
+    fn variable_heights_and_advanced_motion_affect_estimates() {
+        let mut job = job(Vec::new());
+        let params = LayerParams {
+            exposure_s: 2.0,
+            light_off_delay_s: 0.5,
+            rest_before_lift_s: 0.25,
+            rest_after_lift_s: 0.75,
+            lift_height_mm: 2.0,
+            lift_speed_mm_min: 60.0,
+            retract_speed_mm_min: 120.0,
+            lift_height_2_mm: 1.0,
+            lift_speed_2_mm_min: 30.0,
+            retract_height_2_mm: 0.5,
+            retract_speed_2_mm_min: 15.0,
+            ..LayerParams::default()
+        };
+        let mut first = layer(vec![255; 200], params);
+        first.z_mm = 0.1;
+        let mut second = layer(vec![255; 200], params);
+        second.z_mm = 0.3;
+        job.layers = vec![first, second];
+        let estimate = PrintEstimate::from_job(&job);
+        let layer_seconds = 2.0 + 0.5 + 0.25 + 0.75 + 2.0 + 2.0 + 1.0 + 2.0;
+        assert!((estimate.print_time_s - 2.0 * layer_seconds).abs() < 0.000_001);
+        assert!((estimate.resin_volume_ml - 0.06).abs() < 0.000_001);
     }
 
     #[test]
