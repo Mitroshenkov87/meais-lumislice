@@ -124,6 +124,7 @@ def main():
             json.dumps(build_manifest, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
+        partial.chmod(0o755)  # mkdtemp creates 0700; installed users must be able to read generation/
         os.replace(partial, output)
     except Exception:
         shutil.rmtree(partial, ignore_errors=True)
