@@ -1,4 +1,5 @@
 mod bench;
+mod bench_supports;
 mod control;
 mod mcp;
 
@@ -14,6 +15,7 @@ use std::path::PathBuf;
 const USAGE: &str =
     "Usage: lumislice <input.stl|input.obj|input.3mf|input.lmsproj> <output> [options]
        lumislice bench-slice <input.stl|input.obj|input.3mf> [printer/geometry options]
+       lumislice bench-supports <input.stl|input.obj|input.3mf> [support options]
        lumislice mcp --backend headless [--project path]
        lumislice mcp --backend gui [--endpoint path] [--read-only]
        lumislice control <operation> [JSON arguments] [--backend headless|gui] [--project path]
@@ -205,6 +207,13 @@ fn run() -> Result<(), Box<dyn Error>> {
         .is_some_and(|argument| argument == "bench-slice")
     {
         return bench::run(&arguments[1..]).map_err(|error| io::Error::other(error).into());
+    }
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "bench-supports")
+    {
+        return bench_supports::run(&arguments[1..])
+            .map_err(|error| io::Error::other(error).into());
     }
     if arguments.first().is_some_and(|argument| argument == "mcp") {
         return mcp::run(&arguments[1..]).map_err(|error| io::Error::other(error).into());

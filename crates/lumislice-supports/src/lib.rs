@@ -7,6 +7,7 @@ use std::str::FromStr;
 
 mod advanced;
 mod authoring;
+mod estimate;
 mod islands;
 
 pub use advanced::{
@@ -15,6 +16,7 @@ pub use advanced::{
     SupportSegmentKind, SupportStructure,
 };
 pub use authoring::{contacts_in_contour, mirrored_positions, resample_stroke, SymmetryAxis};
+pub use estimate::{estimate_supports, estimate_supports_for_faces, SupportEstimate};
 pub use islands::{detect_layer_islands, LayerIsland};
 
 const PROFILE_DATA: &str = include_str!("../../lumislice-core/data/supports/profiles.toml");
