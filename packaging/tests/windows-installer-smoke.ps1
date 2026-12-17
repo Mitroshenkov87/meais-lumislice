@@ -179,8 +179,11 @@ try {
     if ($PortableZip) {
         $portableRoot = Join-Path $WorkRoot 'portable'
         Expand-Archive -LiteralPath (Resolve-Path -LiteralPath $PortableZip).Path -DestinationPath $portableRoot
-        $portable = Get-ChildItem -LiteralPath $portableRoot -Directory | Select-Object -Single
-        Assert-Sidecars $portable.FullName
+        $portableDirs = @(Get-ChildItem -LiteralPath $portableRoot -Directory)
+        if ($portableDirs.Count -ne 1) {
+            throw "expected exactly one portable root directory, found $($portableDirs.Count)"
+        }
+        Assert-Sidecars $portableDirs[0].FullName
     }
 
     Uninstall-Lumislice $installDir
