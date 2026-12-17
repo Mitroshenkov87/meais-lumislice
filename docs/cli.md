@@ -56,7 +56,7 @@ Hollow the model with a 2 mm wall and automatically add a 5 mm vertical drain ho
 cargo run --release -p lumislice-cli -- assets/cube.stl hollow-cube.ctb --hollow --wall-thickness 2 --drain-hole-diameter 5 --resolution-x 64 --resolution-y 64 --display-mm-x 12.8 --display-mm-y 12.8 --machine-z 20
 ```
 
-`--infill-density` accepts a percentage for the planned lattice-infill stage. The current mesh pipeline performs hollowing and drain-hole subtraction before layer generation.
+`--infill-density` sets the three-axis lattice density as a percentage when hollowing; `0` leaves the cavity empty (default: `30`). The mesh pipeline performs hollowing, lattice generation, and drain-hole subtraction before layer generation.
 
 Add medium supports using the embedded support profiles:
 
@@ -91,7 +91,7 @@ cargo run -p lumislice-cli -- mcp --backend gui --endpoint /tmp/lumislice-agent.
 cargo run -p lumislice-cli -- mcp --backend gui --endpoint /tmp/lumislice-agent.sock --read-only
 ```
 
-The server uses newline-delimited JSON-RPC over stdin/stdout and supports MCP `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, progress/cancellation notifications, and the `lumislice://session/state` resource. The global registry has 98 tools; headless discovery advertises 90, while GUI discovery is scoped to live operations and read-only mode. Coverage includes project/model/settings, mesh preparation, supports, slicing/export, layer editing and PNG I/O, custom profiles, calibration, network devices, and photo generation. Revisions and request IDs protect against stale or repeated mutations.
+The server uses newline-delimited JSON-RPC over stdin/stdout and supports MCP `initialize`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, progress/cancellation notifications, and the `lumislice://session/state` resource. The global registry has 109 tools; headless discovery advertises 100, while GUI discovery is scoped to live operations and read-only mode. Coverage includes project/model/settings, mesh preparation, supports, slicing/export, layer editing and PNG I/O, custom profiles, calibration, network devices, and photo generation. Revisions and request IDs protect against stale or repeated mutations.
 
 A typical MCP client configuration is:
 

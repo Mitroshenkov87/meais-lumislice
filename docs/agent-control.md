@@ -1,6 +1,6 @@
 # AI-agent control: MCP, CLI and live GUI automation
 
-MEAIS Lumislice exposes structured local control through the Model Context Protocol (MCP), equivalent `lumislice control` commands, and an opt-in running-GUI backend. The control registry contains 98 tools. Headless MCP advertises 90 of them; the 8 `gui.*` tools require a GUI backend. All eight GUI operations are implemented through the existing egui-thread envelope, while discovery of other operations is limited to the GUI's implemented subset. Read-only GUI attachment advertises only read-only tools.
+MEAIS Lumislice exposes structured local control through the Model Context Protocol (MCP), equivalent `lumislice control` commands, and an opt-in running-GUI backend. The control registry contains 109 tools. Headless MCP advertises 100 of them; the 9 `gui.*` tools require a GUI backend. All nine GUI operations are implemented through the existing egui-thread envelope, while discovery of other operations is limited to the GUI's implemented subset. Read-only GUI attachment advertises only read-only tools.
 
 The protocol uses newline-delimited JSON-RPC 2.0 over stdin/stdout with MCP protocol version `2025-06-18`. Logs go to stderr; stdout carries protocol messages only. Tool discovery includes JSON input/output schemas and read-only, destructive, and long-running annotations.
 
@@ -117,15 +117,15 @@ A successful scene mutation is applied only if its starting revision is still cu
 | --- | --- |
 | Session and operations | `session.info`, `session.capabilities`, `operation.status`, `operation.wait`, `operation.cancel`, `events.read`, `audit.read` |
 | Project | `project.new`, `project.open`, `project.save`, `project.save_as`, `project.close`, `project.get_state`, `project.undo`, `project.redo` |
-| Models and scene | `model.import`, `model.list`, `model.select`, `model.duplicate`, `model.delete`, `model.transform`, `model.mirror`, `model.rotate_90`, `model.lay_on_plate`, `model.auto_orient`, `model.fit_to_plate`, `model.export`, `scene.arrange`, `scene.bounds` |
-| Mesh | `mesh.analyze`, `mesh.repair`, `mesh.prepare`, `mesh.thickness`, `mesh.hollow`, `mesh.auto_drain`, `mesh.add_drain`, `mesh.list_recipe_drains`, `mesh.add_recipe_drain`, `mesh.update_recipe_drain`, `mesh.delete_recipe_drain`, `mesh.clear_analysis` |
+| Models and scene | `model.import`, `model.list`, `model.select`, `model.duplicate`, `model.delete`, `model.transform`, `model.mirror`, `model.rotate_90`, `model.lay_on_plate`, `model.auto_orient`, `model.fit_to_plate`, `model.export`, `model.export_batch`, `model.array`, `scene.align`, `scene.distribute`, `scene.arrange`, `scene.pack_3d`, `scene.bounds` |
+| Mesh | `mesh.cut`, `mesh.analyze`, `mesh.add_image_label`, `mesh.outer_wrap`, `mesh.repair`, `mesh.prepare`, `mesh.thickness`, `mesh.hollow`, `mesh.auto_drain`, `mesh.add_drain`, `mesh.list_recipe_drains`, `mesh.add_recipe_drain`, `mesh.update_recipe_drain`, `mesh.delete_recipe_drain`, `mesh.clear_analysis` |
 | Supports | `supports.auto`, `supports.list`, `supports.add`, `supports.move`, `supports.delete`, `supports.clear`, `supports.get_settings`, `supports.set_settings`, `supports.list_regions`, `supports.paint_region`, `supports.update_region`, `supports.delete_region` |
 | Configuration | `settings.get`, `settings.update`, `settings.reset`, `printer.list`, `printer.get`, `printer.select`, `printer.import_from_file`, `printer.save_custom`, `resin.list`, `resin.select`, `resin.save_custom`, `resin.delete_custom` |
 | Slice and export | `job.slice`, `job.get_state`, `job.estimate`, `job.export`, `job.inspect_file`, `calibration.generate` |
 | Layers | `layer.list`, `layer.get`, `layer.render`, `layer.get_params`, `layer.set_params`, `layer.analyze`, `layer.list_issues`, `layer.edit`, `layer.import_png`, `layer.export_png` |
 | Generation | `generation.from_photo`, `generation.from_text`, `generation.status`, `generation.cancel`, `generation.retry`, `generation.list_models`, `generation.download_model`, `generation.insert_artifact` |
 | Printer connection | `printer.discover`, `printer.network_status`, `printer.send` |
-| Live GUI | `gui.get_state`, `gui.screenshot`, `gui.set_tab`, `gui.set_view`, `gui.set_camera`, `gui.focus_model`, `gui.focus_layer`, `gui.show_notification` |
+| Live GUI | `gui.get_state`, `gui.screenshot`, `gui.set_tab`, `gui.set_view`, `gui.set_camera`, `gui.set_section`, `gui.focus_model`, `gui.focus_layer`, `gui.show_notification` |
 
 Layer numbers in agent arguments are one-based. Pixel strokes support `add`, `subtract`, and `replace`, a grayscale value, a radius up to 256 pixels, and up to 1,024 points. PNG import checks the inclusive range, resolution, and grayscale data before changing the job. PNG export uses atomic writes.
 
