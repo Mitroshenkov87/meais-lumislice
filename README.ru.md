@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <b>Сайт: <a href="https://mitroshenkov87.github.io/meais-lumislice/ru/">mitroshenkov87.github.io/meais-lumislice</a></b> — скачать, установка и скриншоты
+  <b>Сайт: <a href="https://mitroshenkov87.github.io/meais-lumislice/">mitroshenkov87.github.io/meais-lumislice</a></b> — скачать, установка и скриншоты
 </p>
 
 **MEAIS Lumislice — бесплатный слайсер с открытым кодом для фотополимерных (MSLA / LCD / DLP) 3D-принтеров.** Выберите принтер из встроенного списка из 198 моделей, загрузите модель, добавьте поддержки, нарежьте и сохраните файл, который читает ваш принтер. Без регистрации и телеметрии, работает без интернета в Windows и Linux.

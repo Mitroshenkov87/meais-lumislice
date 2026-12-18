@@ -232,29 +232,6 @@ pre code {
   gap: 14px;
 }
 
-.lang-switch {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  font-size: 0.9rem;
-  color: var(--border);
-}
-
-.lang-switch a {
-  color: var(--muted);
-  text-decoration: none;
-  padding: 4px 7px;
-  border-radius: 6px;
-}
-
-.lang-switch a:hover {
-  color: var(--text);
-}
-
-.lang-switch a[aria-current="page"] {
-  color: var(--gold);
-  font-weight: 700;
-}
 
 .gh-link {
   display: inline-flex;
@@ -550,7 +527,7 @@ pre code {
 
 .hero-shot img {
   width: 100%;
-  aspect-ratio: 1441 / 920;
+  aspect-ratio: 1440 / 900;
 }
 
 /* ---------- Sections ---------- */
@@ -720,7 +697,7 @@ pre code {
 
 .shot img {
   width: 100%;
-  aspect-ratio: 1441 / 920;
+  aspect-ratio: 1440 / 900;
   object-fit: cover;
   border-bottom: 1px solid var(--border);
 }

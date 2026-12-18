@@ -1,4 +1,4 @@
-/* Lumislice landing page: language switch, OS detection, release links, lightbox, tabs. */
+/* Lumislice landing page: OS detection, release links, lightbox, tabs. */
 (function () {
   'use strict';
 
@@ -14,15 +14,6 @@
   function $all(sel, ctx) {
     return Array.prototype.slice.call((ctx || document).querySelectorAll(sel));
   }
-
-  /* ---------- Language switch: remember the choice ---------- */
-  $all('[data-set-lang]').forEach(function (a) {
-    a.addEventListener('click', function () {
-      try {
-        localStorage.setItem('lumislice-lang', a.getAttribute('data-set-lang'));
-      } catch (e) { /* storage disabled */ }
-    });
-  });
 
   /* ---------- OS detection ---------- */
   function detectOS() {
