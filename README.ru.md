@@ -51,6 +51,8 @@
 
 Последняя сборка лежит на **[странице релизов](https://github.com/Mitroshenkov87/meais-lumislice/releases)**. Контрольные суммы всех файлов — в `SHA256SUMS.txt`.
 
+Руководство пользователя (PDF, на английском): **[User Guide (PDF)](https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide.pdf)**, копия — [в релизе v10.12.0](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.12.0/MEAIS-Lumislice-v10.12.0-User-Guide.pdf).
+
 ### Windows 10 / 11 (64 бита)
 
 **Установщик (рекомендуется).** Скачайте `lumislice-<версия>-windows-x86_64-setup.exe` и запустите. Он создаст ярлыки в меню «Пуск» и на рабочем столе, свяжет файлы проектов `.lmsproj`, а удалить программу можно через «Параметры → Приложения». По умолчанию ставится для текущего пользователя; в окне установки можно выбрать установку для всех.
