@@ -51,7 +51,7 @@
 
 Последняя сборка лежит на **[странице релизов](https://github.com/Mitroshenkov87/meais-lumislice/releases)**. Контрольные суммы всех файлов — в `SHA256SUMS.txt`.
 
-Руководство пользователя (PDF, на английском): **[User Guide (PDF)](https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide.pdf)**, копия — [в релизе v10.12.0](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.12.0/MEAIS-Lumislice-v10.12.0-User-Guide.pdf).
+Руководство пользователя (PDF): на русском — **[Руководство пользователя (PDF, RU)](https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide-RU.pdf)**, копия — [в релизе v10.12.0](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.12.0/MEAIS-Lumislice-v10.12.0-User-Guide-RU.pdf); на английском — **[User Guide (PDF, EN)](https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide.pdf)**, копия — [в релизе v10.12.0](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.12.0/MEAIS-Lumislice-v10.12.0-User-Guide.pdf).
 
 ### Windows 10 / 11 (64 бита)
 

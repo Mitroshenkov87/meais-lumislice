@@ -13,7 +13,8 @@
   <a href="https://mitroshenkov87.github.io/meais-lumislice/">Website</a> ·
   <a href="https://github.com/Mitroshenkov87/meais-lumislice/releases/tag/v10.12.0">Download 10.12.0</a> ·
   <a href="docs/install-and-usage.md">Install guide</a> ·
-  <a href="https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide.pdf">User Guide (PDF)</a>
+  <a href="https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide.pdf">User Guide (PDF, EN)</a> ·
+  <a href="https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide-RU.pdf">User Guide (PDF, RU)</a>
 </p>
 
 <p align="center">
@@ -112,7 +113,8 @@ On Windows, use `lumislice-cli.exe`. Run `lumislice-cli --help` for all geometry
 
 ## Documentation
 
-- [User Guide (PDF), v10.12.0](https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide.pdf) ([release asset](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.12.0/MEAIS-Lumislice-v10.12.0-User-Guide.pdf))
+- [User Guide (PDF, EN), v10.12.0](https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide.pdf) ([release asset](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.12.0/MEAIS-Lumislice-v10.12.0-User-Guide.pdf))
+- [User Guide (PDF, RU), v10.12.0](https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide-RU.pdf) ([release asset](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.12.0/MEAIS-Lumislice-v10.12.0-User-Guide-RU.pdf))
 - [Installation, verification, usage, and uninstall](docs/install-and-usage.md)
 - [Windows GPU setup](docs/windows-gpu-setup.md)
 - [Command-line slicer](docs/cli.md)
