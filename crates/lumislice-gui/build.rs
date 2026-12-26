@@ -22,7 +22,7 @@ fn embed_windows_resources() {
         .set("CompanyName", "Lumislice contributors")
         .set(
             "LegalCopyright",
-            "Lumislice contributors, MIT OR Apache-2.0",
+            "Aleksandr Mitroshenkov, Apache 2.0-NC",
         )
         .set("OriginalFilename", "lumislice.exe");
     if let Err(error) = resource.compile() {

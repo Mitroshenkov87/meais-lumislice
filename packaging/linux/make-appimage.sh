@@ -77,7 +77,7 @@ for size in 64 256 512; do
 done
 install -m 0644 "${repo_dir}/assets/cube.stl" "${repo_dir}/assets/overhang.stl" "${repo_dir}/assets/scorpion-girl-1to20.stl" \
     "${appdir}/usr/share/lumislice/samples/"
-install -m 0644 "${repo_dir}/LICENSE-MIT" "${repo_dir}/LICENSE-APACHE" \
+install -m 0644 "${repo_dir}/LICENSE" \
     "${appdir}/usr/share/doc/lumislice/"
 cp -R "$generation_dir" "${appdir}/usr/lib/lumislice/generation"
 

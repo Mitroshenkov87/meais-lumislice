@@ -1258,3 +1258,85 @@ html:not(.js) .tabs {
 .known-list li + li {
   margin-top: 6px;
 }
+
+/* ---------- Support ---------- */
+
+.support-card {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 24px 28px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.support-meta {
+  margin-bottom: 12px;
+}
+
+.support-net {
+  display: inline-block;
+  color: var(--gold);
+  font-size: 0.88rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.support-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.support-addr {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.96rem;
+  color: var(--text);
+  word-break: break-all;
+  background: none;
+  padding: 0;
+}
+
+.support-copy {
+  flex: 0 0 auto;
+  padding: 8px 16px;
+  border: 1px solid var(--gold);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.support-copy:hover,
+.support-copy.is-done {
+  background: var(--gold);
+  color: var(--bg);
+}
+
+.support-note {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.footer-badge {
+  margin-top: 12px !important;
+}
+
+.footer-badge img {
+  height: 20px;
+  width: auto;
+  margin-bottom: 0;
+  vertical-align: middle;
+}

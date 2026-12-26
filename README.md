@@ -9,6 +9,10 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/delip/declauded"><img src="https://raw.githubusercontent.com/delip/declauded/main/declauded.svg" alt="declauded" height="20"></a>
+</p>
+
+<p align="center">
   <b>English</b> · <a href="README.ru.md">Russian README</a><br>
   <a href="https://mitroshenkov87.github.io/meais-lumislice/">Website</a> ·
   <a href="https://github.com/Mitroshenkov87/meais-lumislice/releases/tag/v10.12.0">Download 10.12.0</a> ·
@@ -136,6 +140,18 @@ cargo run --release -p lumislice-cli -- --help
 cargo test --workspace
 ```
 
+## Support
+
+**TRON (TRC-20) · USDT or TRX**
+
+```text
+TYveZBXaSpM4FEHa6iGrc7A6zuLfS4z3x6
+```
+
+Donations go to AI tokens used to develop the app.
+
 ## License
 
-MEAIS Lumislice is available under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
+MEAIS Lumislice is licensed under [Apache 2.0-NC](LICENSE) ([no-claude.com](https://no-claude.com/)).
+
+[![declauded](https://raw.githubusercontent.com/delip/declauded/main/declauded.svg)](https://github.com/delip/declauded)

@@ -181,6 +181,33 @@
     });
   }
 
+
+  /* ---------- Copy buttons on wallet / inline text ---------- */
+  $all('[data-copy-text]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var val = btn.getAttribute('data-copy-text') || '';
+      var done = function () {
+        btn.textContent = T.copied;
+        btn.classList.add('is-done');
+        setTimeout(function () {
+          btn.textContent = T.copy;
+          btn.classList.remove('is-done');
+        }, 1800);
+      };
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(val).then(done);
+      } else {
+        var ta = document.createElement('textarea');
+        ta.value = val;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); done(); } finally { document.body.removeChild(ta); }
+      }
+    });
+  });
+
   /* ---------- Lightbox ---------- */
   var shots = $all('[data-lightbox]');
   if (!shots.length) return;

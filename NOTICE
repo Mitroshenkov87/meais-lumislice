@@ -1,6 +1,6 @@
 Lumislice
 
-Lumislice is licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE.
+MEAIS Lumislice is licensed under Apache 2.0-NC (https://no-claude.com/). See LICENSE.
 
 This application uses manifold-rust and the Manifold geometry kernel:
 - manifold-rust: pure Rust port by Lars Brubaker, sponsored by MatterHackers, licensed under Apache-2.0.

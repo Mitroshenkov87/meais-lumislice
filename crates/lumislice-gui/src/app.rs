@@ -369,9 +369,11 @@ pub struct LumisliceApp {
     section_pending: Option<([u32; 4], u64, bool)>,
     section_computed: Option<([u32; 4], u64, bool)>,
     splash_texture: Option<egui::TextureHandle>,
+    declauded_texture: Option<egui::TextureHandle>,
     splash_started: Instant,
     splash_duration: Duration,
     show_about: bool,
+    support_copied_at: Option<Instant>,
     show_command_palette: bool,
     command_palette_query: String,
     command_palette_selected: usize,
@@ -746,9 +748,11 @@ impl LumisliceApp {
             section_pending: None,
             section_computed: None,
             splash_texture: branding::splash_texture(&cc.egui_ctx),
+            declauded_texture: branding::declauded_texture(&cc.egui_ctx),
             splash_started: Instant::now(),
             splash_duration,
             show_about: false,
+            support_copied_at: None,
             show_command_palette: false,
             command_palette_query: String::new(),
             command_palette_selected: 0,
@@ -10137,25 +10141,138 @@ impl LumisliceApp {
         if !self.show_about {
             return;
         }
+        let mut open = self.show_about;
+        let license_label = self.t(Text::AboutLicense).to_owned();
+        let support_heading = self.t(Text::AboutSupport).to_owned();
+        let support_network = self.t(Text::AboutSupportNetwork).to_owned();
+        let support_note = self.t(Text::AboutSupportNote).to_owned();
+        let copy_label = self.t(Text::Copy).to_owned();
+        let copied_label = self.t(Text::Copied).to_owned();
+
         egui::Window::new("MEAIS Lumislice")
-            .open(&mut self.show_about)
+            .open(&mut open)
             .resizable(false)
             .collapsible(false)
+            .default_width(450.0)
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     if let Some(texture) = &self.splash_texture {
                         ui.add(
-                            egui::Image::new(texture).fit_to_exact_size(egui::vec2(480.0, 270.0)),
+                            egui::Image::new(texture).fit_to_exact_size(egui::vec2(420.0, 236.0)),
                         );
                     }
+                    ui.add_space(6.0);
                     ui.label(
                         RichText::new("MEAIS Lumislice")
-                            .size(32.0)
+                            .size(26.0)
+                            .strong()
                             .color(theme::TEXT),
                     );
-                    ui.label(RichText::new(crate::branding::display_version()).size(20.0));
+                    ui.label(
+                        RichText::new(branding::display_version())
+                            .size(16.0)
+                            .color(theme::MUTED),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("{license_label}:"))
+                                .color(theme::MUTED),
+                        );
+                        ui.hyperlink_to(
+                            RichText::new(branding::LICENSE_NAME)
+                                .strong()
+                                .color(theme::ACCENT),
+                            branding::LICENSE_URL,
+                        );
+                        ui.add_space(8.0);
+                        if let Some(badge) = &self.declauded_texture {
+                            let resp = ui
+                                .add(
+                                    egui::Image::new(badge)
+                                        .fit_to_exact_size(egui::vec2(94.0, 20.0))
+                                        .sense(egui::Sense::click()),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(branding::DECLAUDED_URL);
+                            if resp.clicked() {
+                                ui.ctx()
+                                    .open_url(egui::OpenUrl::new_tab(branding::DECLAUDED_URL));
+                            }
+                        }
+                    });
                 });
+
+                ui.add_space(10.0);
+                egui::Frame::new()
+                    .fill(theme::FIELD)
+                    .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_min_width(410.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(&support_heading)
+                                    .strong()
+                                    .color(theme::TEXT),
+                            );
+                            ui.label(
+                                RichText::new(&support_network)
+                                    .small()
+                                    .color(theme::ACCENT),
+                            );
+                        });
+                        ui.add_space(6.0);
+                        let recently_copied = self
+                            .support_copied_at
+                            .is_some_and(|at| at.elapsed() < Duration::from_secs(2));
+                        if recently_copied {
+                            ui.ctx().request_repaint_after(Duration::from_millis(250));
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(branding::SUPPORT_WALLET)
+                                    .monospace()
+                                    .color(theme::TEXT),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let btn_text = if recently_copied {
+                                        RichText::new(&copied_label)
+                                            .strong()
+                                            .color(theme::BACKGROUND)
+                                    } else {
+                                        RichText::new(&copy_label)
+                                            .strong()
+                                            .color(theme::TEXT)
+                                    };
+                                    let btn = if recently_copied {
+                                        egui::Button::new(btn_text)
+                                            .fill(theme::ACCENT)
+                                            .stroke(egui::Stroke::new(1.0, theme::ACCENT))
+                                    } else {
+                                        egui::Button::new(btn_text)
+                                            .fill(theme::ACCENT_DARK)
+                                            .stroke(egui::Stroke::new(1.0, theme::ACCENT))
+                                    };
+                                    if ui.add(btn).clicked() {
+                                        ui.ctx().copy_text(branding::SUPPORT_WALLET.to_owned());
+                                        self.support_copied_at = Some(Instant::now());
+                                    }
+                                },
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(&support_note)
+                                .small()
+                                .color(theme::MUTED),
+                        );
+                    });
             });
+        self.show_about = open;
     }
 }
 

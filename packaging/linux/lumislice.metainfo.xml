@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>io.github.mitroshenkov87.lumislice</id>
   <metadata_license>MIT</metadata_license>
-  <project_license>MIT OR Apache-2.0</project_license>
+  <project_license>LicenseRef-Apache-2.0-NC</project_license>
   <name>MEAIS Lumislice</name>
   <summary>Resin 3D printer slicer</summary>
   <summary xml:lang="ru">Слайсер для фотополимерных 3D-принтеров</summary>

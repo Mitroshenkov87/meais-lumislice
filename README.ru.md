@@ -9,6 +9,10 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/delip/declauded"><img src="https://raw.githubusercontent.com/delip/declauded/main/declauded.svg" alt="declauded" height="20"></a>
+</p>
+
+<p align="center">
   <a href="README.md">English</a> · <b>Русский</b>
 </p>
 
@@ -125,6 +129,18 @@ cargo test --workspace
 - Автоориентация может оставить стоящую фигуру вертикально, хотя наклон на 30–45° подошёл бы для печати лучше; при необходимости поверните её вручную.
 - Установщик для Windows собран и проверен в CI, но на реальном компьютере с Windows ещё не проверялся.
 
+## Поддержать
+
+**TRON (TRC-20) · USDT или TRX**
+
+```text
+TYveZBXaSpM4FEHa6iGrc7A6zuLfS4z3x6
+```
+
+Пожертвования идут на AI-токены для разработки приложения.
+
 ## Лицензия
 
-MEAIS Lumislice распространяется по выбору под лицензией **MIT** ([LICENSE-MIT](LICENSE-MIT)) или **Apache License 2.0** ([LICENSE-APACHE](LICENSE-APACHE)). Сторонние компоненты с открытым кодом сохраняют свои лицензии.
+MEAIS Lumislice распространяется под лицензией **[Apache 2.0-NC](LICENSE)** ([no-claude.com](https://no-claude.com/)). Сторонние компоненты с открытым кодом сохраняют свои лицензии.
+
+[![declauded](https://raw.githubusercontent.com/delip/declauded/main/declauded.svg)](https://github.com/delip/declauded)

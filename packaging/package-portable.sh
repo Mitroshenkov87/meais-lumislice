@@ -10,7 +10,7 @@
 #   lumislice-cli[.exe]    command-line tool
 #   samples/               cube.stl, overhang.stl, scorpion-girl-1to20.stl
 #   generation/            Vulkan sidecars, MDL manifests and third-party notices
-#   LICENSE-MIT, LICENSE-APACHE
+#   LICENSE
 #
 # LUMISLICE_GENERATION_DIR must name a directory produced by generation/stage.py.
 # The zip is created with 7z when available (Windows runners), otherwise with
@@ -64,7 +64,7 @@ cp "$gui_binary" "${stage}/lumislice${exe}"
 cp "$cli_binary" "${stage}/lumislice-cli${exe}"
 chmod 0755 "${stage}/lumislice${exe}" "${stage}/lumislice-cli${exe}"
 cp "${repo_dir}/assets/cube.stl" "${repo_dir}/assets/overhang.stl" "${repo_dir}/assets/scorpion-girl-1to20.stl" "${stage}/samples/"
-cp "${repo_dir}/LICENSE-MIT" "${repo_dir}/LICENSE-APACHE" "${stage}/"
+cp "${repo_dir}/LICENSE" "${stage}/"
 cp -R "$generation_dir" "${stage}/generation"
 
 if [[ "$os" == linux ]]; then

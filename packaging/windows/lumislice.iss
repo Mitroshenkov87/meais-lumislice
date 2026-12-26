@@ -1,4 +1,4 @@
-﻿; Lumislice installer script for Inno Setup 6.
+; Lumislice installer script for Inno Setup 6.
 ;
 ; Build from the repository root, for example:
 ;   ISCC.exe /DAppVersion=10.12.0 /DArtifactVersion=v10.12.0 ^
@@ -46,7 +46,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-LicenseFile={#RepoDir}\LICENSE-MIT
+LicenseFile={#RepoDir}\LICENSE
 SetupIconFile={#RepoDir}\assets\branding\lumislice.ico
 UninstallDisplayIcon={app}\{#AppExeName}
 UninstallDisplayName={#AppName}
@@ -75,8 +75,7 @@ Name: "assoc"; Description: "{cm:AssocFileExtension,MEAIS Lumislice,.lmsproj}"
 Source: "{#SourceDir}\lumislice.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\lumislice-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\generation\*"; DestDir: "{app}\generation"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#RepoDir}\LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#RepoDir}\LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoDir}\assets\cube.stl"; DestDir: "{app}\samples"; Flags: ignoreversion
 Source: "{#RepoDir}\assets\overhang.stl"; DestDir: "{app}\samples"; Flags: ignoreversion
 Source: "{#RepoDir}\assets\scorpion-girl-1to20.stl"; DestDir: "{app}\samples"; Flags: ignoreversion

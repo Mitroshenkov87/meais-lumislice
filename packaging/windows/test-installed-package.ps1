@@ -98,7 +98,7 @@ function Test-Shortcut {
 function Test-Installation {
     foreach ($file in @(
         'lumislice.exe', 'lumislice-cli.exe', 'unins000.exe',
-        'LICENSE-MIT', 'LICENSE-APACHE', 'samples\cube.stl',
+        'LICENSE', 'samples\cube.stl',
         'samples\overhang.stl', 'samples\scorpion-girl-1to20.stl')) {
         Assert-Check (Test-Path -LiteralPath (Join-Path $InstallDir $file) -PathType Leaf) "missing after install: $file"
     }
@@ -219,7 +219,7 @@ Assert-Check ($process.ExitCode -eq 0) "uninstaller failed ($($process.ExitCode)
 Wait-ForUninstall
 foreach ($file in @(
     'lumislice.exe', 'lumislice-cli.exe', 'unins000.exe', 'unins000.dat',
-    'LICENSE-MIT', 'LICENSE-APACHE', 'samples\cube.stl',
+    'LICENSE', 'samples\cube.stl',
     'samples\overhang.stl', 'samples\scorpion-girl-1to20.stl')) {
     Assert-Check (-not (Test-Path -LiteralPath (Join-Path $InstallDir $file))) "file survived uninstall: $file"
 }

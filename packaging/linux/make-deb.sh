@@ -73,7 +73,7 @@ for size in 64 256 512; do
 done
 install -m 0644 "${repo_dir}/assets/cube.stl" "${repo_dir}/assets/overhang.stl" "${repo_dir}/assets/scorpion-girl-1to20.stl" \
     "${root}/usr/share/lumislice/samples/"
-install -m 0644 "${repo_dir}/LICENSE-MIT" "${repo_dir}/LICENSE-APACHE" \
+install -m 0644 "${repo_dir}/LICENSE" \
     "${root}/usr/share/doc/lumislice/"
 cp -R "$generation_dir" "${root}/usr/lib/lumislice/generation"
 
@@ -85,12 +85,11 @@ Upstream-Contact: Lumislice contributors
 Source: https://github.com/Mitroshenkov87/meais-lumislice
 
 Files: *
-Copyright: Lumislice contributors
-License: MIT or Apache-2.0
- Lumislice is dual-licensed under the MIT license and the Apache License,
- Version 2.0, at your option. The full license texts are installed as
- /usr/share/doc/lumislice/LICENSE-MIT and
- /usr/share/doc/lumislice/LICENSE-APACHE and reproduced below.
+Copyright: 2026 Aleksandr Mitroshenkov
+License: Apache-2.0-NC
+ MEAIS Lumislice is licensed under the Apache 2.0-NC License
+ (https://no-claude.com/). The full license text is installed as
+ /usr/share/doc/lumislice/LICENSE and reproduced below.
 
 Files: usr/lib/lumislice/generation/lumislice-gen-vulkan
 Copyright: 2026 FerrisMind
@@ -106,11 +105,9 @@ License: MIT or Apache-2.0
  Additional upstream copyright and licence notices are installed beside these
  files in licenses/NOTICES.txt and the component-specific licence texts.
 
-License: MIT
+License: Apache-2.0-NC
 EOF
-    sed -e 's/^$/./' -e 's/^/ /' "${repo_dir}/LICENSE-MIT"
-    printf '\nLicense: Apache-2.0\n'
-    sed -e 's/^$/./' -e 's/^/ /' "${repo_dir}/LICENSE-APACHE"
+    sed -e 's/^$/./' -e 's/^/ /' "${repo_dir}/LICENSE"
 } >"${root}/usr/share/doc/lumislice/copyright"
 chmod 0644 "${root}/usr/share/doc/lumislice/copyright"
 

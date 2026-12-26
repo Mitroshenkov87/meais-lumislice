@@ -11,6 +11,6 @@ job is a review of this bootstrap. Hand-edited code is not added after this poin
 the box only does plumbing (moving files, running cargo, committing).
 
 ## License
-Licensed under **MIT OR Apache-2.0** (owner's decision, 2026-12-09): our own
-code is MIT or Apache-2.0; third-party open-source components keep their own
-licenses. See LICENSE-MIT and LICENSE-APACHE.
+Licensed under **Apache 2.0-NC** (<https://no-claude.com/>): our own
+code is Apache 2.0-NC; third-party open-source components keep their own
+licenses. See LICENSE.
