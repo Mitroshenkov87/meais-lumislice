@@ -37,7 +37,7 @@ pub use infill::{hollow_with_options, HollowingOptions};
 
 pub const DEFAULT_WALL_THICKNESS_MM: f32 = 2.0;
 pub const DEFAULT_DRAIN_HOLE_DIAMETER_MM: f32 = 5.0;
-pub const DEFAULT_INFILL_DENSITY_PERCENT: f32 = 30.0;
+pub const DEFAULT_INFILL_DENSITY_PERCENT: f32 = 0.0;
 
 #[derive(Clone, Debug)]
 pub(crate) struct IndexedMesh {

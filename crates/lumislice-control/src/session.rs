@@ -2612,7 +2612,7 @@ fn prepare_mesh_operation(
             debug_assert_eq!(args.model_id, model_id);
             MeshOperation::Hollow(lumislice_mesh_ops::HollowingOptions {
                 wall_thickness_mm: args.wall_thickness_mm,
-                infill_density_percent: args.infill_density_percent.unwrap_or(30.0),
+                infill_density_percent: args.infill_density_percent.unwrap_or(0.0),
                 infill_pattern: args.infill_pattern.unwrap_or_default(),
                 infill_cell_size_mm: args.infill_cell_size_mm.unwrap_or(0.0),
                 drain: args.drain.unwrap_or(true),
@@ -3755,6 +3755,29 @@ mod tests {
         assert_ne!(session.scene.model(model_id).unwrap().mesh.tris, original);
         execute(&mut session, "project.undo", json!({}), "outer-wrap-undo");
         assert_eq!(session.scene.model(model_id).unwrap().mesh.tris, original);
+    }
+
+    #[test]
+    fn mesh_hollow_defaults_to_zero_infill_and_preserves_explicit_30() {
+        let (session, model_id) = small_session();
+        let default_options = |args: Value| {
+            let (_, _, operation) =
+                prepare_mesh_operation("mesh.hollow", args, &session.scene).unwrap();
+            match operation {
+                MeshOperation::Hollow(options) => options.infill_density_percent,
+                _ => panic!("expected hollowing operation"),
+            }
+        };
+        assert_eq!(
+            default_options(json!({"model_id": model_id, "wall_thickness_mm": 1.5})),
+            0.0
+        );
+        assert_eq!(
+            default_options(
+                json!({"model_id": model_id, "wall_thickness_mm": 1.5, "infill_density_percent": 30.0})
+            ),
+            30.0
+        );
     }
 
     #[test]

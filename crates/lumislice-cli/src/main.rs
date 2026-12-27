@@ -59,7 +59,7 @@ Options:
   --wall-thickness <mm>   Hollow wall thickness (default: 2.0)
   --drain-hole-diameter <mm>
                           Vertical drain-hole diameter (default: 5.0)
-  --infill-density <%>    Lattice density when hollowing; 0 leaves it empty (default: 30)
+  --infill-density <%>    Lattice density when hollowing; 0 leaves it empty (default: 0)
   --orientation-objective <objective>
                           Auto-orient: balanced, support_area, minimum_height,
                           minimum_cross_section, protected_face, weighted, support_aware
@@ -145,7 +145,7 @@ impl Default for Config {
             wall_thickness_mm: 2.0,
             drain_holes: false,
             drain_hole_diameter_mm: 5.0,
-            infill_density_percent: 30.0,
+            infill_density_percent: 0.0,
             orientation: None,
             supports: None,
             support_structure: lumislice_supports::SupportStructure::Pillars,
@@ -1075,6 +1075,26 @@ mod tests {
         assert_eq!(configured.wall_thickness_mm, 2.5);
         assert_eq!(configured.drain_hole_diameter_mm, 4.0);
         assert_eq!(configured.infill_density_percent, 35.0);
+
+        let default_hollow = parse_args([
+            "in.stl".into(),
+            "out.ctb".into(),
+            "--hollow".into(),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(default_hollow.infill_density_percent, 0.0);
+
+        let explicit_30 = parse_args([
+            "in.stl".into(),
+            "out.ctb".into(),
+            "--hollow".into(),
+            "--infill-density".into(),
+            "30".into(),
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(explicit_30.infill_density_percent, 30.0);
         assert_eq!(
             configured.supports,
             Some(lumislice_supports::SupportLevel::Medium)

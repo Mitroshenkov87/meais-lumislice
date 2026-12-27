@@ -56,7 +56,7 @@ Hollow the model with a 2 mm wall and automatically add a 5 mm vertical drain ho
 cargo run --release -p lumislice-cli -- assets/cube.stl hollow-cube.ctb --hollow --wall-thickness 2 --drain-hole-diameter 5 --resolution-x 64 --resolution-y 64 --display-mm-x 12.8 --display-mm-y 12.8 --machine-z 20
 ```
 
-`--infill-density` sets the three-axis lattice density as a percentage when hollowing; `0` leaves the cavity empty (default: `30`). The mesh pipeline performs hollowing, lattice generation, and drain-hole subtraction before layer generation.
+`--infill-density` sets the three-axis lattice density as a percentage when hollowing; `0` leaves the cavity empty (default: `0`). The mesh pipeline performs hollowing, lattice generation, and drain-hole subtraction before layer generation.
 
 Add medium supports using the embedded support profiles:
 

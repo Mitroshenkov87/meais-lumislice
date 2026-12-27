@@ -41,7 +41,7 @@ impl Default for HollowingSettings {
             wall_thickness_mm: 2.0,
             drain: true,
             drain_diameter_mm: 5.0,
-            infill_density_percent: 30.0,
+            infill_density_percent: 0.0,
             infill_pattern: lumislice_core::LatticePattern::ThreeAxis,
             infill_cell_size_mm: 0.0,
         }
@@ -867,6 +867,18 @@ mod tests {
     use crate::engine;
     use sha2::{Digest, Sha256};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn hollowing_settings_default_to_zero_infill_and_keep_stored_30() {
+        assert_eq!(HollowingSettings::default().infill_density_percent, 0.0);
+        let stored = HollowingSettings {
+            infill_density_percent: 30.0,
+            ..HollowingSettings::default()
+        };
+        let json = serde_json::to_string(&stored).unwrap();
+        let restored: HollowingSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.infill_density_percent, 30.0);
+    }
 
     fn output_path() -> PathBuf {
         let unique = SystemTime::now()

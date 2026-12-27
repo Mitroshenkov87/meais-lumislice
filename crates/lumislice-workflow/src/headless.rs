@@ -141,7 +141,7 @@ impl Default for Config {
             export: None,
             layer_height_mm: None,
             wall_thickness_mm: None,
-            infill_density_percent: 30.0,
+            infill_density_percent: 0.0,
             drain_diameter_mm: None,
             resin: None,
             format: None,
@@ -244,7 +244,8 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
     let mut export = None;
     let mut layer_height_mm = None;
     let mut wall_thickness_mm = None;
-    let mut infill_density_percent = 30.0;
+    let mut infill_density_percent = 0.0;
+    let mut infill_density_set = false;
     let mut drain_diameter_mm = None;
     let mut drain = true;
     let mut resin = None;
@@ -376,6 +377,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
                     return Err("--infill-density must be between 0 and 100".into());
                 }
                 infill_density_percent = number;
+                infill_density_set = true;
             }
             "--resin" => {
                 resin = Some(
@@ -491,7 +493,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Config, St
             || export.is_some()
             || layer_height_mm.is_some()
             || wall_thickness_mm.is_some()
-            || infill_density_percent != 30.0
+            || infill_density_set
             || drain_diameter_mm.is_some()
             || !drain
             || resin.is_some()
@@ -1318,6 +1320,23 @@ mod tests {
     #[test]
     fn inspection_rejects_slicing_options() {
         assert!(parse_args(args(&["--inspect", "job.ctb", "--open", "cube.stl"])).is_err());
+        assert!(
+            parse_args(args(&["--inspect", "job.ctb", "--infill-density", "30"])).is_err()
+        );
+        assert!(parse_args(args(&["--inspect", "job.ctb", "--infill-density", "0"])).is_err());
+    }
+
+    #[test]
+    fn infill_density_defaults_to_zero_and_parses_explicit_30() {
+        assert_eq!(Config::default().infill_density_percent, 0.0);
+        let base = ["--open", "cube.stl", "--printer", "elegoo-mars-3-pro", "--slice"];
+        let default_config = parse_args(args(&base)).unwrap();
+        assert_eq!(default_config.infill_density_percent, 0.0);
+
+        let mut explicit = base.to_vec();
+        explicit.extend(["--infill-density", "30"]);
+        let explicit_config = parse_args(args(&explicit)).unwrap();
+        assert_eq!(explicit_config.infill_density_percent, 30.0);
     }
 
     #[test]

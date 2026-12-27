@@ -583,7 +583,7 @@ impl LumisliceApp {
             wall_thickness_mm: preferences.wall_thickness,
             drain: preferences.drain,
             drain_diameter_mm: preferences.drain_diameter,
-            infill_density_percent: 30.0,
+            infill_density_percent: 0.0,
             ..crate::project::HollowingSettings::default()
         };
         initial_platform.supports.level = preferences
@@ -675,7 +675,7 @@ impl LumisliceApp {
             collision_report: None,
             collision_highlights: Arc::new(crate::collision::CollisionHighlightMap::new()),
             measurement: crate::measurement::Measurement::default(),
-            infill_density: 30.0,
+            infill_density: 0.0,
             infill_pattern: lumislice_core::LatticePattern::ThreeAxis,
             infill_cell_size: 0.0,
             drain_center: [0.0, 0.0, 0.0],
