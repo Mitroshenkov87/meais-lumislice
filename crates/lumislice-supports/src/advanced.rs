@@ -316,34 +316,43 @@ fn pillar_network(
     let mut network = SupportNetwork::default();
     for point in points {
         let profile = point.profile(global_profile.as_ref())?;
-        let radius = profile.pillar_diameter_mm * 0.5;
-        let lower = [
-            point.position[0],
-            point.position[1],
-            (point.position[2] - profile.contact_tip_length_mm).max(platform_z),
-        ];
-        network.segments.push(SupportSegment {
-            start: lower,
-            end: [
-                point.position[0],
-                point.position[1],
-                point.position[2] + profile.contact_depth_mm,
-            ],
-            start_radius_mm: profile.contact_tip_diameter_mm * 0.5,
-            end_radius_mm: profile.contact_diameter_mm * 0.5,
-            kind: SupportSegmentKind::Tip,
-        });
-        if lower[2] > platform_z {
-            network.segments.push(SupportSegment {
-                start: [point.position[0], point.position[1], platform_z],
-                end: lower,
-                start_radius_mm: radius,
-                end_radius_mm: radius,
-                kind: SupportSegmentKind::Trunk,
-            });
-        }
+        push_pillar_segments(point, platform_z, &profile, &mut network.segments);
     }
     Ok(network)
+}
+
+fn push_pillar_segments(
+    point: &SupportPoint,
+    platform_z: f32,
+    profile: &SupportProfile,
+    segments: &mut Vec<SupportSegment>,
+) {
+    let radius = profile.pillar_diameter_mm * 0.5;
+    let lower = [
+        point.position[0],
+        point.position[1],
+        (point.position[2] - profile.contact_tip_length_mm).max(platform_z),
+    ];
+    segments.push(SupportSegment {
+        start: lower,
+        end: [
+            point.position[0],
+            point.position[1],
+            point.position[2] + profile.contact_depth_mm,
+        ],
+        start_radius_mm: profile.contact_tip_diameter_mm * 0.5,
+        end_radius_mm: profile.contact_diameter_mm * 0.5,
+        kind: SupportSegmentKind::Tip,
+    });
+    if lower[2] > platform_z {
+        segments.push(SupportSegment {
+            start: [point.position[0], point.position[1], platform_z],
+            end: lower,
+            start_radius_mm: radius,
+            end_radius_mm: radius,
+            kind: SupportSegmentKind::Trunk,
+        });
+    }
 }
 
 fn add_group(
@@ -481,40 +490,12 @@ fn add_group(
 
     let mut added = false;
     for &index in indices {
-        let point = points[index];
+        let point = &points[index];
         let Ok(profile) = point.profile(global_profile.as_ref()) else {
             network.rejected_contacts.push(index);
             continue;
         };
-        let lower = [
-            point.position[0],
-            point.position[1],
-            (point.position[2] - profile.contact_tip_length_mm).max(platform_z),
-        ];
-        let base = [point.position[0], point.position[1], platform_z];
-        let radius = profile.pillar_diameter_mm * 0.5;
-        if avoidance.segment_hits(base, lower, radius + options.model_clearance_mm) {
-            network.rejected_contacts.push(index);
-            continue;
-        }
-        network.segments.push(SupportSegment {
-            start: base,
-            end: lower,
-            start_radius_mm: radius,
-            end_radius_mm: radius,
-            kind: SupportSegmentKind::Trunk,
-        });
-        network.segments.push(SupportSegment {
-            start: lower,
-            end: [
-                point.position[0],
-                point.position[1],
-                point.position[2] + profile.contact_depth_mm,
-            ],
-            start_radius_mm: profile.contact_tip_diameter_mm * 0.5,
-            end_radius_mm: profile.contact_diameter_mm * 0.5,
-            kind: SupportSegmentKind::Tip,
-        });
+        push_pillar_segments(point, platform_z, &profile, &mut network.segments);
         added = true;
     }
     added
@@ -1154,6 +1135,58 @@ mod tests {
                 .iter()
                 .any(|segment| segment.kind == SupportSegmentKind::Branch));
         }
+    }
+
+    #[test]
+    fn branches_fall_back_to_pillars_when_model_blocks_vertical_routes() {
+        let cuboid = |lo: [f32; 3], hi: [f32; 3]| {
+            let v = [
+                [lo[0], lo[1], lo[2]],
+                [hi[0], lo[1], lo[2]],
+                [hi[0], hi[1], lo[2]],
+                [lo[0], hi[1], lo[2]],
+                [lo[0], lo[1], hi[2]],
+                [hi[0], lo[1], hi[2]],
+                [hi[0], hi[1], hi[2]],
+                [lo[0], hi[1], hi[2]],
+            ];
+            let quad = |a: usize, b: usize, c: usize, d: usize| {
+                vec![[v[a], v[b], v[c]], [v[a], v[c], v[d]]]
+            };
+            let mut tris = Vec::new();
+            tris.extend(quad(0, 3, 2, 1));
+            tris.extend(quad(4, 5, 6, 7));
+            tris.extend(quad(0, 1, 5, 4));
+            tris.extend(quad(1, 2, 6, 5));
+            tris.extend(quad(2, 3, 7, 6));
+            tris.extend(quad(3, 0, 4, 7));
+            Mesh { tris }
+        };
+        let mut mesh = cuboid([-12.0, -12.0, 3.0], [12.0, 12.0, 5.0]);
+        mesh.tris
+            .extend(cuboid([-10.0, -10.0, 10.0], [10.0, 10.0, 12.0]).tris);
+        let mut profile = SupportProfile::load(SupportLevel::Medium).unwrap();
+        profile.structure = SupportStructure::Branches;
+        profile.crosslinks = false;
+        let points = [point(0.0, 10.0)];
+        let network = build_support_network_with_profile(&mesh, &points, 0.0, profile).unwrap();
+        assert!(network.rejected_contacts.is_empty());
+        assert!(network.segments.iter().any(|segment| {
+            segment.kind == SupportSegmentKind::Trunk && segment.start[2].abs() < 1.0e-4
+        }));
+        let solid = add_advanced_supports_with_profile(&mesh, &points, 0.0, profile).unwrap();
+        let solid_manifold = to_manifold(&solid).unwrap();
+        check_manifold(&solid_manifold, "fallback supports").unwrap();
+        assert!(solid_manifold.volume() > to_manifold(&mesh).unwrap().volume());
+        let min_z = solid
+            .tris
+            .iter()
+            .flat_map(|triangle| triangle.iter().map(|vertex| vertex[2]))
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            min_z.abs() <= 0.001,
+            "supports must reach platform, min z {min_z}"
+        );
     }
 
     #[test]

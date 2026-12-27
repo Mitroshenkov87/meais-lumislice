@@ -869,7 +869,11 @@ impl HeadlessSession {
                 Box::new(move |cancel, progress| {
                     progress.report(0, Some(1));
                     progress.check(&cancel)?;
-                    let bytes = engine::export_prepared_model(&mesh, &worker_temporary)?;
+                    let bytes = lumislice_workflow::mesh_io::save_model_with_format(
+                        &mesh,
+                        &worker_temporary,
+                        &path,
+                    )?;
                     progress.check(&cancel)?;
                     progress.report(1, Some(1));
                     Ok(WorkerOutcome {
@@ -3649,6 +3653,29 @@ mod tests {
     }
 
     #[test]
+    fn async_model_export_to_stl_uses_target_format_for_temporary_file() {
+        let (mut session, model_id) = small_session();
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("exported-model.stl");
+        let started = execute(
+            &mut session,
+            "model.export",
+            json!({"model_id": model_id, "path": target}),
+            "export-model-stl",
+        );
+        let result = wait(&mut session, &started);
+        assert_eq!(result.result["bytes"].as_u64(), Some(84 + 12 * 50));
+        let loaded = lumislice_workflow::mesh_io::load_model(&target).unwrap();
+        assert_eq!(loaded.tris.len(), 12);
+        assert_eq!(loaded.bounds().1, [10.0; 3]);
+        assert!(directory
+            .path()
+            .read_dir()
+            .unwrap()
+            .all(|entry| entry.unwrap().path() == target));
+    }
+
+    #[test]
     fn image_label_control_applies_persistent_undoable_geometry() {
         let (mut session, model_id) = small_session();
         let directory = tempfile::tempdir().unwrap();
@@ -3879,8 +3906,7 @@ mod tests {
         let (mut session, _) = small_session();
         let model = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(model.path(), b"mock model").unwrap();
-        let image =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/screenshots/07-export-en.png");
+        let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/images/workspace.png");
         let arguments = json!({"path": image, "model_path": model.path(), "backend": "mock", "mock_delay_ms": 5});
         let started = execute(
             &mut session,

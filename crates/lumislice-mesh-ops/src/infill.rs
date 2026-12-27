@@ -51,9 +51,7 @@ pub fn hollow_with_options(mesh: &Mesh, options: HollowingOptions) -> Result<Mes
     }
 
     let original = to_manifold(mesh)?;
-    let inner =
-        original.minkowski_difference(&Manifold::sphere(f64::from(options.wall_thickness_mm), 32));
-    check_manifold(&inner, "inner offset")?;
+    let inner = inner_offset(&original, mesh, f64::from(options.wall_thickness_mm))?;
     let shell = original.difference(&inner);
     check_manifold(&shell, "hollowing")?;
     let shell_mesh = from_manifold(&shell, "hollowing")?;
@@ -107,6 +105,57 @@ pub fn hollow_with_options(mesh: &Mesh, options: HollowingOptions) -> Result<Mes
         }
     }
     from_manifold(&result, "hollowing and infill")
+}
+
+const LARGE_MESH_TRIANGLE_THRESHOLD: usize = 100_000;
+
+pub(crate) fn inner_offset(
+    original: &Manifold,
+    mesh: &Mesh,
+    wall_thickness_mm: f64,
+) -> Result<Manifold> {
+    if mesh.tris.len() <= LARGE_MESH_TRIANGLE_THRESHOLD {
+        let inner = original.minkowski_difference(&Manifold::sphere(wall_thickness_mm, 32));
+        check_manifold(&inner, "inner offset")?;
+        return Ok(inner);
+    }
+    large_mesh_inner_offset(original, wall_thickness_mm)
+}
+
+fn large_mesh_inner_offset(original: &Manifold, wall_thickness_mm: f64) -> Result<Manifold> {
+    let tolerance = wall_thickness_mm * 0.1;
+    let simplified = original.simplify(tolerance);
+    check_manifold(&simplified, "simplified inner offset source")?;
+    let erode_radius = wall_thickness_mm + tolerance;
+    let segments = 12;
+    let unit_mesh = from_manifold(&Manifold::sphere(1.0, segments), "offset sphere")?;
+    let inradius = unit_mesh
+        .tris
+        .iter()
+        .map(|triangle| {
+            let a = triangle[0].map(f64::from);
+            let b = triangle[1].map(f64::from);
+            let c = triangle[2].map(f64::from);
+            let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let normal = [
+                ab[1] * ac[2] - ab[2] * ac[1],
+                ab[2] * ac[0] - ab[0] * ac[2],
+                ab[0] * ac[1] - ab[1] * ac[0],
+            ];
+            let length = normal.iter().map(|value| value * value).sum::<f64>().sqrt();
+            ((normal[0] * a[0] + normal[1] * a[1] + normal[2] * a[2]) / length).abs()
+        })
+        .fold(f64::INFINITY, f64::min);
+    if !inradius.is_finite() || inradius <= 0.0 {
+        return Err(Error::Invalid(
+            "offset sphere inradius must be positive and finite".into(),
+        ));
+    }
+    let sphere_radius = erode_radius / inradius * (1.0 + 1.0e-4);
+    let inner = simplified.minkowski_difference(&Manifold::sphere(sphere_radius, segments));
+    check_manifold(&inner, "inner offset")?;
+    Ok(inner)
 }
 
 fn lattice(
@@ -346,6 +395,30 @@ mod tests {
         tris.extend(quad(2, 3, 7, 6));
         tris.extend(quad(3, 0, 4, 7));
         Mesh { tris }
+    }
+
+    #[test]
+    fn large_mesh_inner_offset_keeps_at_least_requested_wall() {
+        let mesh = cube(10.0);
+        let original = to_manifold(&mesh).unwrap();
+        let wall = 2.0_f64;
+        let inner = large_mesh_inner_offset(&original, wall).unwrap();
+        let inner_mesh = from_manifold(&inner, "test inner offset").unwrap();
+        let (lo, hi) = inner_mesh.bounds();
+        for axis in 0..3 {
+            assert!(lo[axis] >= wall as f32 - 1.0e-3, "inner lo {lo:?}");
+            assert!(hi[axis] <= 10.0 - wall as f32 + 1.0e-3, "inner hi {hi:?}");
+        }
+        let inner_volume = inner.volume();
+        assert!(
+            inner_volume > 1.0 && inner_volume < 6.0_f64.powi(3),
+            "{inner_volume}"
+        );
+        let shell = original.difference(&inner);
+        check_manifold(&shell, "test large-mesh shell").unwrap();
+        let shell_volume = shell.volume();
+        assert!(shell_volume > original.volume() - 6.0_f64.powi(3) - 1.0);
+        assert!(shell_volume < original.volume());
     }
 
     #[test]

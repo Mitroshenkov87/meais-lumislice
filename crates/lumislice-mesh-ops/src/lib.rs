@@ -352,9 +352,7 @@ fn hollow_at_scale(mesh: &Mesh, wall_thickness_mm: f32, scale: f32) -> Result<Me
             .collect(),
     };
     let original = to_manifold(&scaled)?;
-    let inner =
-        original.minkowski_difference(&Manifold::sphere(f64::from(wall_thickness_mm * scale), 32));
-    check_manifold(&inner, "inner offset")?;
+    let inner = infill::inner_offset(&original, &scaled, f64::from(wall_thickness_mm * scale))?;
     let shell = original.difference(&inner);
     let shell = from_manifold(&shell, "hollowing")?;
     let inverse = 1.0 / scale;

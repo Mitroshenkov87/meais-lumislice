@@ -20,7 +20,7 @@ version = "10.12.0"
 edition = "2021"
 license-file = "LICENSE"
 repository = "https://github.com/Mitroshenkov87/meais-lumislice"
-authors = ["Lumislice contributors"]
+authors = ["MEAIS"]
 
 [workspace.dependencies]
 byteorder = "1.5"

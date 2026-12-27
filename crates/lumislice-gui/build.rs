@@ -19,7 +19,7 @@ fn embed_windows_resources() {
         .set("FileDescription", "MEAIS Lumislice resin slicer")
         .set("ProductVersion", version)
         .set("FileVersion", version)
-        .set("CompanyName", "Lumislice contributors")
+        .set("CompanyName", "MEAIS")
         .set(
             "LegalCopyright",
             "Aleksandr Mitroshenkov, Apache 2.0-NC",

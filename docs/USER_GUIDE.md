@@ -56,7 +56,7 @@ MEAIS Lumislice uses the **Dark Charcoal** theme by default. The window title ba
 - **Right panel (Prepare):** workflow hint *Models > orient > supports > hollow > slice > export or print*, **Printer** selector, **Custom printer**, **Custom resin profile**, **Exposure calibration**, **Create cavity**, **Auto-supports**, **Slice**, **Estimate**, **Print settings**, and **Advanced** (including **Slicer backend**: `Auto`, `CPU`, or `GPU`). Expand **Printer and resin** for print parameters such as layer height, exposure time, bottom layers, transition layers, lift/retract speeds, and light-off delay.
 - **Status bar (bottom):** viewport hints, support point count, operation status (for example, slicing backend and fallback information after slicing), and **Agent control**.
 
-![Preparing a model in Dark Charcoal](images/prepare-model.png)
+![Preparing a model in the Dark Charcoal workspace](images/workspace.png)
 
 ## 3. Importing models
 
@@ -106,7 +106,7 @@ Open the **Supports** section in the **Prepare** panel.
 - **Manual supports:** enable **Manual supports**, then click on the model to add a support, click a marker to remove it, and drag a marker to move it. The bottom status bar shows the live hint: *LMB on model: add · LMB on marker: remove · drag marker: move · RMB: orbit camera*.
 - **Overhang and island inspection:** turn on **Show overhangs** (under **Model analysis**) to color problem areas directly on the model: overhanging faces in **orange**, islands in **red**, and sealed suction-risk cavities in **cyan**. Adjust **Overhang angle threshold, °** to change sensitivity, then regenerate or touch up supports.
 
-![Automatic supports in Dark Charcoal](images/auto-supports.png)
+![Automatic supports on the model in Dark Charcoal](images/supports.png)
 
 ## 6. Hollowing and drain holes
 
@@ -120,8 +120,7 @@ Hollowing saves resin and reduces peel forces on solid models. Open the **Hollow
 
 To undo hollowing geometry and go back to the original mesh, use **Clear hollowing and restore source mesh**.
 
-<!-- SCREENSHOT-PLACEHOLDER: windows-en/06-hollowing-drain-holes.png (capture on the physical Windows machine, English UI, Dark Charcoal) -->
-*Screenshot placeholder: Hollowing section with wall thickness, lattice infill, and drain holes controls, English UI, Dark Charcoal (to be captured on the physical Windows machine).*
+![Hollowing section with wall thickness, lattice infill, and drain hole controls](images/hollowing.png)
 
 ## 7. Slicing, preview and exporting resin formats
 
@@ -136,8 +135,7 @@ To undo hollowing geometry and go back to the original mesh, use **Clear hollowi
 
 Switch to the **Preview** workspace tab. Use **Layer preview** (vertical slider or layer number entry) to step through individual layers and verify supports, islands, and cross-sections. The layer number and Z height are shown alongside the layer view.
 
-<!-- SCREENSHOT-PLACEHOLDER: windows-en/04-preview-layers.png (capture on the physical Windows machine, English UI, Dark Charcoal) -->
-*Screenshot placeholder: Preview tab layer view, English UI, Dark Charcoal (to be captured on the physical Windows machine).*
+![Preview tab showing a single layer of the sliced model](images/preview-layers.png)
 
 ### Export from the Print tab
 
@@ -225,8 +223,7 @@ TYveZBXaSpM4FEHa6iGrc7A6zuLfS4z3x6
 
 Donations go to AI tokens used to develop the app.
 
-<!-- SCREENSHOT-PLACEHOLDER: windows-en/10-about-dialog.png (capture on the physical Windows machine, English UI, Dark Charcoal) -->
-*Screenshot placeholder: Help > About dialog with version, Apache 2.0-NC license link, declauded badge, and TRON support wallet, English UI, Dark Charcoal (to be captured on the physical Windows machine).*
+![Help > About dialog with version, Apache 2.0-NC license, declauded badge, and TRON support wallet](images/about.png)
 
 ## 10. Prebuilt wip binaries from GitHub Actions
 

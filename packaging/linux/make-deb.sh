@@ -81,7 +81,7 @@ cp -R "$generation_dir" "${root}/usr/lib/lumislice/generation"
     cat <<'EOF'
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: MEAIS Lumislice
-Upstream-Contact: Lumislice contributors
+Upstream-Contact: MEAIS
 Source: https://github.com/Mitroshenkov87/meais-lumislice
 
 Files: *
@@ -100,7 +100,7 @@ Copyright: 2023 leejet
 License: MIT
 
 Files: usr/lib/lumislice/generation/manifests/* usr/lib/lumislice/generation/licenses/*
-Copyright: Lumislice contributors and the generation component authors
+Copyright: MEAIS and the generation component authors
 License: MIT or Apache-2.0
  Additional upstream copyright and licence notices are installed beside these
  files in licenses/NOTICES.txt and the component-specific licence texts.
@@ -122,7 +122,7 @@ Architecture: amd64
 Installed-Size: ${installed_size}
 Depends: libc6 (>= 2.31), libvulkan1
 Recommends: mesa-vulkan-drivers, libxkbcommon-x11-0, libwayland-client0, libx11-6, xdg-desktop-portal
-Maintainer: Lumislice contributors <noreply@github.com>
+Maintainer: MEAIS <noreply@github.com>
 Homepage: https://github.com/Mitroshenkov87/meais-lumislice
 Description: Resin 3D printer slicer
  Lumislice prepares 3D models for MSLA resin printers: arrange and orient

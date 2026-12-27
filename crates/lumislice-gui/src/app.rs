@@ -5803,7 +5803,7 @@ impl LumisliceApp {
             .selected_resin
             .map(|index| self.resins[index].id.clone())
             .unwrap_or_else(|| self.t(Text::Resin).to_owned());
-        let base = format!("{base} · {:.3} mm", settings.layer_height_mm);
+        let base = resin_variant_base(&base, settings.layer_height_mm);
         let mut name = base.clone();
         let mut serial = 2;
         while self.resins.iter().any(|resin| resin.id == name) {
@@ -11496,6 +11496,10 @@ fn support_regeneration_target(
         .then_some(model.id)
 }
 
+fn resin_variant_base(base: &str, layer_height_mm: f32) -> String {
+    format!("{base} - {layer_height_mm:.3} mm")
+}
+
 #[cfg(test)]
 fn run_support_generation(
     id: ModelId,
@@ -11920,5 +11924,12 @@ mod tests {
         assert_eq!(scene.models().len(), 1);
         assert!(scene.model(original).is_some());
         assert!(scene.model(generated_id).is_none());
+    }
+
+    #[test]
+    fn resin_variant_generated_id_is_ascii() {
+        let id = resin_variant_base("resin-602ef459", 0.05);
+        assert_eq!(id, "resin-602ef459 - 0.050 mm");
+        assert!(id.is_ascii());
     }
 }

@@ -29,7 +29,7 @@
 
 **MEAIS Lumislice is a free, open-source slicer for resin (MSLA, LCD, and DLP) 3D printers.** Prepare models, generate supports, slice, preview every layer, and export the native file format selected by your printer profile. It runs offline on Windows and Linux.
 
-![Preparing a model in MEAIS Lumislice](docs/images/prepare-model.png)
+![Preparing a model in MEAIS Lumislice](docs/images/workspace.png)
 
 ## Features
 
@@ -46,7 +46,7 @@
 
 | Automatic supports | Print and export |
 | --- | --- |
-| ![Automatic supports on a model](docs/images/auto-supports.png) | ![Native printer-file export](docs/images/print-export.png) |
+| ![Automatic supports on a model](docs/images/supports.png) | ![Native printer-file export](docs/images/print-export.png) |
 
 ## Install
 

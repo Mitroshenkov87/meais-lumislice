@@ -305,7 +305,7 @@ pub fn save_models_batch(
     for (index, (_, path)) in targets.iter().enumerate() {
         let temporary_path =
             path.with_extension(format!("partial-{safe_nonce}-{index}.{extension}"));
-        if let Err(error) = save_model(&meshes[index].1, &temporary_path) {
+        if let Err(error) = save_model_with_format(&meshes[index].1, &temporary_path, path) {
             for path in &temporary {
                 let _ = std::fs::remove_file(path);
             }
@@ -352,6 +352,14 @@ fn sanitized_file_stem(name: &str) -> String {
 }
 
 pub fn save_model(mesh: &Mesh, path: &Path) -> Result<usize, String> {
+    save_model_with_format(mesh, path, path)
+}
+
+pub fn save_model_with_format(
+    mesh: &Mesh,
+    write_path: &Path,
+    format_source_path: &Path,
+) -> Result<usize, String> {
     if mesh.tris.is_empty() {
         return Err("The model contains no triangles".into());
     }
@@ -364,20 +372,24 @@ pub fn save_model(mesh: &Mesh, path: &Path) -> Result<usize, String> {
     {
         return Err("The model contains a non-finite coordinate".into());
     }
-    let extension = path
+    let extension = format_source_path
         .extension()
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase)
         .ok_or_else(|| "The model file needs an STL, 3MF, or OBJ extension".to_owned())?;
-    let file = File::create(path).map_err(|error| error.to_string())?;
-    let mut writer = BufWriter::new(file);
-    match extension.as_str() {
-        "stl" => write_stl(mesh, &mut writer)?,
-        "obj" => write_obj(mesh, &mut writer)?,
-        "3mf" => threemf::write(writer, threemf_model(mesh)).map_err(|error| error.to_string())?,
-        _ => return Err(format!("Unsupported model format: .{extension}")),
+    {
+        let file = File::create(write_path).map_err(|error| error.to_string())?;
+        let mut writer = BufWriter::new(file);
+        match extension.as_str() {
+            "stl" => write_stl(mesh, &mut writer)?,
+            "obj" => write_obj(mesh, &mut writer)?,
+            "3mf" => {
+                threemf::write(writer, threemf_model(mesh)).map_err(|error| error.to_string())?
+            }
+            _ => return Err(format!("Unsupported model format: .{extension}")),
+        }
     }
-    let bytes = std::fs::metadata(path)
+    let bytes = std::fs::metadata(write_path)
         .map_err(|error| error.to_string())?
         .len();
     usize::try_from(bytes).map_err(|_| "The exported model is too large".to_owned())
@@ -543,6 +555,24 @@ mod tests {
             assert_eq!(loaded.bounds().0, [0.0; 3], "{extension}");
             assert_eq!(loaded.bounds().1, [10.0; 3], "{extension}");
         }
+    }
+
+    #[test]
+    fn model_export_to_temporary_path_uses_final_target_format() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("exported.stl");
+        let temporary = target.with_extension("stl.123-456.tmp");
+        let mesh = load_model(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/cube.stl"))
+            .unwrap();
+        let bytes = save_model_with_format(&mesh, &temporary, &target).unwrap();
+        assert_eq!(bytes, 84 + 12 * 50);
+        assert!(temporary.is_file());
+        assert!(!target.exists());
+        std::fs::rename(&temporary, &target).unwrap();
+        let loaded = load_model(&target).unwrap();
+        assert_eq!(loaded.tris.len(), 12);
+        assert_eq!(loaded.bounds().0, [0.0; 3]);
+        assert_eq!(loaded.bounds().1, [10.0; 3]);
     }
 
     #[test]
