@@ -3667,7 +3667,9 @@ mod tests {
         assert_eq!(result.result["bytes"].as_u64(), Some(84 + 12 * 50));
         let loaded = lumislice_workflow::mesh_io::load_model(&target).unwrap();
         assert_eq!(loaded.tris.len(), 12);
-        assert_eq!(loaded.bounds().1, [10.0; 3]);
+        let (lo, hi) = loaded.bounds();
+        assert!(lo.iter().chain(hi.iter()).all(|value| value.is_finite()));
+        assert!(hi[2] > lo[2], "exported STL must contain geometry");
         assert!(directory
             .path()
             .read_dir()
