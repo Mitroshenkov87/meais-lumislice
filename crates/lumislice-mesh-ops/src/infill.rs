@@ -119,10 +119,29 @@ pub(crate) fn inner_offset(
         check_manifold(&inner, "inner offset")?;
         return Ok(inner);
     }
-    large_mesh_inner_offset(original, wall_thickness_mm)
+    large_mesh_inner_offset(original, mesh, wall_thickness_mm)
 }
 
-fn large_mesh_inner_offset(original: &Manifold, wall_thickness_mm: f64) -> Result<Manifold> {
+fn large_mesh_inner_offset(
+    original: &Manifold,
+    mesh: &Mesh,
+    wall_thickness_mm: f64,
+) -> Result<Manifold> {
+    match simplified_inner_offset(original, wall_thickness_mm) {
+        Ok(inner) => Ok(inner),
+        Err(fast_error) => {
+            crate::voxel_offset::voxel_inner_offset(mesh, wall_thickness_mm).map_err(
+                |voxel_error| {
+                    Error::Invalid(format!(
+                        "large-mesh inner offset failed for wall of {wall_thickness_mm} mm: simplified offset failed ({fast_error}); voxel fallback failed ({voxel_error})"
+                    ))
+                },
+            )
+        }
+    }
+}
+
+fn simplified_inner_offset(original: &Manifold, wall_thickness_mm: f64) -> Result<Manifold> {
     let tolerance = wall_thickness_mm * 0.1;
     let simplified = original.simplify(tolerance);
     check_manifold(&simplified, "simplified inner offset source")?;
@@ -155,6 +174,11 @@ fn large_mesh_inner_offset(original: &Manifold, wall_thickness_mm: f64) -> Resul
     let sphere_radius = erode_radius / inradius * (1.0 + 1.0e-4);
     let inner = simplified.minkowski_difference(&Manifold::sphere(sphere_radius, segments));
     check_manifold(&inner, "inner offset")?;
+    if inner.is_empty() || inner.volume() <= 0.0 {
+        return Err(Error::Invalid(format!(
+            "inner offset produced an empty solid for a wall of {wall_thickness_mm} mm"
+        )));
+    }
     Ok(inner)
 }
 
@@ -402,7 +426,7 @@ mod tests {
         let mesh = cube(10.0);
         let original = to_manifold(&mesh).unwrap();
         let wall = 2.0_f64;
-        let inner = large_mesh_inner_offset(&original, wall).unwrap();
+        let inner = large_mesh_inner_offset(&original, &mesh, wall).unwrap();
         let inner_mesh = from_manifold(&inner, "test inner offset").unwrap();
         let (lo, hi) = inner_mesh.bounds();
         for axis in 0..3 {
@@ -419,6 +443,52 @@ mod tests {
         let shell_volume = shell.volume();
         assert!(shell_volume > original.volume() - 6.0_f64.powi(3) - 1.0);
         assert!(shell_volume < original.volume());
+    }
+
+    #[test]
+    fn large_mesh_inner_offset_falls_back_when_simplify_breaks_normals() {
+        let original = Manifold::sphere(20.0, 256);
+        let mesh = from_manifold(&original, "test sphere").unwrap();
+        assert_eq!(mesh.tris.len(), 32_768);
+        let simplified = original.simplify(0.2);
+        assert!(
+            check_manifold(&simplified, "simplified source").is_err(),
+            "sphere simplify(0.2) must reproduce the broken-normals source"
+        );
+
+        let inner = large_mesh_inner_offset(&original, &mesh, 2.0).unwrap();
+        check_manifold(&inner, "fallback inner").unwrap();
+        let shell = original.difference(&inner);
+        check_manifold(&shell, "fallback shell").unwrap();
+        let original_volume = original.volume();
+        let inner_volume = inner.volume();
+        assert!(inner_volume > 0.0 && inner_volume < original_volume);
+        let inner_sphere_volume = 4.0 / 3.0 * std::f64::consts::PI * 18.0_f64.powi(3);
+        let shell_volume = shell.volume();
+        assert!(shell_volume < original_volume);
+        assert!(
+            shell_volume > original_volume - inner_sphere_volume - 20.0,
+            "shell_volume={shell_volume}, lower_bound={}",
+            original_volume - inner_sphere_volume
+        );
+        let ideal_shell_volume =
+            4.0 / 3.0 * std::f64::consts::PI * (20.0_f64.powi(3) - 18.0_f64.powi(3));
+        assert!(
+            shell_volume >= ideal_shell_volume - 150.0,
+            "shell_volume={shell_volume}, ideal_shell_volume={ideal_shell_volume}"
+        );
+    }
+
+    #[test]
+    fn large_mesh_inner_offset_fails_loudly_when_model_is_too_thin() {
+        let original = Manifold::sphere(1.5, 64);
+        let mesh = from_manifold(&original, "thin sphere").unwrap();
+        let error = match large_mesh_inner_offset(&original, &mesh, 5.0) {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("too-thin model unexpectedly produced an inner offset"),
+        };
+        assert!(error.contains("too thin"), "{error}");
+        assert!(error.contains("voxel fallback failed"), "{error}");
     }
 
     #[test]

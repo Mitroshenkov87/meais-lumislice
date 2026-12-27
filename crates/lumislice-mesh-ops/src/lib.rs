@@ -4,6 +4,7 @@ mod operations;
 mod prepare;
 mod thickness;
 mod topology;
+mod voxel_offset;
 mod wrap;
 
 pub use advanced::{
