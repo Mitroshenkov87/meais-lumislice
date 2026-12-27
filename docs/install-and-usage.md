@@ -1,14 +1,14 @@
 # Install and use MEAIS Lumislice
 
-This guide covers the portable Windows and Linux packages for **MEAIS Lumislice 10.12.0**.
+This guide covers the portable Windows and Linux packages for **MEAIS Lumislice 10.13.0**.
 
 ## Download
 
-Open the [v10.12.0 release](https://github.com/Mitroshenkov87/meais-lumislice/releases/tag/v10.12.0) and download the archive for your system plus `SHA256SUMS.txt`:
+Open the [v10.13.0 release](https://github.com/Mitroshenkov87/meais-lumislice/releases/tag/v10.13.0) and download the archive for your system plus `SHA256SUMS.txt`:
 
-- Windows: [meais-lumislice-v10.12.0-windows-x86_64.zip](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.12.0/meais-lumislice-v10.12.0-windows-x86_64.zip)
-- Linux x86_64: [meais-lumislice-v10.12.0-linux-x86_64.tar.gz](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.12.0/meais-lumislice-v10.12.0-linux-x86_64.tar.gz)
-- Checksums: [SHA256SUMS.txt](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.12.0/SHA256SUMS.txt)
+- Windows: [meais-lumislice-v10.13.0-windows-x86_64.zip](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.13.0/meais-lumislice-v10.13.0-windows-x86_64.zip)
+- Linux x86_64: [meais-lumislice-v10.13.0-linux-x86_64.tar.gz](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.13.0/meais-lumislice-v10.13.0-linux-x86_64.tar.gz)
+- Checksums: [SHA256SUMS.txt](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.13.0/SHA256SUMS.txt)
 
 Keep the archive and checksum file in the same directory.
 
@@ -19,7 +19,7 @@ Keep the archive and checksum file in the same directory.
 For the Windows archive:
 
 ```powershell
-$asset = 'meais-lumislice-v10.12.0-windows-x86_64.zip'
+$asset = 'meais-lumislice-v10.13.0-windows-x86_64.zip'
 $expected = (Select-String -Path .\SHA256SUMS.txt -Pattern "$asset$").Line.Split()[0]
 $actual = (Get-FileHash -Path ".\$asset" -Algorithm SHA256).Hash.ToLower()
 $actual -eq $expected
@@ -44,8 +44,8 @@ The archive must be reported as `OK`.
 Right-click the ZIP and choose **Extract All**, or run:
 
 ```powershell
-Expand-Archive .\meais-lumislice-v10.12.0-windows-x86_64.zip
-cd .\meais-lumislice-v10.12.0-windows-x86_64
+Expand-Archive .\meais-lumislice-v10.13.0-windows-x86_64.zip
+cd .\meais-lumislice-v10.13.0-windows-x86_64
 .\lumislice.exe
 ```
 
@@ -54,8 +54,8 @@ If SmartScreen appears, verify the checksum and choose **More info → Run anywa
 ### Linux
 
 ```sh
-tar xzf meais-lumislice-v10.12.0-linux-x86_64.tar.gz
-cd meais-lumislice-v10.12.0-linux-x86_64
+tar xzf meais-lumislice-v10.13.0-linux-x86_64.tar.gz
+cd meais-lumislice-v10.13.0-linux-x86_64
 ./lumislice
 ```
 

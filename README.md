@@ -15,14 +15,14 @@
 <p align="center">
   <b>English</b> · <a href="README.ru.md">Russian README</a><br>
   <a href="https://mitroshenkov87.github.io/meais-lumislice/">Website</a> ·
-  <a href="https://github.com/Mitroshenkov87/meais-lumislice/releases/tag/v10.12.0">Download 10.12.0</a> ·
+  <a href="https://github.com/Mitroshenkov87/meais-lumislice/releases/tag/v10.13.0">Download 10.13.0</a> ·
   <a href="docs/install-and-usage.md">Install guide</a> ·
   <a href="https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide.pdf">User Guide (PDF, EN)</a> ·
   <a href="https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide-RU.pdf">User Guide (PDF, RU)</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Mitroshenkov87/meais-lumislice/releases/tag/v10.12.0"><img alt="Download" src="https://img.shields.io/badge/download-v10.12.0-d9a441"></a>
+  <a href="https://github.com/Mitroshenkov87/meais-lumislice/releases/tag/v10.13.0"><img alt="Download" src="https://img.shields.io/badge/download-v10.13.0-d9a441"></a>
   <a href="https://github.com/Mitroshenkov87/meais-lumislice/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Mitroshenkov87/meais-lumislice/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="License" src="https://img.shields.io/badge/license-Apache%202.0--NC-blue">
 </p>
@@ -50,21 +50,21 @@
 
 ## Install
 
-Download **MEAIS Lumislice 10.12.0** from the [v10.12.0 release](https://github.com/Mitroshenkov87/meais-lumislice/releases/tag/v10.12.0). The release also provides `SHA256SUMS.txt` for download verification.
+Download **MEAIS Lumislice 10.13.0** from the [v10.13.0 release](https://github.com/Mitroshenkov87/meais-lumislice/releases/tag/v10.13.0). The release also provides `SHA256SUMS.txt` for download verification.
 
 ### Windows
 
-Download [`meais-lumislice-v10.12.0-windows-x86_64.zip`](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.12.0/meais-lumislice-v10.12.0-windows-x86_64.zip), extract it, and run `lumislice.exe`.
+Download [`meais-lumislice-v10.13.0-windows-x86_64.zip`](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.13.0/meais-lumislice-v10.13.0-windows-x86_64.zip), extract it, and run `lumislice.exe`.
 
 If SmartScreen appears, choose **More info → Run anyway**. For GPU setup, Remote Desktop, NVIDIA WDDM/TCC, and runtime notes, see [Windows GPU setup](docs/windows-gpu-setup.md).
 
 ### Linux
 
-Download [`meais-lumislice-v10.12.0-linux-x86_64.tar.gz`](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.12.0/meais-lumislice-v10.12.0-linux-x86_64.tar.gz), then run:
+Download [`meais-lumislice-v10.13.0-linux-x86_64.tar.gz`](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.13.0/meais-lumislice-v10.13.0-linux-x86_64.tar.gz), then run:
 
 ```sh
-tar xzf meais-lumislice-v10.12.0-linux-x86_64.tar.gz
-cd meais-lumislice-v10.12.0-linux-x86_64
+tar xzf meais-lumislice-v10.13.0-linux-x86_64.tar.gz
+cd meais-lumislice-v10.13.0-linux-x86_64
 ./lumislice
 ```
 
@@ -118,8 +118,8 @@ On Windows, use `lumislice-cli.exe`. Run `lumislice-cli --help` for all geometry
 ## Documentation
 
 - [User Guide (English, Markdown)](docs/USER_GUIDE.md)
-- [User Guide (PDF, EN), v10.12.0](https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide.pdf) ([release asset](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.12.0/MEAIS-Lumislice-v10.12.0-User-Guide.pdf))
-- [User Guide (PDF, RU), v10.12.0](https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide-RU.pdf) ([release asset](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.12.0/MEAIS-Lumislice-v10.12.0-User-Guide-RU.pdf))
+- [User Guide (PDF, EN), v10.12.0](https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide.pdf) ([release asset](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.13.0/MEAIS-Lumislice-v10.12.0-User-Guide.pdf))
+- [User Guide (PDF, RU), v10.12.0](https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide-RU.pdf) ([release asset](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.13.0/MEAIS-Lumislice-v10.12.0-User-Guide-RU.pdf))
 - [Installation, verification, usage, and uninstall](docs/install-and-usage.md)
 - [Windows GPU setup](docs/windows-gpu-setup.md)
 - [Command-line slicer](docs/cli.md)

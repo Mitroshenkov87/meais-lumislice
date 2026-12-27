@@ -1,6 +1,6 @@
-# MEAIS Lumislice User Guide (10.12.0, wip)
+# MEAIS Lumislice User Guide (10.13.0)
 
-This guide covers **MEAIS Lumislice 10.12.0** on the `wip` branch: preparing resin (MSLA / LCD / DLP) models, supports, hollowing, slicing, previewing layers, and exporting native printer files on Windows and Linux. UI labels match the English interface.
+This guide covers **MEAIS Lumislice 10.13.0**: preparing resin (MSLA / LCD / DLP) models, supports, hollowing, slicing, previewing layers, and exporting native printer files on Windows and Linux. UI labels match the English interface.
 
 ## Contents
 
@@ -17,12 +17,12 @@ This guide covers **MEAIS Lumislice 10.12.0** on the `wip` branch: preparing res
 
 ## 1. Installation
 
-Official release packages for 10.12.0 are on the [v10.12.0 release page](https://github.com/Mitroshenkov87/meais-lumislice/releases/tag/v10.12.0). Full installation, verification, and uninstall notes are in [install-and-usage.md](install-and-usage.md).
+Official release packages for 10.13.0 are on the [v10.13.0 release page](https://github.com/Mitroshenkov87/meais-lumislice/releases/tag/v10.13.0). Full installation, verification, and uninstall notes are in [install-and-usage.md](install-and-usage.md).
 
 ### Windows (10 / 11, x86_64)
 
-- **Installer:** download `lumislice-v10.12.0-windows-x86_64-setup.exe` (or `lumislice-<label>-windows-x86_64-setup.exe` for wip builds) and run it. The installer creates Start Menu and optional desktop shortcuts, associates `.lmsproj` project files, and installs per user by default with an option for all users.
-- **Portable zip:** download `meais-lumislice-v10.12.0-windows-x86_64.zip` (`meais-lumislice-<label>-windows-x86_64.zip` for wip builds), right-click and choose **Extract All**, then run `lumislice.exe` inside the extracted folder. No installation is required.
+- **Installer:** download `lumislice-v10.13.0-windows-x86_64-setup.exe` (or `lumislice-<label>-windows-x86_64-setup.exe` for wip builds) and run it. The installer creates Start Menu and optional desktop shortcuts, associates `.lmsproj` project files, and installs per user by default with an option for all users.
+- **Portable zip:** download `meais-lumislice-v10.13.0-windows-x86_64.zip` (`meais-lumislice-<label>-windows-x86_64.zip` for wip builds), right-click and choose **Extract All**, then run `lumislice.exe` inside the extracted folder. No installation is required.
 
 Packages are not code-signed. If Windows SmartScreen shows **Windows protected your PC**, choose **More info**, then **Run anyway**.
 
@@ -30,11 +30,11 @@ For vendor GPU drivers, NVIDIA WDDM vs TCC mode, Remote Desktop software-adapter
 
 ### Linux (x86_64)
 
-Download `meais-lumislice-v10.12.0-linux-x86_64.tar.gz` (`meais-lumislice-<label>-linux-x86_64.tar.gz` for wip builds) and run:
+Download `meais-lumislice-v10.13.0-linux-x86_64.tar.gz` (`meais-lumislice-<label>-linux-x86_64.tar.gz` for wip builds) and run:
 
 ```sh
-tar xzf meais-lumislice-v10.12.0-linux-x86_64.tar.gz
-cd meais-lumislice-v10.12.0-linux-x86_64
+tar xzf meais-lumislice-v10.13.0-linux-x86_64.tar.gz
+cd meais-lumislice-v10.13.0-linux-x86_64
 ./lumislice
 ```
 
@@ -213,7 +213,7 @@ To drive a running GUI, start it with `--agent-ipc` (or enable **Agent control**
 
 Open **Help → About** to see:
 
-- **Product and version:** **MEAIS Lumislice** with the version number (displayed as `10.12` for version `10.12.0`).
+- **Product and version:** **MEAIS Lumislice** with the version number (displayed as `10.12` for version `10.13.0`).
 - **License:** under **License**, a clickable **Apache 2.0-NC** link opening [no-claude.com](https://no-claude.com/), next to the **declauded** badge (clicking the badge opens [github.com/delip/declauded](https://github.com/delip/declauded)). The full license text is in [LICENSE](../LICENSE).
 - **Support:** a **Support** block labeled **TRON (TRC-20) · USDT or TRX** showing the wallet address with a **Copy** button (the button briefly changes to **Copied** after clicking):
 

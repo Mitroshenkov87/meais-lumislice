@@ -2,6 +2,21 @@
 
 All notable changes to Lumislice are recorded here.
 
+## 10.13.0 — 2026-12-27
+
+### Fixes
+
+- Fixed slicing that never finished for models with default branch supports: support solids are now combined and rasterized directly instead of through a slow batch Boolean union.
+- Fixed a GUI crash in the 3D viewport renderer caused by repeated index-buffer reallocation; the viewport now reuses a persistent, growable buffer.
+- Fixed large-mesh hollowing with a conservative voxel inner-offset fallback when the exact offset cannot be built.
+- Set the Windows CompanyName metadata of `lumislice-cli.exe` to MEAIS, matching `lumislice.exe`.
+
+### Changes
+
+- Default hollowing infill is now 0%, producing a plain hollow shell with drain holes. An explicit lattice density still works and still reports an error when it is too large.
+- Replaced the old screenshots with the current Dark Charcoal set.
+- Removed third-party slicer brand mentions from documentation, comments and printer preset notes. File formats, byte layouts and extensions are unchanged.
+
 ## 10.12.0 — 2026-12-17
 
 ### Release and GPU hardening
