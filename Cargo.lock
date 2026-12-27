@@ -2794,6 +2794,7 @@ dependencies = [
  "lumislice-supports",
  "lumislice-workflow",
  "serde_json",
+ "winresource",
  "zip 9.9.0",
 ]
 

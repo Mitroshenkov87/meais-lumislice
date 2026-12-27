@@ -14,9 +14,10 @@ mod estimate;
 mod islands;
 
 pub use advanced::{
-    add_advanced_supports_on_platform, add_advanced_supports_with_profile, build_support_network,
-    build_support_network_with_profile, AdvancedSupportOptions, SupportNetwork, SupportSegment,
-    SupportSegmentKind, SupportStructure,
+    add_advanced_supports_on_platform, add_advanced_supports_with_profile,
+    advanced_support_shells_on_platform, advanced_support_shells_with_profile,
+    build_support_network, build_support_network_with_profile, AdvancedSupportOptions,
+    SupportNetwork, SupportSegment, SupportSegmentKind, SupportStructure,
 };
 pub use authoring::{contacts_in_contour, mirrored_positions, resample_stroke, SymmetryAxis};
 pub use estimate::{estimate_supports, estimate_supports_for_faces, SupportEstimate};

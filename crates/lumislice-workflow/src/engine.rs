@@ -1,7 +1,10 @@
 use crate::scene::{ModelId, Scene, SceneModel};
 use lumislice_core::{Layer, MachineProfile, PrintJob, Printer};
 use lumislice_fileformats::{ctb_encrypted, output};
-use lumislice_slice::{gpu::GpuSlicer, rasterize, slice_at_z, Mesh, SlicerBackend};
+use lumislice_slice::{
+    gpu::GpuSlicer, rasterize, rasterize_nonzero, slice_at_z, slice_at_z_oriented, Mesh,
+    OrientedSeg, SlicerBackend,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -478,6 +481,7 @@ fn slice_models_once(
     let mut model_triangles = Vec::new();
     let mut triangles = Vec::new();
     let mut has_supports = false;
+    let mut use_nonzero_fill = false;
     for model in models {
         let world_mesh = model.world_mesh();
         model_triangles.extend(world_mesh.tris.iter().copied());
@@ -504,16 +508,18 @@ fn slice_models_once(
         let crosslinks = options
             .support_parameters
             .map_or(options.crosslinks, |profile| profile.crosslinks);
-        let world_mesh = if let Some(profile) = options.support_parameters {
-            if structure == lumislice_supports::SupportStructure::Pillars
-                && !crosslinks
-                && !supports.iter().any(|point| {
-                    point.link_to.is_some()
-                        || point.parameters.is_some_and(|profile| {
-                            profile.structure != lumislice_supports::SupportStructure::Pillars
-                        })
-                })
-            {
+        let plain_pillars = structure == lumislice_supports::SupportStructure::Pillars
+            && !crosslinks
+            && !supports.iter().any(|point| {
+                point.link_to.is_some()
+                    || point.parameters.is_some_and(|profile| {
+                        profile.structure != lumislice_supports::SupportStructure::Pillars
+                    })
+            });
+        if supports.is_empty() {
+            triangles.extend(world_mesh.tris);
+        } else if plain_pillars {
+            let merged = if let Some(profile) = options.support_parameters {
                 lumislice_supports::add_support_points_with_profile(
                     &world_mesh,
                     &supports,
@@ -521,47 +527,56 @@ fn slice_models_once(
                     profile,
                 )
             } else {
-                lumislice_supports::add_advanced_supports_with_profile(
+                lumislice_supports::add_support_points_on_platform(&world_mesh, &supports, 0.0)
+            }
+            .map_err(|error| error.to_string())?;
+            triangles.extend(merged.tris);
+        } else {
+            // Advanced networks overlap heavily (tips, trunks, crosslinks, raft
+            // rings): concatenate their closed shells and fill the combined
+            // slice with nonzero winding instead of boolean-unioning them.
+            // The CPU nonzero rasterizer is also used on GPU backends so even-odd
+            // parity never punches holes where support shells overlap.
+            let shells = if let Some(profile) = options.support_parameters {
+                lumislice_supports::advanced_support_shells_with_profile(
                     &world_mesh,
                     &supports,
                     0.0,
                     profile,
                 )
+            } else {
+                lumislice_supports::advanced_support_shells_on_platform(
+                    &world_mesh,
+                    &supports,
+                    0.0,
+                    lumislice_supports::AdvancedSupportOptions {
+                        structure,
+                        crosslinks,
+                        ..lumislice_supports::AdvancedSupportOptions::default()
+                    },
+                )
             }
-        } else if structure == lumislice_supports::SupportStructure::Pillars
-            && !crosslinks
-            && !supports.iter().any(|point| {
-                point.link_to.is_some()
-                    || point.parameters.is_some_and(|profile| {
-                        profile.structure != lumislice_supports::SupportStructure::Pillars
-                    })
-            })
-        {
-            lumislice_supports::add_support_points_on_platform(&world_mesh, &supports, 0.0)
-        } else {
-            lumislice_supports::add_advanced_supports_on_platform(
-                &world_mesh,
-                &supports,
-                0.0,
-                lumislice_supports::AdvancedSupportOptions {
-                    structure,
-                    crosslinks,
-                    ..lumislice_supports::AdvancedSupportOptions::default()
-                },
-            )
+            .map_err(|error| error.to_string())?;
+            triangles.extend(world_mesh.tris);
+            triangles.extend(shells.tris);
+            use_nonzero_fill = true;
         }
-        .map_err(|error| error.to_string())?;
-        triangles.extend(world_mesh.tris);
     }
     let model_mesh = Mesh {
         tris: model_triangles,
     };
     let mesh = Mesh { tris: triangles };
     let (lo, hi) = mesh.bounds();
+    let (model_lo, _) = model_mesh.bounds();
     let build_volume = machine.build_volume_mm();
-    if (0..3).any(|axis| {
-        lo[axis] < -BOUNDS_EPSILON_MM || hi[axis] > build_volume[axis] + BOUNDS_EPSILON_MM
-    }) {
+    // Branch tip segments can extend below platform_z; layers start at z = 0,
+    // so only the model itself is required to stay above the plate in Z.
+    let below_plate = if use_nonzero_fill { model_lo[2] } else { lo[2] };
+    if below_plate < -BOUNDS_EPSILON_MM
+        || lo[0] < -BOUNDS_EPSILON_MM
+        || lo[1] < -BOUNDS_EPSILON_MM
+        || (0..3).any(|axis| hi[axis] > build_volume[axis] + BOUNDS_EPSILON_MM)
+    {
         return Err(format!(
             "A model exceeds the selected printer's build volume: bounds {lo:?} to {hi:?}"
         ));
@@ -593,10 +608,16 @@ fn slice_models_once(
         / (f64::from(machine.resolution.0) * f64::from(machine.resolution.1));
     let compute_layer = |index: u32| -> Result<(Layer, f64), String> {
         let (z_top, z_middle, height_mm) = layer_ranges[(index - 1) as usize];
-        let segments = slice_at_z(mesh_index.for_layer(index), z_middle);
-        let mut image =
-            rasterize_with_selected_backend(&segments, machine, px_per_mm, settings, gpu)?;
-        drop(segments);
+        let mut image = if use_nonzero_fill {
+            let segments = slice_at_z_oriented(mesh_index.for_layer(index), z_middle);
+            rasterize_nonzero_samples(&segments, machine, px_per_mm, settings)
+        } else {
+            let segments = slice_at_z(mesh_index.for_layer(index), z_middle);
+            let image =
+                rasterize_with_selected_backend(&segments, machine, px_per_mm, settings, gpu)?;
+            drop(segments);
+            image
+        };
         let mut support_pixels = 0_u64;
         if let Some(model_index) = &model_index {
             let model_segments = slice_at_z(model_index.for_layer(index), z_middle);
@@ -939,7 +960,7 @@ fn rasterize_samples(
     gpu: Option<&GpuSlicer>,
 ) -> Result<lumislice_core::LayerImage, lumislice_slice::gpu::GpuError> {
     let level = settings.anti_alias_level;
-    let mut image = if level == 1 {
+    let image = if level == 1 {
         match gpu {
             Some(gpu) => gpu.rasterize(
                 segments,
@@ -998,6 +1019,65 @@ fn rasterize_samples(
                 .into(),
         }
     };
+    Ok(apply_layer_postprocessing(image, px_per_mm, settings))
+}
+
+fn rasterize_nonzero_samples(
+    segments: &[OrientedSeg],
+    machine: &MachineProfile,
+    px_per_mm: [f32; 2],
+    settings: &crate::print_settings::PrintSettings,
+) -> lumislice_core::LayerImage {
+    let level = settings.anti_alias_level;
+    let image = if level == 1 {
+        rasterize_nonzero(
+            segments,
+            machine.resolution.0,
+            machine.resolution.1,
+            [0.0, 0.0],
+            px_per_mm,
+        )
+    } else {
+        let sample_count = level * level;
+        let mut accumulated = vec![0_u32; (machine.resolution.0 * machine.resolution.1) as usize];
+        for y_sample in 0..level {
+            for x_sample in 0..level {
+                let offset = |sample: u32| (sample as f32 + 0.5) / level as f32 - 0.5;
+                let origin = [
+                    offset(x_sample) / px_per_mm[0],
+                    offset(y_sample) / px_per_mm[1],
+                ];
+                let sample = rasterize_nonzero(
+                    segments,
+                    machine.resolution.0,
+                    machine.resolution.1,
+                    origin,
+                    px_per_mm,
+                );
+                let sample = sample.pixels.as_raw().unwrap_or(&[]);
+                for (sum, pixel) in accumulated.iter_mut().zip(sample) {
+                    *sum += u32::from(*pixel);
+                }
+            }
+        }
+        lumislice_core::LayerImage {
+            width: machine.resolution.0,
+            height: machine.resolution.1,
+            pixels: accumulated
+                .into_iter()
+                .map(|sum| ((sum + sample_count / 2) / sample_count) as u8)
+                .collect::<Vec<u8>>()
+                .into(),
+        }
+    };
+    apply_layer_postprocessing(image, px_per_mm, settings)
+}
+
+fn apply_layer_postprocessing(
+    mut image: lumislice_core::LayerImage,
+    px_per_mm: [f32; 2],
+    settings: &crate::print_settings::PrintSettings,
+) -> lumislice_core::LayerImage {
     if settings.xy_compensation_mm != 0.0 {
         let operation = if settings.xy_compensation_mm > 0.0 {
             crate::print_settings::MorphologyOperation::Erode
@@ -1025,7 +1105,7 @@ fn rasterize_samples(
         }
     }
     settings.printer_mask.apply(&mut image);
-    Ok(image)
+    image
 }
 
 fn morphology_image(
@@ -2175,5 +2255,268 @@ mod tests {
         printer.file_format = "ctb".into();
         printer.format_version = Some(5);
         assert_eq!(OutputFormat::native(&printer), OutputFormat::CtbEncrypted);
+    }
+
+    fn branch_test_box(lo: [f32; 3], hi: [f32; 3]) -> Vec<lumislice_slice::Tri> {
+        let v = [
+            [lo[0], lo[1], lo[2]],
+            [hi[0], lo[1], lo[2]],
+            [hi[0], hi[1], lo[2]],
+            [lo[0], hi[1], lo[2]],
+            [lo[0], lo[1], hi[2]],
+            [hi[0], lo[1], hi[2]],
+            [hi[0], hi[1], hi[2]],
+            [lo[0], hi[1], hi[2]],
+        ];
+        let quad =
+            |a: usize, b: usize, c: usize, d: usize| vec![[v[a], v[b], v[c]], [v[a], v[c], v[d]]];
+        let mut tris = Vec::new();
+        tris.extend(quad(0, 3, 2, 1));
+        tris.extend(quad(4, 5, 6, 7));
+        tris.extend(quad(0, 1, 5, 4));
+        tris.extend(quad(1, 2, 6, 5));
+        tris.extend(quad(2, 3, 7, 6));
+        tris.extend(quad(3, 0, 4, 7));
+        tris
+    }
+
+    #[test]
+    fn branch_shell_supports_slice_complex_scene_with_aa_and_crosslinked_pillars() {
+        let mut printer = small_printer();
+        printer.resolution_x = 128;
+        printer.resolution_y = 128;
+        printer.display_mm_x = 45.0;
+        printer.display_mm_y = 45.0;
+        printer.build_height_mm = 30.0;
+        let mut tris = branch_test_box([2.0, 2.0, 0.0], [5.0, 5.0, 12.0]);
+        for i in 0..7 {
+            for j in 0..7 {
+                if i == 0 && j == 0 {
+                    continue;
+                }
+                let cx = 4.0 + i as f32 * 5.2;
+                let cy = 4.0 + j as f32 * 5.2;
+                let bottom = 5.0 + (i % 3) as f32 * 1.5;
+                tris.extend(branch_test_box(
+                    [cx - 1.6, cy - 1.6, bottom],
+                    [cx + 1.6, cy + 1.6, bottom + 5.0],
+                ));
+            }
+        }
+        assert_eq!(tris.len(), 12 + 48 * 12);
+        let mesh = Arc::new(Mesh { tris });
+        let mut scene = Scene::default();
+        let id = scene.add_model(
+            "Many islands".into(),
+            None,
+            mesh,
+            [printer.display_mm_x, printer.display_mm_y],
+        );
+        scene.select(id);
+        scene.drop_selected_on_plate().unwrap();
+        let mut profile = lumislice_supports::SupportProfile::load(SupportLevel::Medium).unwrap();
+        profile.structure = lumislice_supports::SupportStructure::Branches;
+        profile.crosslinks = true;
+        let world_mesh = scene.selected_model().unwrap().world_mesh();
+        let contacts = automatic_supports_with_profile(&world_mesh, profile, 0.1).unwrap();
+        assert!(
+            contacts.len() >= 10,
+            "expected many contacts: {}",
+            contacts.len()
+        );
+        assert!(scene.regenerate_auto_supports_from_world(id, contacts, SupportLevel::Medium));
+
+        let machine = printer.machine_profile();
+        for anti_alias_level in [1, 4] {
+            let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+            settings.layer_height_mm = 0.2;
+            settings.anti_alias_level = anti_alias_level;
+            settings.slicer_backend = SlicerBackend::Cpu;
+            let started = std::time::Instant::now();
+            let job = slice_models_with_options_and_progress(
+                scene.models(),
+                &machine,
+                &settings,
+                SliceOptions {
+                    support_structure: lumislice_supports::SupportStructure::Branches,
+                    crosslinks: true,
+                    support_parameters: Some(profile),
+                },
+                |_, _| {},
+            )
+            .unwrap();
+            assert!(job.layers.len() > 20);
+            assert!(job.support_volume_ml > 0.0);
+            assert!(job
+                .layers
+                .iter()
+                .take(20)
+                .any(|layer| layer.image.nonzero() > 0));
+            assert!(started.elapsed() < std::time::Duration::from_secs(60));
+        }
+
+        let mut pillar_profile = profile;
+        pillar_profile.structure = lumislice_supports::SupportStructure::Pillars;
+        pillar_profile.crosslinks = true;
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.layer_height_mm = 0.3;
+        settings.slicer_backend = SlicerBackend::Cpu;
+        let crosslinked_pillars = slice_models_with_options_and_progress(
+            scene.models(),
+            &machine,
+            &settings,
+            SliceOptions {
+                support_structure: lumislice_supports::SupportStructure::Pillars,
+                crosslinks: true,
+                support_parameters: Some(pillar_profile),
+            },
+            |_, _| {},
+        )
+        .unwrap();
+        assert!(crosslinked_pillars.support_volume_ml > 0.0);
+    }
+
+    #[test]
+    fn nonzero_combined_layers_preserve_vertical_hole_in_model() {
+        let mut printer = small_printer();
+        printer.resolution_x = 160;
+        printer.resolution_y = 160;
+        printer.display_mm_x = 40.0;
+        printer.display_mm_y = 40.0;
+        printer.build_height_mm = 30.0;
+        let mut tris = branch_test_box([-6.0, -6.0, 4.0], [6.0, 6.0, 16.0]);
+        tris.extend(
+            branch_test_box([-3.0, -3.0, 6.0], [3.0, 3.0, 14.0])
+                .into_iter()
+                .map(|[a, b, c]| [a, c, b]),
+        );
+        let mut scene = Scene::default();
+        let id = scene.add_model(
+            "Hollow box".into(),
+            None,
+            Arc::new(Mesh { tris }),
+            [printer.display_mm_x, printer.display_mm_y],
+        );
+        scene.select(id);
+        scene.drop_selected_on_plate().unwrap();
+        let (lo, hi) = scene.selected_model().unwrap().world_bounds();
+        let center = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
+        let world_mesh = scene.selected_model().unwrap().world_mesh();
+        let mut profile = lumislice_supports::SupportProfile::load(SupportLevel::Medium).unwrap();
+        profile.structure = lumislice_supports::SupportStructure::Branches;
+        let contacts = automatic_supports_with_profile(&world_mesh, profile, 0.1).unwrap();
+        assert!(scene.regenerate_auto_supports_from_world(id, contacts, SupportLevel::Medium));
+
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(&printer, None);
+        settings.layer_height_mm = 0.5;
+        settings.slicer_backend = SlicerBackend::Cpu;
+        let job = slice_models_with_options_and_progress(
+            scene.models(),
+            &printer.machine_profile(),
+            &settings,
+            SliceOptions {
+                support_structure: lumislice_supports::SupportStructure::Branches,
+                crosslinks: false,
+                support_parameters: Some(profile),
+            },
+            |_, _| {},
+        )
+        .unwrap();
+        let layer = job.layers.iter().find(|layer| layer.z_mm >= 6.0).unwrap();
+        let px_per_mm = printer.resolution_x as f32 / printer.display_mm_x;
+        let pixel = |x: f32, y: f32| {
+            let px = (x * px_per_mm) as u32;
+            let py = (y * px_per_mm) as u32;
+            layer.image.pixels[(py * layer.image.width + px) as usize]
+        };
+        assert_eq!(pixel(center[0], center[1]), 0, "hole must stay empty");
+        assert!(
+            pixel(center[0] + 4.5, center[1]) > 0,
+            "ring wall must be filled"
+        );
+    }
+
+    #[test]
+    #[ignore = "large scorpion fixture; set LUMISLICE_SCORPION_STL and run --release --ignored"]
+    fn scorpion_default_medium_branches_finish_well_under_two_minutes() {
+        let path = std::env::var_os("LUMISLICE_SCORPION_STL")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(
+                    "/workspace/bots/lumislice/test-models/scorpion-glam/scorpion-glam.stl",
+                )
+            });
+        if !path.is_file() {
+            return;
+        }
+        let machine = lumislice_core::MachineProfile {
+            name: "Scorpion branch benchmark".into(),
+            resolution: (2560, 1440),
+            display_mm: (192.0, 120.0),
+            build_height_mm: 160.0,
+            mirror: "LCD_mirror".into(),
+            file_format: "ctb".into(),
+            format_version: Some(4),
+            encryption_required: Some(false),
+            defaults: lumislice_core::PrinterDefaults::default(),
+        };
+        let mesh = Arc::new(crate::mesh_io::load_model(&path).unwrap());
+        let mut scene = Scene::default();
+        let id = scene.add_model("Scorpion".into(), None, mesh, machine.display_mm.into());
+        scene.select(id);
+        scene.drop_selected_on_plate().unwrap();
+        let world_mesh = scene.selected_model().unwrap().world_mesh();
+        let mut profile = lumislice_supports::SupportProfile::load(SupportLevel::Medium).unwrap();
+        profile.structure = lumislice_supports::SupportStructure::Branches;
+        profile.crosslinks = true;
+        let contacts =
+            automatic_supports_with_profile_and_machine(&world_mesh, profile, &machine, 0.05)
+                .unwrap();
+        assert!(scene.regenerate_auto_supports_from_world(id, contacts, SupportLevel::Medium));
+        let mut settings = crate::print_settings::PrintSettings::from_profiles(
+            &Printer {
+                id: "scorpion-bench".into(),
+                vendor: "Bench".into(),
+                model: "Bench".into(),
+                resolution_x: machine.resolution.0,
+                resolution_y: machine.resolution.1,
+                display_mm_x: machine.display_mm.0,
+                display_mm_y: machine.display_mm.1,
+                build_height_mm: machine.build_height_mm,
+                mirror: machine.mirror.clone(),
+                file_format: "ctb".into(),
+                format_version: Some(4),
+                encryption_required: Some(false),
+                format_note: String::new(),
+                source: String::new(),
+                source_url: None,
+                note: None,
+                defaults: lumislice_core::PrinterDefaults::default(),
+            },
+            None,
+        );
+        settings.layer_height_mm = 0.05;
+        settings.slicer_backend = SlicerBackend::Auto;
+        let started = std::time::Instant::now();
+        let job = slice_models_with_options_and_progress(
+            scene.models(),
+            &machine,
+            &settings,
+            SliceOptions {
+                support_structure: lumislice_supports::SupportStructure::Branches,
+                crosslinks: true,
+                support_parameters: Some(profile),
+            },
+            |_, _| {},
+        )
+        .unwrap();
+        let elapsed = started.elapsed();
+        println!(
+            "Scorpion medium branches slice (auto backend): {:.2} s, {} layers",
+            elapsed.as_secs_f64(),
+            job.layers.len()
+        );
+        assert!(job.layers.len() > 100);
+        assert!(elapsed < std::time::Duration::from_secs(120));
     }
 }

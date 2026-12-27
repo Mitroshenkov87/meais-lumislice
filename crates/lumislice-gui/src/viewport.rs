@@ -429,6 +429,160 @@ struct ViewportResources {
 struct FrameGeometry {
     vertex_buffer: wgpu::Buffer,
     vertex_count: u32,
+    geometry_key: u64,
+}
+
+struct KeyHasher(u64);
+
+impl KeyHasher {
+    fn new() -> Self {
+        Self(0xcbf29ce484222325)
+    }
+
+    fn u64(&mut self, value: u64) {
+        self.0 = (self.0 ^ value).wrapping_mul(0x100000001b3);
+    }
+
+    fn f32(&mut self, value: f32) {
+        self.u64(u64::from(value.to_bits()));
+    }
+
+    fn flag(&mut self, value: bool) {
+        self.u64(u64::from(value));
+    }
+
+    fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+fn frame_geometry_key(callback: &ViewportCallback) -> u64 {
+    let mut key = KeyHasher::new();
+    for value in callback.plate {
+        key.f32(value);
+    }
+    key.f32(callback.build_height_mm);
+    key.f32(callback.aspect);
+    key.f32(callback.orbit.yaw);
+    key.f32(callback.orbit.pitch);
+    key.f32(callback.orbit.zoom);
+    for value in callback.orbit.pan {
+        key.f32(value);
+    }
+    key.u64(callback.selected.len() as u64);
+    for &id in &callback.selected {
+        key.u64(id);
+    }
+    match callback.active {
+        Some(id) => {
+            key.u64(1);
+            key.u64(id);
+        }
+        None => key.u64(0),
+    }
+    match callback.selected_support {
+        Some(selection) => {
+            key.u64(1);
+            key.u64(selection.model_id);
+            key.u64(selection.support_id);
+        }
+        None => key.u64(0),
+    }
+    key.u64(callback.out_of_bounds.len() as u64);
+    for &id in &callback.out_of_bounds {
+        key.u64(id);
+    }
+    key.flag(callback.show_supports);
+    for color in [
+        callback.settings.background_color,
+        callback.settings.platform_color,
+        callback.settings.grid_color,
+        callback.settings.model_color,
+    ] {
+        for channel in color {
+            key.u64(u64::from(channel));
+        }
+    }
+    key.flag(callback.settings.show_grid);
+    key.f32(callback.settings.grid_spacing_mm);
+    for value in callback.settings.light_direction {
+        key.f32(value);
+    }
+    key.f32(callback.settings.light_intensity);
+    for value in callback.section {
+        key.f32(value);
+    }
+    key.u64(Arc::as_ptr(&callback.highlights) as usize as u64);
+    key.u64(Arc::as_ptr(&callback.collision_highlights) as usize as u64);
+    key.u64(
+        callback
+            .thickness_heatmap
+            .as_ref()
+            .map_or(0, |heatmap| Arc::as_ptr(heatmap) as usize as u64),
+    );
+
+    let mut support_entries: Vec<_> = callback
+        .support_meshes
+        .iter()
+        .map(|(&id, mesh)| (id, Arc::as_ptr(mesh) as usize as u64))
+        .collect();
+    support_entries.sort_by_key(|entry| entry.0);
+    for (id, pointer) in support_entries {
+        key.u64(id);
+        key.u64(pointer);
+    }
+
+    let mut cap_entries: Vec<_> = callback.section_caps.iter().collect();
+    cap_entries.sort_by_key(|(id, _)| **id);
+    for (id, caps) in cap_entries {
+        key.u64(*id);
+        key.u64(caps.len() as u64);
+        for triangle in caps {
+            for vertex in triangle {
+                for value in vertex {
+                    key.f32(*value);
+                }
+            }
+        }
+    }
+
+    for model in &callback.models {
+        key.u64(model.id);
+        key.flag(model.hidden);
+        key.u64(Arc::as_ptr(&model.mesh) as usize as u64);
+        key.u64(model.mesh.tris.len() as u64);
+        for value in model
+            .transform
+            .position
+            .into_iter()
+            .chain(model.transform.rotation_deg)
+            .chain(model.transform.scale_percent)
+        {
+            key.f32(value);
+        }
+        key.u64(model.support_regions.len() as u64);
+        for region in &model.support_regions {
+            key.u64(region.id);
+            key.u64(match region.kind {
+                crate::support_regions::SupportRegionKind::Enforcer => 0,
+                crate::support_regions::SupportRegionKind::Blocker => 1,
+            });
+            key.u64(region.triangles.len() as u64);
+            for &triangle_index in &region.triangles {
+                key.u64(u64::from(triangle_index));
+            }
+        }
+    }
+    key.finish()
+}
+
+fn is_identity_world_transform(model: &SceneModel) -> bool {
+    if model.transform.rotation_deg != [0.0; 3] || model.transform.scale_percent != [100.0; 3] {
+        return false;
+    }
+    let (lo, hi) = model.mesh.bounds();
+    let pivot = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, lo[2]];
+    model.transform.position == pivot
 }
 
 pub fn initialize(cc: &eframe::CreationContext<'_>) {
@@ -982,6 +1136,16 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 bytemuck::cast_slice(&self.section),
             );
         }
+        let geometry_key = frame_geometry_key(self);
+        let cached = resources.get::<FrameGeometry>().map(|frame| {
+            (
+                frame.geometry_key == geometry_key,
+                frame.vertex_buffer.size(),
+            )
+        });
+        if cached.is_some_and(|(same_key, _)| same_key) {
+            return Vec::new();
+        }
         let vertices = build_vertices(
             self.plate,
             self.build_height_mm,
@@ -1000,16 +1164,36 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             self.section,
             &self.section_caps,
         );
-        if !vertices.is_empty() {
-            let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let vertex_count = vertices.len() as u32;
+        let needed_bytes = (vertices.len() * size_of::<Vertex>()) as u64;
+        // Reuse one vertex buffer across frames and only grow it, avoiding
+        // per-frame multi-megabyte buffer allocations while slicing repaints.
+        let grow = match cached {
+            Some((_, size)) => size < needed_bytes,
+            None => true,
+        };
+        if grow {
+            let size = needed_bytes.max(65_536).next_power_of_two();
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Lumislice frame geometry"),
-                contents: bytemuck::cast_slice(&vertices),
-                usage: wgpu::BufferUsages::VERTEX,
+                size,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
             });
+            if needed_bytes > 0 {
+                queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&vertices));
+            }
             resources.insert(FrameGeometry {
-                vertex_buffer,
-                vertex_count: vertices.len() as u32,
+                vertex_buffer: buffer,
+                vertex_count,
+                geometry_key,
             });
+        } else if let Some(frame) = resources.get_mut::<FrameGeometry>() {
+            if needed_bytes > 0 {
+                queue.write_buffer(&frame.vertex_buffer, 0, bytemuck::cast_slice(&vertices));
+            }
+            frame.vertex_count = vertex_count;
+            frame.geometry_key = geometry_key;
         }
         Vec::new()
     }
@@ -2015,8 +2199,14 @@ fn build_vertices(
         } else {
             model_color
         };
-        let world_mesh = model.world_mesh();
-        for (index, triangle) in world_mesh.tris.iter().enumerate() {
+        let world_mesh;
+        let tris = if is_identity_world_transform(model) {
+            &model.mesh.tris
+        } else {
+            world_mesh = model.world_mesh();
+            &world_mesh.tris
+        };
+        for (index, triangle) in tris.iter().enumerate() {
             if section[4] > 0.5
                 && triangle.iter().all(|point| {
                     (dot(*point, [section[0], section[1], section[2]]) - section[3]).abs() <= 0.001
@@ -2267,6 +2457,99 @@ fn multiply(left: [f32; 16], right: [f32; 16]) -> [f32; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_geometry_key_tracks_camera_models_and_selection() {
+        let mesh = Arc::new(lumislice_slice::Mesh {
+            tris: vec![[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]],
+        });
+        let mut scene = Scene::default();
+        let id = scene.add_model("Cube".into(), None, mesh, [40.0, 30.0]);
+        let make_callback = || ViewportCallback {
+            models: scene.models().to_vec(),
+            selected: vec![id],
+            active: Some(id),
+            selected_support: None,
+            plate: [40.0, 30.0],
+            build_height_mm: 100.0,
+            out_of_bounds: Vec::new(),
+            highlights: Arc::new(HighlightMap::new()),
+            collision_highlights: Arc::new(CollisionHighlightMap::new()),
+            thickness_heatmap: None,
+            settings: ViewSettings::default(),
+            orbit: Orbit::default(),
+            aspect: 1.5,
+            show_supports: false,
+            support_meshes: HashMap::new(),
+            section: [0.0, 0.0, 1.0, 10.0, 0.0, 0.0, 0.0, 0.0],
+            section_caps: HashMap::new(),
+        };
+        let callback = make_callback();
+        let base = frame_geometry_key(&callback);
+        assert_eq!(frame_geometry_key(&callback), base);
+
+        let mut moved = make_callback();
+        moved.orbit.yaw += 0.01;
+        assert_ne!(
+            frame_geometry_key(&moved),
+            base,
+            "camera orbit must invalidate"
+        );
+
+        let mut moved = make_callback();
+        moved.models[0].transform.position[0] += 1.0;
+        assert_ne!(
+            frame_geometry_key(&moved),
+            base,
+            "model transform must invalidate"
+        );
+
+        let mut moved = make_callback();
+        moved.models[0].hidden = true;
+        assert_ne!(frame_geometry_key(&moved), base);
+
+        let mut moved = make_callback();
+        moved.highlights = Arc::new(HighlightMap::new());
+        assert_ne!(
+            frame_geometry_key(&moved),
+            base,
+            "new highlight Arc must invalidate"
+        );
+
+        let mut moved = make_callback();
+        moved.selected = Vec::new();
+        assert_ne!(frame_geometry_key(&moved), base);
+    }
+
+    #[test]
+    fn identity_transform_check_matches_pivot_placement() {
+        let mesh = Arc::new(lumislice_slice::Mesh {
+            tris: vec![[[10.0, 20.0, 5.0], [14.0, 20.0, 5.0], [10.0, 24.0, 9.0]]],
+        });
+        let mut model = SceneModel {
+            id: 1,
+            name: "Tri".into(),
+            source: None,
+            mesh,
+            label_base_mesh: Arc::new(lumislice_slice::Mesh::default()),
+            preparation_base_mesh: Arc::new(lumislice_slice::Mesh::default()),
+            hollowing_recipe: None,
+            labels: Vec::new(),
+            transform: Transform::default(),
+            supports: Vec::new(),
+            support_regions: Vec::new(),
+            hidden: false,
+            stack_spacer: false,
+        };
+        let (lo, hi) = model.mesh.bounds();
+        model.transform.position = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, lo[2]];
+        assert!(is_identity_world_transform(&model));
+        model.transform.position[2] += 1.0;
+        assert!(!is_identity_world_transform(&model));
+        model.transform.position[2] -= 1.0;
+        model.transform.rotation_deg = [0.0, 0.0, 15.0];
+        assert!(!is_identity_world_transform(&model));
+    }
 
     #[test]
     fn ray_aabb_returns_the_nearest_intersection_and_rejects_misses() {

@@ -730,6 +730,88 @@ fn add_advanced_supports_impl(
     Ok(mesh)
 }
 
+pub fn advanced_support_shells_on_platform(
+    mesh: &Mesh,
+    points: &[SupportPoint],
+    platform_z: f32,
+    options: AdvancedSupportOptions,
+) -> Result<Mesh> {
+    advanced_support_shells_impl(mesh, points, platform_z, options, None)
+}
+
+pub fn advanced_support_shells_with_profile(
+    mesh: &Mesh,
+    points: &[SupportPoint],
+    platform_z: f32,
+    profile: SupportProfile,
+) -> Result<Mesh> {
+    profile.validate()?;
+    advanced_support_shells_impl(
+        mesh,
+        points,
+        platform_z,
+        profile.advanced_options(),
+        Some(profile),
+    )
+}
+
+/// Support geometry as concatenated outward-oriented closed shells, without
+/// boolean-unioning the overlapping segment solids or the model. Pair with a
+/// nonzero-winding rasterizer when slicing the combined mesh.
+fn advanced_support_shells_impl(
+    mesh: &Mesh,
+    points: &[SupportPoint],
+    platform_z: f32,
+    options: AdvancedSupportOptions,
+    global_profile: Option<SupportProfile>,
+) -> Result<Mesh> {
+    let network = build_support_network_impl(mesh, points, platform_z, options, global_profile)?;
+    if !network.rejected_contacts.is_empty() {
+        return Err(Error::Invalid(format!(
+            "{} support contacts have no collision-free route to the platform; move them or use pillars",
+            network.rejected_contacts.len()
+        )));
+    }
+    if network.segments.is_empty() {
+        return Ok(Mesh::default());
+    }
+    let mut solids = Vec::with_capacity(network.segments.len() + points.len());
+    for point in points {
+        let profile = point.profile(global_profile.as_ref())?;
+        if let Some(raft) = crate::raft_ring(&profile) {
+            solids.push(raft.translate(Vec3::new(
+                f64::from(point.position[0]),
+                f64::from(point.position[1]),
+                f64::from(platform_z + profile.raft_height_mm * 0.5),
+            )));
+        }
+    }
+    for segment in network.segments {
+        let length_squared = (0..3)
+            .map(|axis| (segment.end[axis] - segment.start[axis]).powi(2))
+            .sum::<f32>();
+        if length_squared > 1.0e-8 {
+            solids.push(segment_solid(segment));
+        }
+    }
+    let parts: Vec<Result<Mesh>> = solids
+        .into_par_iter()
+        .map(|solid| crate::from_manifold_accelerated(&solid, "advanced support shell"))
+        .collect();
+    let mut tris = Vec::new();
+    for part in parts {
+        for mut triangle in part?.tris {
+            for vertex in triangle.iter_mut() {
+                if (vertex[2] - platform_z).abs() <= 0.1 {
+                    vertex[2] = platform_z;
+                }
+            }
+            tris.push(triangle);
+        }
+    }
+    Ok(Mesh { tris })
+}
+
 fn segment_solid(segment: SupportSegment) -> Manifold {
     let delta = [
         segment.end[0] - segment.start[0],
@@ -1456,5 +1538,80 @@ mod tests {
         .unwrap();
         check_manifold(&to_manifold(&result).unwrap(), "test advanced supports").unwrap();
         assert!(to_manifold(&result).unwrap().volume() > to_manifold(&mesh).unwrap().volume());
+    }
+
+    #[test]
+    fn support_shells_nonzero_slices_match_union_even_odd() {
+        use lumislice_slice::{rasterize, rasterize_nonzero, slice_at_z, slice_at_z_oriented};
+
+        let model = Mesh {
+            tris: cube_at([-4.5, 0.0, 8.0], 4.0)
+                .tris
+                .into_iter()
+                .chain(cube_at([4.5, 0.5, 9.0], 4.0).tris)
+                .collect(),
+        };
+        let points = [
+            point(-5.2, 6.5),
+            point(-3.8, 6.5),
+            point(3.8, 7.5),
+            point(5.2, 7.5),
+        ];
+        let mut profile = SupportProfile::load(SupportLevel::Medium).unwrap();
+        profile.structure = SupportStructure::Branches;
+        profile.crosslinks = true;
+
+        let shells = advanced_support_shells_with_profile(&model, &points, 0.0, profile).unwrap();
+        assert!(!shells.tris.is_empty());
+        assert!(shells
+            .tris
+            .iter()
+            .flatten()
+            .all(|vertex| { (vertex[2] - 0.0).abs() > 0.1 || vertex[2] == 0.0 }));
+        assert!(shells
+            .tris
+            .iter()
+            .flatten()
+            .all(|vertex| vertex[2] >= -1.0e-4));
+
+        let unioned = add_advanced_supports_with_profile(&model, &points, 0.0, profile).unwrap();
+        let mut combined = model.tris.clone();
+        combined.extend_from_slice(&shells.tris);
+
+        let combined_mesh = Mesh { tris: combined };
+        for z in [0.5_f32, 2.5, 4.5, 6.2, 7.6] {
+            let reference = rasterize(
+                &slice_at_z(&unioned, z),
+                160,
+                160,
+                [-8.0, -8.0],
+                [10.0, 10.0],
+            );
+            let actual = rasterize_nonzero(
+                &slice_at_z_oriented(&combined_mesh, z),
+                160,
+                160,
+                [-8.0, -8.0],
+                [10.0, 10.0],
+            );
+            let differing = reference
+                .pixels
+                .as_raw()
+                .unwrap()
+                .iter()
+                .zip(actual.pixels.as_raw().unwrap())
+                .filter(|(left, right)| left != right)
+                .count();
+            let reference_pixels = reference.nonzero();
+            println!(
+                "z={z}: differing pixels={differing}, reference pixels={reference_pixels}, candidate pixels={}",
+                actual.nonzero()
+            );
+            assert!(reference_pixels > 50);
+            assert!(
+                differing <= 16,
+                "too many differing pixels at z={z}: {differing}"
+            );
+        }
     }
 }
