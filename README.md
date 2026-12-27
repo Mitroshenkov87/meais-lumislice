@@ -118,8 +118,8 @@ On Windows, use `lumislice-cli.exe`. Run `lumislice-cli --help` for all geometry
 ## Documentation
 
 - [User Guide (English, Markdown)](docs/USER_GUIDE.md)
-- [User Guide (PDF, EN), v10.12.0](https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide.pdf) ([release asset](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.13.0/MEAIS-Lumislice-v10.12.0-User-Guide.pdf))
-- [User Guide (PDF, RU), v10.12.0](https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide-RU.pdf) ([release asset](https://github.com/Mitroshenkov87/meais-lumislice/releases/download/v10.13.0/MEAIS-Lumislice-v10.12.0-User-Guide-RU.pdf))
+- [User Guide (PDF, EN), v10.12.0](https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide.pdf) ([release asset](https://github.com/Mitroshenkov87/meais-lumislice/releases/latest/download/MEAIS-Lumislice-User-Guide.pdf))
+- [User Guide (PDF, RU), v10.12.0](https://mitroshenkov87.github.io/meais-lumislice/MEAIS-Lumislice-v10.12.0-User-Guide-RU.pdf) ([release asset](https://github.com/Mitroshenkov87/meais-lumislice/releases/latest/download/MEAIS-Lumislice-User-Guide-RU.pdf))
 - [Installation, verification, usage, and uninstall](docs/install-and-usage.md)
 - [Windows GPU setup](docs/windows-gpu-setup.md)
 - [Command-line slicer](docs/cli.md)

@@ -274,6 +274,11 @@ jobs:
       - name: Collect assets and checksums
         run: |
           cp assets/cube.stl assets/overhang.stl assets/scorpion-girl-1to20.stl dist/
+          # User-guide PDFs are committed in site/ (served by GitHub Pages).
+          # Attach them under stable, version-agnostic names so that
+          # releases/latest/download/<name> keeps working across releases.
+          cp site/MEAIS-Lumislice-*-User-Guide.pdf dist/MEAIS-Lumislice-User-Guide.pdf
+          cp site/MEAIS-Lumislice-*-User-Guide-RU.pdf dist/MEAIS-Lumislice-User-Guide-RU.pdf
           # GitHub rewrites "~" in asset names; publish the .deb with "-" instead
           # (the package's own Version field keeps the "~" pre-release ordering).
           shopt -s nullglob
