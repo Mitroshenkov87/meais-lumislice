@@ -273,15 +273,15 @@ pub fn write_with_options(
         OutputFormat::Fdg => fdg::write(job),
         OutputFormat::Lgs(extension) => lgs::write(job, extension),
         OutputFormat::Zip | OutputFormat::Crmaslice => {
-            let machine = crate::chitubox_zip::ZipMachine::from_printer_id(&printer.id)
-                .ok_or_else(|| {
+            let machine =
+                crate::printer_zip::ZipMachine::from_printer_id(&printer.id).ok_or_else(|| {
                     Error::Invalid(format!(
                         "{} output requires a declared printer ZIP profile; got {}",
                         format.extension(),
                         printer.id
                     ))
                 })?;
-            crate::chitubox_zip::write(job, machine)
+            crate::printer_zip::write(job, machine)
         }
         OutputFormat::Slc => slc::write(job),
         OutputFormat::Svgx => svgx::write(job),

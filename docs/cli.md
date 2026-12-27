@@ -25,7 +25,7 @@ Run `cargo run -p lumislice-cli -- --help` for every option, including `--format
 
 ## Printer database
 
-The embedded database contains 198 printer models from 25 vendors. Each entry stores display resolution and size, build height, mirror mode, output format, source information, and available print defaults. Manufacturer pages and the CHITUBOX 1.4.1 machine presets provide the source data.
+The embedded database contains 198 printer models from 25 vendors. Each entry stores display resolution and size, build height, mirror mode, output format, source information, and available print defaults. Manufacturer pages and reference slicer 1.4.1 machine presets provide the source data.
 
 List every printer, or filter by vendor:
 
@@ -87,7 +87,7 @@ cargo run -p lumislice-cli -- bench-supports model.stl --level medium --layer-he
 ## Encrypted CTB
 
 Use `--format ctb-encrypted` to write a self-contained encrypted CTB v5 file that
-UVtools (and CHITUBOX) can open without a user-supplied key file:
+UVtools (and the reference slicer) can open without a user-supplied key file:
 
 ```sh
 cargo run --release -p lumislice-cli -- assets/cube.stl encrypted.ctb --format ctb-encrypted --resolution-x 1620 --resolution-y 2560 --display-mm-x 82.62 --display-mm-y 130.56 --machine-z 160 --bottom-exposure 35

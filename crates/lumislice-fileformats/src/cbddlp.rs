@@ -1,5 +1,5 @@
 //! CBDDLP writer (magic 0x12FD0019), the simplest unencrypted file in the
-//! Chitubox/Photon family. Field layout follows the public format description
+//! Photon family. Field layout follows the public format description
 //! documented by UVtools. Anti-alias level 1, single image set.
 //!
 //! Layout written here (all little-endian):

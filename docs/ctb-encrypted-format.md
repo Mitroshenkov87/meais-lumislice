@@ -2,7 +2,6 @@
 
 Lumislice implements encrypted CTB reading and writing from the public UVtools
 [`CTBEncryptedFile.cs`](https://github.com/sn4k3/UVtools/blob/master/UVtools.Core/FileFormats/CTBEncryptedFile.cs),
-[`ChituboxFile.cs`](https://github.com/sn4k3/UVtools/blob/master/UVtools.Core/FileFormats/ChituboxFile.cs),
 and [`CtbRleCodec.cs`](https://github.com/sn4k3/UVtools/blob/master/UVtools.Core/FileFormats/CtbRleCodec.cs)
 descriptions.
 
@@ -225,6 +224,6 @@ decoded count to equal `resolution_x * resolution_y`. [observed]
 - UVtools 7.2.0 opened a 200-layer Lumislice encrypted cube with no external key
   input and extracted all 200 layers. Every extracted PNG was byte-identical to
   extraction of the equivalent unencrypted Lumislice job. [observed]
-- CHITUBOX 1.4.1 opened the same file successfully and displayed its 200 layers
-  and cube preview. CHITUBOX 1.4.1 itself writes encrypted CTB v5 for every
+- The reference slicer (version 1.4.1) opened the same file successfully and
+  displayed its 200 layers and cube preview. It writes encrypted CTB v5 for every
   printer profile tested, not unencrypted CTB v4. [observed]

@@ -1,8 +1,8 @@
 # Printer and preset data
 
-The TOML files under `crates/lumislice-core/data/` are derived from public manufacturer pages and the CHITUBOX 1.4.1 machine presets. Printer files under `printers/` contain one `[[printer]]` table per machine. `output-formats.toml` records every output suffix offered by each machine and the default format used by Lumislice.
+The TOML files under `crates/lumislice-core/data/` are derived from public manufacturer pages and reference slicer 1.4.1 machine presets. Printer files under `printers/` contain one `[[printer]]` table per machine. `output-formats.toml` records every output suffix offered by each machine and the default format used by Lumislice.
 
-CTB entries use encrypted CTB v5 as the CHITUBOX 1.4.1 default. Other suffixes retain their format names. The preset has no separate version field; `format_note` records this mapping. Manufacturer values replace conflicting preset values and the affected entry contains a `note`.
+CTB entries use encrypted CTB v5 as the reference slicer 1.4.1 default. Other suffixes retain their format names. The preset has no separate version field; `format_note` records this mapping. Manufacturer values replace conflicting preset values and the affected entry contains a `note`.
 
 ## Global defaults
 

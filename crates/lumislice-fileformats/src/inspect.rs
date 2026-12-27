@@ -1,6 +1,6 @@
 use crate::{
-    anycubic, anycubic_binary, cbddlp, chitubox_zip, ctb, ctb_encrypted, cws, cxdlp, cxdlpv4, fdg,
-    fhd, goo, lgs, photon, photons, phz, prz, qdt, qdx, slc, svgx, wow,
+    anycubic, anycubic_binary, cbddlp, ctb, ctb_encrypted, cws, cxdlp, cxdlpv4, fdg, fhd, goo, lgs,
+    photon, photons, phz, printer_zip, prz, qdt, qdx, slc, svgx, wow,
 };
 use lumislice_core::{Error, PrintJob, Printer, Result};
 use std::path::Path;
@@ -175,7 +175,7 @@ pub fn read_for_printer(data: &[u8], printer: &Printer) -> Result<InspectedFile>
         }
         crate::output::OutputFormat::Zip | crate::output::OutputFormat::Crmaslice => {
             let machine =
-                chitubox_zip::ZipMachine::from_printer_id(&printer.id).ok_or_else(|| {
+                printer_zip::ZipMachine::from_printer_id(&printer.id).ok_or_else(|| {
                     Error::Invalid(format!("no printer ZIP reader profile for {}", printer.id))
                 })?;
             let format = if machine.is_carima() {
@@ -183,7 +183,7 @@ pub fn read_for_printer(data: &[u8], printer: &Printer) -> Result<InspectedFile>
             } else {
                 "zip"
             };
-            Ok(plain(chitubox_zip::read(data, machine)?, format))
+            Ok(plain(printer_zip::read(data, machine)?, format))
         }
         crate::output::OutputFormat::AnycubicBinary(suffix) => Ok(InspectedFile {
             version: Some(anycubic_binary::file_version(data)?),
@@ -208,7 +208,7 @@ fn read_zip(data: &[u8]) -> Result<InspectedFile> {
     if let Ok(job) = cws::read_auto(data) {
         return Ok(plain(job, "cws"));
     }
-    chitubox_zip::read_auto(data)
+    printer_zip::read_auto(data)
         .map(|job| {
             let format = if job.machine_name.starts_with("Carima ") {
                 "crmaslice"

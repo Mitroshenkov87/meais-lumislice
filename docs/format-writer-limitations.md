@@ -10,7 +10,7 @@ Custom printer profiles can select a generic implemented writer instead of being
 
 ## Search coverage
 
-The search covered the Carima Slicer V2, PioCreat/PioNext software center, EMAKE3D support pages, and Phrozen Shuffle documentation; the [CHITUBOX printer/format matrix](https://docs.chitubox.com/en-US/chitubox/latest/introduction); GitHub repository, code, issue, and pull-request searches for `crmaslice`, `cxline`, `CXLINEV2`, `qdx`, `qdt`, `slc`, `QDXgenerator`, `JieHe`, vendor names, and printer names; and the complete UVtools tree at commit [`90b4382`](https://github.com/sn4k3/UVtools/tree/90b4382ccdc7ab48fe835f8945fc7175ad390db0). English and Chinese queries covered SDKs, format documentation, encoders, manuals, and sample specifications.
+The search covered the Carima Slicer V2, PioCreat/PioNext software center, EMAKE3D support pages, and Phrozen Shuffle documentation; the reference slicer printer/format matrix; GitHub repository, code, issue, and pull-request searches for `crmaslice`, `cxline`, `CXLINEV2`, `qdx`, `qdt`, `slc`, `QDXgenerator`, `JieHe`, vendor names, and printer names; and the complete UVtools tree at commit [`90b4382`](https://github.com/sn4k3/UVtools/tree/90b4382ccdc7ab48fe835f8945fc7175ad390db0). English and Chinese queries covered SDKs, format documentation, encoders, manuals, and sample specifications.
 
 QDX has a public PNG-to-QDX [encoder](https://github.com/umbacos/QDXgenerator/blob/1ccb617570f097e0678a9777e0241031ceb80eac/qdxfromPNG.py) and [analyzer/layout description](https://github.com/umbacos/QDXgenerator/blob/1ccb617570f097e0678a9777e0241031ceb80eac/qdxanalyzer.py) specifically for Galaxy 1. The implementation uses its `030` header, thumbnail and print-run sections, alternating-layer mirroring, and `layers|triplets + 2 * layers` trailer. UVtools supports only QDT among these suffixes; its tree contains no QDX, CRMASLICE, CXLINE, or Phrozen SLC handler.
 
@@ -37,7 +37,7 @@ A vendor-produced `.crmaslice` export and a physical print are still needed to c
 
 Exact printer IDs: `pionext-d158`, `pionext-d160`.
 
-The owner dropped CXLINE implementation on 2026-12-16. The [PioCreat software center](https://www.piocreat3d.com/software) distributes proprietary slicers, and the CHITUBOX matrix confirms the suffix association. No vendor SDK, complete format specification, or known-good D158/D160 sample export is present in the repository.
+The owner dropped CXLINE implementation on 2026-12-16. The [PioCreat software center](https://www.piocreat3d.com/software) distributes proprietary slicers, and the reference slicer matrix confirms the suffix association. No vendor SDK, complete format specification, or known-good D158/D160 sample export is present in the repository.
 
 The most detailed lead is the [CXLINE v2 static map](https://github.com/Mar2ianen/open-halot-one/blob/cc07e05d3cd7b412ef1eceee24f689716d2417f1/docs/cxline-v2-format.md), reconstructed from a vendor DLL. It explicitly lacks sample validation and leaves header byte order, string placement, point types, coordinate units/origin, rasterization, and calibration behavior unresolved. Encrust publishes a different [CXLINE layout and writer claim](https://github.com/vvvlladimir/Encrust/blob/d37a3e59408a6bf86cd1e9258fe176350e651c7a/docs/formats/cxline.md), states that no output has been printed, and conflicts with the static map on primitive byte order and terminal marker (`CXSW3D` versus `CXLINEV2`). These sources are insufficient to choose a writable contract.
 
@@ -55,4 +55,4 @@ Tests compare source and decoded contours/layers, verify winding and holes, expa
 
 ## Why QDT cannot substitute for `.qdx`
 
-The CHITUBOX matrix lists `.qdx` and `.qdt` separately for `emake3d-galaxy-1`. [UVtools QDT](https://github.com/sn4k3/UVtools/blob/90b4382ccdc7ab48fe835f8945fc7175ad390db0/UVtools.Core/FileFormats/QDTFile.cs) writes header version `019` and a trailer containing only the layer count. QDX uses version `030` and the triplet-check trailer described above. Renaming QDT output to `.qdx` produces the wrong header and trailer and omits QDX's count check; the QDX module writes the QDX representation directly.
+The reference slicer matrix lists `.qdx` and `.qdt` separately for `emake3d-galaxy-1`. [UVtools QDT](https://github.com/sn4k3/UVtools/blob/90b4382ccdc7ab48fe835f8945fc7175ad390db0/UVtools.Core/FileFormats/QDTFile.cs) writes header version `019` and a trailer containing only the layer count. QDX uses version `030` and the triplet-check trailer described above. Renaming QDT output to `.qdx` produces the wrong header and trailer and omits QDX's count check; the QDX module writes the QDX representation directly.

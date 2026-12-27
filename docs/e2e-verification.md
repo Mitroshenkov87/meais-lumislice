@@ -1,17 +1,17 @@
 # Проверка сквозного сценария
 
-Проверка выполнялась из корня репозитория. GUI-бинарь собран с `CARGO_TARGET_DIR=/workspace/open-chitubox/target-box`; файлы записаны в `/tmp/lumislice-e2e`. Во всех безголовых запусках окно не создавалось, код завершения был 0.
+Проверка выполнялась из корня репозитория. GUI-бинарь собран с `CARGO_TARGET_DIR=/workspace/lumislice-e2e/target-box`; файлы записаны в `/tmp/lumislice-e2e`. Во всех безголовых запусках окно не создавалось, код завершения был 0.
 
 ## Anycubic Photon Mono 4 Ultra, PM4U
 
 ```bash
-/workspace/open-chitubox/target-box/debug/lumislice-gui \
+/workspace/lumislice-e2e/target-box/debug/lumislice-gui \
   --open assets/cube.stl \
   --printer anycubic-photon-mono-4-ultra \
   --lay-flat --slice --export /tmp/lumislice-e2e/cube.pm4u
-/workspace/open-chitubox/uvtools/app/UVtoolsCmd --no-progress \
+/workspace/lumislice-e2e/uvtools/app/UVtoolsCmd --no-progress \
   print-properties /tmp/lumislice-e2e/cube.pm4u
-/workspace/open-chitubox/uvtools/app/UVtoolsCmd --no-progress \
+/workspace/lumislice-e2e/uvtools/app/UVtoolsCmd --no-progress \
   print-issues /tmp/lumislice-e2e/cube.pm4u
 ```
 
@@ -20,13 +20,13 @@
 ## Elegoo Mars 3 Pro, зашифрованный CTB v5
 
 ```bash
-/workspace/open-chitubox/target-box/debug/lumislice-gui \
+/workspace/lumislice-e2e/target-box/debug/lumislice-gui \
   --open assets/cube.stl \
   --printer elegoo-mars-3-pro \
   --lay-flat --slice --export /tmp/lumislice-e2e/cube.ctb
-/workspace/open-chitubox/uvtools/app/UVtoolsCmd --no-progress \
+/workspace/lumislice-e2e/uvtools/app/UVtoolsCmd --no-progress \
   print-properties /tmp/lumislice-e2e/cube.ctb
-/workspace/open-chitubox/uvtools/app/UVtoolsCmd --no-progress \
+/workspace/lumislice-e2e/uvtools/app/UVtoolsCmd --no-progress \
   print-issues /tmp/lumislice-e2e/cube.ctb
 ```
 
@@ -37,15 +37,15 @@
 `assets/overhang.stl` содержит пирамиду 10 × 10 × 10 мм и отдельный куб 1 × 1 × 1 мм на Z = 12 мм. Для ускорения проверки задана высота слоя 0,2 мм; дренаж диаметром 10 мм исключает эффект присоски у этой полой модели.
 
 ```bash
-/workspace/open-chitubox/target-box/debug/lumislice-gui \
+/workspace/lumislice-e2e/target-box/debug/lumislice-gui \
   --open assets/overhang.stl \
   --printer elegoo-mars-3-pro \
   --lay-flat --hollow --drain-hole-diameter 10 \
   --supports medium --slice --layer-height 0.2 \
   --export /tmp/lumislice-e2e/overhang-hollow-supported.ctb
-/workspace/open-chitubox/uvtools/app/UVtoolsCmd --no-progress \
+/workspace/lumislice-e2e/uvtools/app/UVtoolsCmd --no-progress \
   print-properties /tmp/lumislice-e2e/overhang-hollow-supported.ctb
-/workspace/open-chitubox/uvtools/app/UVtoolsCmd --no-progress \
+/workspace/lumislice-e2e/uvtools/app/UVtoolsCmd --no-progress \
   print-issues /tmp/lumislice-e2e/overhang-hollow-supported.ctb
 ```
 

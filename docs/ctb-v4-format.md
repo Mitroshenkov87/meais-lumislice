@@ -3,8 +3,8 @@
 Field layout of the unencrypted CTB version-4 format, based on the public
 UVtools specification.
 
-CHITUBOX 1.4.1 was also exercised locally. Every tested printer path (ELEGOO
-Mars 3 Pro, Mars 2 Pro, EPAX E10 5K, and a custom machine) emitted encrypted CTB
+The reference slicer (version 1.4.1) was also exercised locally. Every tested
+printer path (ELEGOO Mars 3 Pro, Mars 2 Pro, EPAX E10 5K, and a custom machine) emitted encrypted CTB
 version 5 with a nonzero encryption key. Those files are not valid live-v4
 references and were not parsed as v4. The v4 tables below therefore rely on the
 public UVtools v4 specification; a separately decrypted v5 sample is used only
@@ -31,7 +31,7 @@ fields.
 
 ### Sources
 
-- **[U]** [UVtools `ChituboxFile.cs`](https://github.com/sn4k3/UVtools/blob/master/UVtools.Core/FileFormats/ChituboxFile.cs),
+- **[U]** [UVtools CTB file-format sources](https://github.com/sn4k3/UVtools/tree/master/UVtools.Core/FileFormats),
   public field order and encode/decode behavior. In particular: `Header`,
   `PrintParameters`, `SlicerInfo`, `PrintParametersV4`, `LayerDef`, `LayerDefEx`,
   `SanitizeMagicVersion`, and `EncodeInternally`/`DecodeInternally`.
@@ -322,7 +322,7 @@ Examples (also used as Lumislice test vectors):
    UVtools also accepts legacy `0x12FD0086` with version 4, but acceptance of that
    noncanonical combination by other consumers is outside this specification.
    Encryption is independent of either magic and is disabled by key zero.
-2. **No live v4 reference from CHITUBOX 1.4.1:** all four tested machine paths
+2. **No live v4 reference from reference slicer 1.4.1:** all four tested machine paths
    emitted encrypted v5, so no v4 parser was applied to those files. Public
    UVtools v4 definitions are the layout authority. The separately decrypted v5
    sample is cited only for `last_layer_index = 199` and the explicitly marked

@@ -18,9 +18,9 @@ All notable changes to Lumislice are recorded here.
 - Add layer inspection/editing, prepared-model export, separate-model sliced export, and project v2 persistence for platforms, selections, labels, supports, and masks.
 - Add collision and measurement tools, configurable viewport settings, and the expanded MDL catalog/model-management workflow with Russian and English UI text.
 
-### CHITUBOX GUI parity
+### Reference slicer GUI parity
 
-- Add the evidence-mapped `docs/chitubox-gui-parity.md` checklist with concrete GUI locations, workflow status and remaining feature gaps.
+- Add the evidence-mapped `docs/gui-parity.md` checklist with concrete GUI locations, workflow status and remaining feature gaps.
 - Add undoable X/Y/Z mirroring with numeric negative scale, correct winding, reflected support positions and mirror-preserving gizmo scaling.
 - Reconcile custom resins in `lumislice-workflow`: the GUI editor saves complete exposure, layer, motion, material-cost and currency settings, with rename, select and delete actions; legacy M6/M8 files load through the same library and shared headless path.
 - Expose bottom-layer lift height, lift speed and retract speed in the print-settings GUI.

@@ -1,4 +1,4 @@
-//! RLE1 codec for Chitubox/Photon-family resin files (anti-alias level 1).
+//! RLE1 codec for Photon-family resin files (anti-alias level 1).
 //!
 //! Encoding:
 //! the layer bitmap is thresholded to 1 bit per pixel (cured / not cured) and

@@ -1,12 +1,12 @@
-# CHITUBOX GUI parity checklist
+# Reference slicer GUI parity checklist
 
-This checklist maps the user-facing workflows observed in the read-only CHITUBOX evidence to the Lumislice desktop GUI. A **done** row has a reachable GUI action and an existing engine implementation. **Partial** identifies the missing part of the workflow. **Gap** means there is no usable GUI workflow yet. Sliced-file format support is a writer/reader capability statement, not a physical-printer result.
+This checklist maps the user-facing workflows observed in the read-only reference slicer evidence to the Lumislice desktop GUI. A **done** row has a reachable GUI action and an existing engine implementation. **Partial** identifies the missing part of the workflow. **Gap** means there is no usable GUI workflow yet. Sliced-file format support is a writer/reader capability statement, not a physical-printer result.
 
 Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 
 ## Guided desktop workflow
 
-| Check | CHITUBOX workflow | Lumislice GUI location | GUI implementation |
+| Check | Reference slicer workflow | Lumislice GUI location | GUI implementation |
 | --- | --- | --- | --- |
 
 **Checklist totals: 59 done, 0 partial, 0 gap.** Native printer output is implemented for 196 of 198 profiles; the 2 CXLINE profiles remain explicitly blocked as documented in `format-writer-limitations.md`.
@@ -35,7 +35,7 @@ Status legend: `[x]` done, `[~]` partial, `[ ]` gap.
 | [x] | Automatic supports | Toolbar or **Дополнительно → Поддержки → Авто-поддержки** | Overhang/island detection, Light/Medium/Heavy profiles and explicit spacing. |
 | [x] | Manual supports | **Поддержки → Ручные поддержки**, then viewport | Click to add/delete, drag to move, automatic supports preserved. |
 | [x] | Advanced support structures | **Поддержки → Структура поддержек / Перекрёстные связи** | Pillars, branches, trees, model avoidance and crosslinks; projects retain the selection. |
-| [x] | Full CHITUBOX support parameter editor | **Поддержки → Параметры поддержек** | Named Light/Middle/Heavy presets and global or selected-contact overrides for contact/tip/pillar/raft, density/spacing, overhang, branches, clearance and crosslinks; geometry, projects and preferences update together. |
+| [x] | Full reference slicer support parameter editor | **Поддержки → Параметры поддержек** | Named Light/Middle/Heavy presets and global or selected-contact overrides for contact/tip/pillar/raft, density/spacing, overhang, branches, clearance and crosslinks; geometry, projects and preferences update together. |
 | [x] | Freehand, contour, two-point and symmetrical supports | **Поддержки → Режим редактирования** | Spaced freehand strokes, contour regions, arbitrary two-point links and X/Y symmetry with deduplication and atomic undo/redo. |
 | [x] | Overhang and component-island preview | **Анализ модели** and **Предпросмотр → Проблемы в слоях** | Overhang, component-island and suction highlighting; machine-resolution per-layer island detection also supplies first-appearance contacts to automatic supports, including islands inside connected meshes. Decoded-layer islands, resin traps, empty layers and build-area contact include Q/E navigation and flashing pixel bounds. |
 | [x] | Printer selection | **Принтер** combo or Printer menu | 198 built-in profiles, vendor filtering and build-volume information. |

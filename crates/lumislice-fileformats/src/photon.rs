@@ -1,4 +1,4 @@
-//! Anycubic Photon / Chitubox version 1-2 reader and version 2 writer.
+//! Anycubic Photon version 1-2 reader and version 2 writer.
 //! Anti-aliasing is stored as independent RLE1 bit planes.
 
 use crate::{ctb, rle};

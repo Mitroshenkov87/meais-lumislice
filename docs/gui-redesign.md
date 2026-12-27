@@ -5,7 +5,7 @@ Baseline: `origin/wip` (`ec1a1a7`). The wave 7 changes below close every remaini
 ## Already in the baseline
 
 - [x] Top-level **Подготовка / Предпросмотр / Печать** tabs and workspace-specific tools (`crates/lumislice-gui/src/tools.rs:4`).
-- [x] CHITUBOX tool names and prepare → slice/export/print flow (`crates/lumislice-gui/src/app.rs:3750`).
+- [x] Reference slicer tool names and prepare → slice/export/print flow (`crates/lumislice-gui/src/app.rs:3750`).
 - [x] Custom-drawn workspace and tool icons (`crates/lumislice-gui/src/icons.rs:4`).
 - [x] Advanced settings under **Дополнительно / Advanced**, closed by default (`crates/lumislice-gui/src/layout.rs:60`).
 - [x] `Ctrl+Space` command palette, `?` shortcut map and guarded single-key input (`crates/lumislice-gui/src/app.rs:1626`).
@@ -30,7 +30,7 @@ Reviewed 2026-12-17 against the owner spec, using code inspection and live Xvfb 
 | Spec item | Verdict | Evidence file:line | Fix commit |
 |---|---|---|---|
 | Prepare / Preview / Print top tabs, large icons, titled setting cards | PASS | `crates/lumislice-gui/src/tools.rs:14`, `crates/lumislice-gui/src/app.rs:2800`, `crates/lumislice-gui/src/layout.rs:11`, `crates/lumislice-gui/src/layout.rs:118` | — |
-| CHITUBOX-familiar names and models → orient → supports → hollow → slice → export/print order | PASS | `crates/lumislice-gui/src/i18n.rs:1280`, `crates/lumislice-gui/src/app.rs:3479`, `crates/lumislice-gui/src/tools.rs:376` | — |
+| Familiar slicer names and models → orient → supports → hollow → slice → export/print order | PASS | `crates/lumislice-gui/src/i18n.rs:1280`, `crates/lumislice-gui/src/app.rs:3479`, `crates/lumislice-gui/src/tools.rs:376` | — |
 | Blender G/R/S, X/Delete, H, Alt+H, A, 1/3/7, F and Tab operations | PASS | `crates/lumislice-gui/src/tools.rs:282`, `crates/lumislice-gui/src/app.rs:1538`, `crates/lumislice-gui/src/tools.rs:465` | — |
 | Ctrl shortcuts and `?` command search/shortcut map | FIXED: native Linux Ctrl events set `command=true`, which exact modifier matching rejected; `Questionmark+Shift` was also unmatched | `crates/lumislice-gui/src/tools.rs:254`, `crates/lumislice-gui/src/tools.rs:283`, regression test `crates/lumislice-gui/src/tools.rs:504`; live `ru-w8-palette-1280.png` and `ru-w8-shortcuts-1280.png` | `607e274` |
 | Palette and shortcut map list every inventory command with a shortcut field | FIXED: unassigned shortcuts rendered as blank cells and the shortcut map repeated three indistinguishable 90° rotation labels | `crates/lumislice-gui/src/tools.rs:91`, `crates/lumislice-gui/src/tools.rs:238`, `crates/lumislice-gui/src/app.rs:3259`, `crates/lumislice-gui/src/app.rs:8123`, `crates/lumislice-gui/src/app.rs:8191` | `607e274` |
@@ -51,7 +51,7 @@ Baseline: `origin/wip` `9e62949`, captured before edits. The final audit also in
 |---|---|---|
 | Bambu Studio / OrcaSlicer-style Prepare / Preview / Print tabs and large tool icons | PASS | `crates/lumislice-gui/src/app.rs:2940`, `crates/lumislice-gui/src/layout.rs:11`, `crates/lumislice-gui/src/tools.rs:504` |
 | Settings presented as titled cards | CLOSED: added visible card boundaries using the existing Dark Charcoal palette | `crates/lumislice-gui/src/layout.rs:133`, `crates/lumislice-gui/src/layout.rs:148`; `ru-after-w9-prepare.png`, `ru-after-w9-advanced.png` |
-| CHITUBOX-familiar models → orient → supports → hollow → slice → export/print workflow | PASS | `crates/lumislice-gui/src/app.rs:3651`, `crates/lumislice-gui/src/tools.rs:424` |
+| Familiar slicer models → orient → supports → hollow → slice → export/print workflow | PASS | `crates/lumislice-gui/src/app.rs:3651`, `crates/lumislice-gui/src/tools.rs:424` |
 | Blender hotkeys, shortcut map and editable bindings | PASS | `crates/lumislice-gui/src/shortcuts.rs:414`, `crates/lumislice-gui/src/shortcuts.rs:531`, `crates/lumislice-gui/src/shortcuts.rs:580`, `crates/lumislice-gui/src/app.rs:9008` |
 | Command search with complete localized labels, hints and displayed shortcuts | CLOSED: added focused search, axis-aware matching, highlighted selection, ArrowUp/ArrowDown wrapping and Enter execution | `crates/lumislice-gui/src/app.rs:8903`, `crates/lumislice-gui/src/tools.rs:289`, `crates/lumislice-gui/src/tools.rs:296`, tests `crates/lumislice-gui/src/tools.rs:638`, `crates/lumislice-gui/src/tools.rs:658`; `ru-after-w9-palette.png` |
 | Collapsible panels with persistent state | CLOSED: the models sidebar now joins the settings panel and sections; collapse survives restart | `crates/lumislice-gui/src/layout.rs:31`, `crates/lumislice-gui/src/layout.rs:66`, `crates/lumislice-gui/src/app.rs:3549`, `crates/lumislice-gui/src/recent.rs:105`, tests `crates/lumislice-gui/src/layout.rs:327`, `crates/lumislice-gui/src/recent.rs:258` |
